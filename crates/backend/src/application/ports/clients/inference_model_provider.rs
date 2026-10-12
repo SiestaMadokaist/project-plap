@@ -1,4 +1,4 @@
-#[cfg(feature = "datatransfer")]
+// #[cfg(feature = "datatransfer")]
 use std::path::Path;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -16,7 +16,7 @@ pub trait InferenceModelProvider {
 
     fn abs_path(&self, id: &InferenceModelId, category: &ModelCategory, name: &str) -> PathBuf;
 
-    #[cfg(feature = "datatransfer")]
+    // #[cfg(feature = "datatransfer")]
     async fn download(&self, id: &InferenceModelId, dst: &Path) -> anyhow::Result<()>;
 }
 
@@ -33,7 +33,7 @@ impl<T: InferenceModelProvider> InferenceModelProvider for Rc<T> {
         self.as_ref().abs_path(id, category, name)
     }
 
-    #[cfg(feature = "datatransfer")]
+    // #[cfg(feature = "datatransfer")]
     async fn download(&self, id: &InferenceModelId, dst: &Path) -> anyhow::Result<()> {
         self.as_ref().download(id, dst).await
     }

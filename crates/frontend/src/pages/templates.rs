@@ -1,767 +1,913 @@
-use std::collections::HashMap;
+//! MVP storyline editor. Edits live in memory until the storyline is saved
+//! through the template API.
+
+mod args;
+mod generate;
+mod image;
+mod library;
+
+use std::{
+    collections::{HashMap, HashSet},
+    sync::atomic::{AtomicUsize, Ordering},
+    time::Duration,
+};
 
 use domain::{
-    commands::inference::InferenceConfig,
     errors::DomainError,
-    storage::StoragePath,
-    storyline::{RawTemplate, Storyline, StoryTemplateId},
+    storage::{StorageBucket, StoragePath},
+    storyboard::{
+        draft::Draft,
+        inference::{InferenceArgs, I2V, T2I},
+        storyline::{Storyline, StorylineId, StorylineType},
+    },
 };
 use leptos::prelude::*;
 use pkg::{
     auth::claims::JWT,
-    types::{strings::URL, unit},
+    prompt::{
+        base::{Compiled, Params, VarName, VarValue},
+        error::PromptError,
+        raw::Raw,
+        template::Template,
+    },
+    types::{
+        strings::URL,
+        time::Second,
+        unit::{Counter, Px},
+    },
 };
+use serde_json::Value;
 use wasm_bindgen_futures::spawn_local;
+use web_sys::HtmlElement;
 
-use crate::{api::template::TemplateApi, env::ENV, session};
+use self::{
+    args::ArgsInput,
+    generate::{generate_scene, GenerateButton, Generation},
+    image::ImageState,
+    image::SceneImage,
+    library::Library,
+};
+use crate::{
+    api::{plap::PlapApi, template::TemplateApi, upload::UploadApi, worker::WorkerApi},
+    clipboard,
+    components::account::Account,
+    debounce::debounced,
+    env::ENV,
+};
 
-/// Substitute every `{{token}}` in `raw` with `vars[token]`. A token with no
-/// matching variable is left in place (trimmed) so a missing mapping is
-/// obvious in the compiled preview rather than silently vanishing.
-fn compile(raw: &str, vars: &HashMap<String, String>) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut rest = raw;
-    while let Some(start) = rest.find("{{") {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + 2..];
-        match after.find("}}") {
-            Some(end) => {
-                let key = after[..end].trim();
-                match vars.get(key) {
-                    Some(v) => out.push_str(v),
-                    None => {
-                        out.push_str("{{");
-                        out.push_str(key);
-                        out.push_str("}}");
-                    }
+/// How long typing has to pause before a scene is re-evaluated.
+const EDIT_DEBOUNCE: Duration = Duration::from_secs(1);
+/// How long the "copied" note stays up.
+const COPIED_NOTE: Duration = Duration::from_secs(2);
+
+/// The `(label, path)` of the workflow a new storyline of type `tipe` uses.
+fn workflow_for(tipe: StorylineType) -> (&'static str, &'static str) {
+    match tipe {
+        StorylineType::T2I => ("T2I-ANIMA", "workflows/t2i-anima.json"),
+        StorylineType::I2V => ("I2V-LTX", "workflows/i2v-ltx.json"),
+    }
+}
+
+/// The checkpoint a new storyline of type `tipe` uses. Empty leaves the one the
+/// workflow names.
+fn checkpoint_for(tipe: StorylineType) -> &'static str {
+    match tipe {
+        StorylineType::T2I => "Diving-Anima_v9.0.safetensors",
+        StorylineType::I2V => "",
+    }
+}
+
+/// How a stored workflow is shown: its label if it's a known one, else the path.
+fn workflow_label(path: Option<&StoragePath>) -> String {
+    let Some(path) = path else {
+        return "(none)".to_string();
+    };
+    [StorylineType::T2I, StorylineType::I2V]
+        .map(workflow_for)
+        .into_iter()
+        .find(|(_, known)| *known == path.0)
+        .map_or_else(|| path.0.clone(), |(label, _)| label.to_string())
+}
+
+/// An empty scene with the default args for `tipe`.
+fn blank_draft(tipe: StorylineType) -> Draft {
+    let args = match tipe {
+        StorylineType::T2I => InferenceArgs::Anima(T2I {
+            width: Px(800),
+            height: Px(1008),
+            n: Counter(1),
+            step: Counter(8),
+            image_ref: None,
+        }),
+        StorylineType::I2V => InferenceArgs::LTX(I2V {
+            duration: Second(10),
+            fps: Counter(20),
+            image_ref: None,
+        }),
+    };
+    Draft {
+        raw: Raw::new(Template(String::new())),
+        evaluated: None,
+        args,
+    }
+}
+
+/// A storyline plus a stable key for each scene. `Draft` has no id, and
+/// positions change when scenes are deleted or reordered.
+struct Doc {
+    storyline: Storyline,
+    /// `keys[i]` identifies `storyline.scenes[i]`
+    keys: Vec<usize>,
+    next_key: usize,
+    /// last evaluation or refine error, by scene key
+    errors: HashMap<usize, String>,
+    /// the storyline as the server has it, `None` if it was never saved
+    saved: Option<Value>,
+    saving: bool,
+    deleting: bool,
+    /// last save or delete error
+    sync_error: Option<String>,
+    /// keys of the scenes waiting on the refiner
+    refining: HashSet<usize>,
+    /// `(done, total)` while every scene is being refined
+    refine_progress: Option<(usize, usize)>,
+    /// this session's image uploads, by scene key
+    images: HashMap<usize, ImageState>,
+    /// the last request to generate each scene, by scene key
+    generations: HashMap<usize, Generation>,
+}
+
+impl Doc {
+    fn new(storyline: Storyline, saved: Option<Value>) -> Self {
+        let count = storyline.scenes.len();
+        Self {
+            storyline,
+            keys: (0..count).collect(),
+            next_key: count,
+            errors: HashMap::new(),
+            saved,
+            saving: false,
+            deleting: false,
+            sync_error: None,
+            refining: HashSet::new(),
+            refine_progress: None,
+            images: HashMap::new(),
+            generations: HashMap::new(),
+        }
+    }
+
+    /// Compared as JSON values, which ignore the order of params.
+    fn is_unsaved(&self) -> bool {
+        self.saved.is_none() || serde_json::to_value(&self.storyline).ok() != self.saved
+    }
+
+    fn position(&self, key: usize) -> Option<usize> {
+        self.keys.iter().position(|k| *k == key)
+    }
+
+    /// `None` once the scene has been deleted.
+    fn scene(&self, key: usize) -> Option<&Draft> {
+        self.storyline.scenes.get(self.position(key)?)
+    }
+
+    fn scene_mut(&mut self, key: usize) -> Option<&mut Draft> {
+        let position = self.position(key)?;
+        self.storyline.scenes.get_mut(position)
+    }
+
+    fn push(&mut self, draft: Draft) {
+        self.storyline.scenes.push(draft);
+        self.keys.push(self.next_key);
+        self.next_key += 1;
+    }
+
+    fn remove(&mut self, key: usize) {
+        if let Some(position) = self.position(key) {
+            self.storyline.scenes.remove(position);
+            self.keys.remove(position);
+            self.errors.remove(&key);
+            self.generations.remove(&key);
+            self.forget_image(key);
+        }
+    }
+
+    /// Evaluates scene `key`. An unchanged prompt keeps its refinement, a changed
+    /// one drops it. On failure the previous result stays and the error is kept.
+    fn evaluate(&mut self, key: usize) {
+        let Some(position) = self.position(key) else {
+            return;
+        };
+        let defaults = self.storyline.params.clone();
+        let Some(draft) = self.storyline.scenes.get_mut(position) else {
+            return;
+        };
+        match draft.raw.evaluated(defaults) {
+            Ok(new) => {
+                let unchanged = draft
+                    .evaluated
+                    .as_ref()
+                    .is_some_and(|old| old.original == new.original);
+                if !unchanged {
+                    draft.evaluated = Some(new);
                 }
-                rest = &after[end + 2..];
+                self.errors.remove(&key);
             }
-            None => {
-                out.push_str("{{");
-                rest = after;
-                break;
+            Err(e) => {
+                self.errors.insert(key, describe(e));
             }
         }
     }
-    out.push_str(rest);
-    out
-}
 
-/// Every distinct `{{token}}` referenced in `raw`, in first-seen order.
-fn tokens_in(raw: &str) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut rest = raw;
-    while let Some(start) = rest.find("{{") {
-        let after = &rest[start + 2..];
-        let Some(end) = after.find("}}") else { break };
-        let key = after[..end].trim().to_string();
-        if !found.contains(&key) {
-            found.push(key);
+    fn evaluate_all(&mut self) {
+        for key in self.keys.clone() {
+            self.evaluate(key);
         }
-        rest = &after[end + 2..];
     }
-    found
-}
 
-/// A brand new inference slot: no checkpoint/workflow picked yet, common
-/// stable-diffusion-ish defaults for the run settings.
-fn default_inference() -> InferenceConfig<RawTemplate> {
-    InferenceConfig {
-        workflow_id: None,
-        loras: Vec::new(),
-        checkpoint: String::new(),
-        positive: RawTemplate(String::new()),
-        negative: RawTemplate(String::new()),
-        width: unit::Px(512),
-        height: unit::Px(512),
-        steps: unit::Index1(20),
-        n_iter: unit::Index1(1),
-        seed: -1,
-        references: Vec::new(),
+    /// Drops every scene, which turns pending work on them into a no-op.
+    fn clear(&mut self) {
+        for key in self.keys.clone() {
+            self.forget_image(key);
+        }
+        self.storyline.scenes.clear();
+        self.keys.clear();
+        self.errors.clear();
+        self.generations.clear();
+    }
+
+    /// Marks scene `key` as refining and returns the prompt to send. `None` if
+    /// there is nothing to send or it's already being refined.
+    fn start_refine(&mut self, key: usize) -> Option<Compiled> {
+        let original = self.scene(key)?.evaluated.as_ref()?.original.clone();
+        if original.0.trim().is_empty() || !self.refining.insert(key) {
+            return None;
+        }
+        self.errors.remove(&key);
+        Some(original)
+    }
+
+    fn finish_refine(
+        &mut self,
+        key: usize,
+        original: &Compiled,
+        reply: Result<Compiled, DomainError>,
+    ) {
+        self.refining.remove(&key);
+        match reply {
+            Ok(prompt) => {
+                let current = self
+                    .scene_mut(key)
+                    .and_then(|draft| draft.evaluated.as_mut())
+                    // dropped if the prompt changed meanwhile
+                    .filter(|e| e.original == *original);
+                if let Some(e) = current {
+                    *e = e.refined(prompt);
+                }
+            }
+            Err(e) => {
+                if self.scene(key).is_some() {
+                    self.errors.insert(key, format!("Failed to refine: {e}"));
+                }
+            }
+        }
+    }
+
+    /// Re-evaluates every scene and returns the ones that can be refined. `None`
+    /// if a run is already going.
+    fn start_refine_all(&mut self) -> Option<Vec<usize>> {
+        if self.refine_progress.is_some() {
+            return None;
+        }
+        self.evaluate_all();
+        let keys: Vec<usize> = self
+            .keys
+            .iter()
+            .copied()
+            .filter(|key| !self.errors.contains_key(key))
+            .collect();
+        self.refine_progress = Some((0, keys.len()));
+        Some(keys)
+    }
+
+    /// Moves scene `key` to where scene `target` currently is.
+    fn move_to(&mut self, key: usize, target: usize) {
+        if let (Some(from), Some(to)) = (self.position(key), self.position(target)) {
+            let draft = self.storyline.scenes.remove(from);
+            self.storyline.scenes.insert(to, draft);
+            self.keys.remove(from);
+            self.keys.insert(to, key);
+        }
     }
 }
 
-/// A brand new, empty template: one blank inference, no variables.
-fn blank_storyline(id: String) -> Storyline {
-    Storyline {
-        id: StoryTemplateId(id),
-        inferences: vec![default_inference()],
-        variables: HashMap::new(),
+/// Sends scene `key`'s evaluated prompt to the refiner and stores the reply as
+/// `refined`. Safe to outlive the page.
+async fn refine_scene(doc: RwSignal<Doc>, api: WorkerApi, key: usize) {
+    let Some(original) = doc.try_update(|d| d.start_refine(key)).flatten() else {
+        return;
+    };
+    let reply = api.refine(original.clone()).await.map(|r| r.prompt);
+    doc.try_update(|d| d.finish_refine(key, &original, reply));
+}
+
+/// Re-evaluates every scene, then refines them one at a time.
+async fn refine_all(doc: RwSignal<Doc>, api: WorkerApi) {
+    let Some(keys) = doc.try_update(Doc::start_refine_all).flatten() else {
+        return;
+    };
+    let total = keys.len();
+    for (done, key) in keys.into_iter().enumerate() {
+        let progress = doc.try_update(|d| {
+            d.refine_progress = Some((done, total));
+            // an edit since the start may have broken it, leaving an old prompt
+            !d.errors.contains_key(&key)
+        });
+        match progress {
+            Some(true) => refine_scene(doc, api.clone(), key).await,
+            Some(false) => {}
+            None => return,
+        }
+    }
+    doc.try_update(|d| d.refine_progress = None);
+}
+
+fn describe(error: PromptError) -> String {
+    match error {
+        PromptError::MissingVariable(name) => format!("Missing a value for `{}`", name.0),
+        PromptError::InvalidVariable(message) => format!("Invalid variable: {message}"),
     }
 }
 
-/// Either an existing template to load by id, or a freshly-created one that
-/// hasn't been saved yet.
-#[derive(Clone)]
-enum TemplateTarget {
-    Existing(String),
-    New(Storyline),
-}
-
-/// One row of the variables editor: a fixed key plus an editable value.
-#[derive(Clone)]
-struct VariableEntry {
-    key: String,
+/// One editable param. Kept apart from the `HashMap` so rows keep their order,
+/// and a key can be empty or duplicated while it's being typed.
+#[derive(Clone, Copy)]
+struct ParamRow {
+    /// unique across every editor, so a new row never reuses a removed one's view
+    id: usize,
+    key: RwSignal<String>,
     value: RwSignal<String>,
 }
 
-/// Union of `storyline.variables` and every token referenced by an
-/// inference's `positive` / `negative` template — stored variables first
-/// (alphabetically, since `HashMap` has no stable order of its own), then
-/// any template reference that isn't defined yet (seeded with an empty
-/// value so it shows up as needing one).
-fn collect_variables(storyline: &Storyline) -> Vec<VariableEntry> {
-    let mut order: Vec<String> = storyline.variables.keys().cloned().collect();
-    order.sort();
-    let mut values = storyline.variables.clone();
-
-    for inf in &storyline.inferences {
-        for text in [&inf.positive.0, &inf.negative.0] {
-            for token in tokens_in(text) {
-                values.entry(token.clone()).or_insert_with(|| {
-                    order.push(token);
-                    String::new()
-                });
-            }
+impl ParamRow {
+    fn new(key: String, value: String) -> Self {
+        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+        Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            key: RwSignal::new(key),
+            value: RwSignal::new(value),
         }
     }
+}
 
-    order
+/// Sorted by key because `HashMap` has no stable order.
+fn to_rows(params: &Params) -> Vec<ParamRow> {
+    let mut pairs: Vec<(&VarName, &VarValue)> = params.iter().collect();
+    pairs.sort_by(|a, b| a.0 .0.cmp(&b.0 .0));
+    pairs
         .into_iter()
-        .map(|key| {
-            let value = values.remove(&key).unwrap_or_default();
-            VariableEntry {
-                key,
-                value: RwSignal::new(value),
-            }
+        .map(|(k, v)| ParamRow::new(k.0.clone(), v.0.clone()))
+        .collect()
+}
+
+/// Rows with an empty key are skipped; for duplicate keys the last row wins.
+fn to_params(rows: &[ParamRow]) -> Params {
+    rows.iter()
+        .filter_map(|row| {
+            let key = row.key.get_untracked().trim().to_string();
+            (!key.is_empty()).then(|| (VarName(key), VarValue(row.value.get_untracked())))
         })
         .collect()
 }
 
-/// One inference slot, fully editable: run settings plus the two raw
-/// templates. `references` isn't exposed in the UI (it's an obscure,
-/// rarely-touched field) but is carried through unedited on save.
-#[derive(Clone)]
-struct InferenceRowData {
-    /// stable identity for this row — not a position, since rows can be
-    /// added/removed
-    key: u32,
-    workflow_id: RwSignal<String>,
-    checkpoint: RwSignal<String>,
-    /// one lora path per line
-    loras: RwSignal<String>,
-    width: RwSignal<i32>,
-    height: RwSignal<i32>,
-    steps: RwSignal<i32>,
-    n_iter: RwSignal<i32>,
-    seed: RwSignal<i32>,
-    positive: RwSignal<String>,
-    negative: RwSignal<String>,
-    references: Vec<String>,
-}
-
-fn to_row(base: InferenceConfig<RawTemplate>, key: u32) -> InferenceRowData {
-    InferenceRowData {
-        key,
-        workflow_id: RwSignal::new(base.workflow_id.map(|w| w.0).unwrap_or_default()),
-        checkpoint: RwSignal::new(base.checkpoint),
-        loras: RwSignal::new(base.loras.into_iter().map(|l| l.0).collect::<Vec<_>>().join("\n")),
-        width: RwSignal::new(base.width.0),
-        height: RwSignal::new(base.height.0),
-        steps: RwSignal::new(base.steps.0),
-        n_iter: RwSignal::new(base.n_iter.0),
-        seed: RwSignal::new(base.seed),
-        positive: RwSignal::new(base.positive.0),
-        negative: RwSignal::new(base.negative.0),
-        references: base.references.into_iter().map(|u| u.0).collect(),
+/// Matches the rows to the variables `used` by a template: drops unset rows that
+/// are no longer used, and appends an unset row for each used variable that has
+/// neither a row nor a value in `defaults`.
+fn sync_rows(rows: &mut Vec<ParamRow>, used: &[VarName], defaults: &Params) {
+    rows.retain(|row| {
+        let key = row.key.get_untracked();
+        let key = key.trim();
+        key.is_empty()
+            || row.value.get_untracked() != VarValue::UNSET
+            || used.iter().any(|name| name.0 == key)
+    });
+    for name in used {
+        let has_row = rows.iter().any(|r| r.key.get_untracked().trim() == name.0);
+        let has_default = defaults.get(name).is_some_and(|v| !v.is_unset());
+        if !has_row && !has_default {
+            rows.push(ParamRow::new(name.0.clone(), VarValue::unset().0));
+        }
     }
 }
 
-fn to_inference(row: &InferenceRowData) -> InferenceConfig<RawTemplate> {
-    let workflow_id = row.workflow_id.get_untracked();
-    let workflow_id = (!workflow_id.trim().is_empty())
-        .then(|| StoragePath(workflow_id.trim().to_string()));
-    let loras = row
-        .loras
-        .get_untracked()
-        .lines()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| StoragePath(s.to_string()))
-        .collect();
-
-    InferenceConfig {
-        workflow_id,
-        loras,
-        checkpoint: row.checkpoint.get_untracked(),
-        positive: RawTemplate(row.positive.get_untracked()),
-        negative: RawTemplate(row.negative.get_untracked()),
-        width: unit::Px(row.width.get_untracked()),
-        height: unit::Px(row.height.get_untracked()),
-        steps: unit::Index1(row.steps.get_untracked()),
-        n_iter: unit::Index1(row.n_iter.get_untracked()),
-        seed: row.seed.get_untracked(),
-        references: row.references.iter().cloned().map(URL).collect(),
-    }
-}
-
-fn collect_inferences(storyline: &Storyline) -> Vec<InferenceRowData> {
-    storyline
-        .inferences
-        .iter()
-        .cloned()
-        .enumerate()
-        .map(|(i, inf)| to_row(inf, i as u32))
-        .collect()
-}
-
-/// Parse a `<input type=number>` edit; invalid/empty input is ignored and
-/// the signal keeps its last value rather than snapping to zero.
-fn set_from_input(sig: RwSignal<i32>, ev: leptos::ev::Event) {
-    if let Ok(v) = event_target_value(&ev).parse::<i32>() {
-        sig.set(v);
-    }
-}
-
-/// One `<option>` in the template picker.
+/// Key/value editor over `rows`, which the caller owns. Every edit made here
+/// reports the whole map through `on_change`.
 #[component]
-fn TemplateOption(id: String, selected: Memo<Option<String>>) -> impl IntoView {
-    let value = id.clone();
-    let label = id.clone();
-    view! {
-        <option value=value.clone() selected=move || selected.get().as_deref() == Some(value.as_str())>
-            {label}
-        </option>
-    }
-}
-
-/// Dropdown of every template id belonging to the caller.
-#[component]
-fn TemplateSelect(
-    ids: ReadSignal<Vec<String>>,
-    selected: Memo<Option<String>>,
-    set_selected: WriteSignal<Option<TemplateTarget>>,
+fn ParamEditor(
+    label: &'static str,
+    rows: RwSignal<Vec<ParamRow>>,
+    on_change: Callback<Params>,
 ) -> impl IntoView {
-    let on_change = move |ev: leptos::ev::Event| {
-        let v = event_target_value(&ev);
-        set_selected.set((!v.is_empty()).then_some(TemplateTarget::Existing(v)));
-    };
+    let sync = move || on_change.run(rows.with_untracked(|r| to_params(r)));
+
+    let on_add = move |_| rows.update(|r| r.push(ParamRow::new(String::new(), String::new())));
 
     view! {
-        <select class="panel-input tpl-select" on:change=on_change>
-            <option value="" selected=move || selected.get().is_none()>
-                "— choose a template —"
-            </option>
-            {move || {
-                ids.get()
-                    .into_iter()
-                    .map(|id| view! { <TemplateOption id selected /> })
-                    .collect_view()
-            }}
-        </select>
-    }
-}
-
-/// Text field + button to start a brand new, blank template. Refuses an id
-/// that's empty or already taken.
-#[component]
-fn NewTemplateForm(ids: ReadSignal<Vec<String>>, on_create: Callback<String>) -> impl IntoView {
-    let (id, set_id) = signal(String::new());
-    let (error, set_error) = signal(String::new());
-
-    let submit = move |_| {
-        let trimmed = id.get_untracked().trim().to_string();
-        if trimmed.is_empty() {
-            set_error.set("Template id can't be empty".to_string());
-            return;
-        }
-        if ids.get_untracked().iter().any(|x| x == &trimmed) {
-            set_error.set(format!("'{trimmed}' already exists — pick another id"));
-            return;
-        }
-        set_error.set(String::new());
-        set_id.set(String::new());
-        on_create.run(trimmed);
-    };
-
-    view! {
-        <div class="new-template">
-            <input
-                class="panel-input"
-                placeholder="new template id"
-                prop:value=move || id.get()
-                on:input=move |ev| set_id.set(event_target_value(&ev))
+        <div class="scene-column">
+            <label class="field-label">{label}</label>
+            <For
+                each=move || rows.get()
+                key=|row| row.id
+                children=move |row| {
+                    view! {
+                        <div class="param-row">
+                            <input
+                                class="panel-input"
+                                placeholder="key"
+                                prop:value=move || row.key.get()
+                                on:input=move |ev| {
+                                    row.key.set(event_target_value(&ev));
+                                    sync();
+                                }
+                            />
+                            <input
+                                class="panel-input"
+                                placeholder="value"
+                                prop:value=move || row.value.get()
+                                on:input=move |ev| {
+                                    row.value.set(event_target_value(&ev));
+                                    sync();
+                                }
+                            />
+                            <button
+                                class="peek-btn danger"
+                                title="Remove param"
+                                on:click=move |_| {
+                                    rows.update(|r| r.retain(|x| x.id != row.id));
+                                    sync();
+                                }
+                            >
+                                "✕"
+                            </button>
+                        </div>
+                    }
+                }
             />
-            <button class="ghost-btn" on:click=submit>
-                "+ New template"
+            <button class="ghost-btn" on:click=on_add>
+                "+ Add param"
             </button>
-            {move || {
-                let e = error.get();
-                (!e.is_empty()).then(|| view! { <span class="field-error">{e}</span> })
-            }}
         </div>
     }
 }
 
-/// One editable variable: its key (fixed) and value (editable), with a
-/// button to drop it from the set entirely.
+/// Storyline-wide settings: the workflow (fixed at creation) on the left, the params shared by every
+/// scene on the right.
 #[component]
-fn VariableRow(entry: VariableEntry, on_remove: Callback<String>) -> impl IntoView {
-    let VariableEntry { key, value } = entry;
-    let remove_key = key.clone();
+fn StorylineSettings(doc: RwSignal<Doc>, api: StoredValue<WorkerApi>) -> impl IntoView {
+    let progress = Memo::new(move |_| doc.with(|d| d.refine_progress));
+    let rows = RwSignal::new(doc.with_untracked(|d| to_rows(&d.storyline.params)));
+    let on_change = Callback::new(move |params| doc.update(|d| d.storyline.params = params));
+
+    let workflow = doc.with_untracked(|d| workflow_label(d.storyline.wf_path.as_ref()));
 
     view! {
-        <li class="cmd variable-row">
-            <div class="cmd-main">
-                <span class="cmd-id">{key}</span>
-                <input
-                    class="panel-input"
-                    prop:value=move || value.get()
-                    on:input=move |ev| value.set(event_target_value(&ev))
-                />
+        <div class="scene-columns">
+            <div class="scene-column">
+                <label class="field-label">"Workflow"</label>
+                <input class="panel-input" readonly=true value=workflow />
             </div>
-            <button
-                class="peek-btn cmd-del"
-                title="Remove"
-                on:click=move |_| on_remove.run(remove_key.clone())
-            >
-                "✕"
-            </button>
-        </li>
+
+            <div class="scene-column">
+                <ParamEditor label="Storyline params" rows on_change />
+                <button class="ghost-btn" on:click=move |_| doc.update(Doc::evaluate_all)>
+                    "Re-evaluate all scenes"
+                </button>
+                <button
+                    class="ghost-btn"
+                    disabled=move || progress.get().is_some()
+                    on:click=move |_| spawn_local(refine_all(doc, api.get_value()))
+                >
+                    {move || match progress.get() {
+                        Some((done, total)) => format!("Refining {}/{total}…", total.min(done + 1)),
+                        None => "Re-refine all scenes".to_string(),
+                    }}
+                </button>
+            </div>
+        </div>
     }
 }
 
-/// The full variable set for a template: existing + referenced-but-undefined
-/// keys, each editable, plus a form to introduce a brand new one.
+/// One `Draft`: raw template, evaluated prompt and its refinement on the left,
+/// the scene's params on the right. Edits to the template or the params
+/// re-evaluate the scene after [`EDIT_DEBOUNCE`].
+///
+/// `scene` is a [`Doc`] key. `dragging` holds the key of the scene being dragged.
 #[component]
-fn VariablesPanel(variables: RwSignal<Vec<VariableEntry>>) -> impl IntoView {
-    let (new_key, set_new_key) = signal(String::new());
-    let (new_val, set_new_val) = signal(String::new());
+fn SceneRow(
+    doc: RwSignal<Doc>,
+    scene: usize,
+    dragging: RwSignal<Option<usize>>,
+    api: StoredValue<WorkerApi>,
+    uploads: StoredValue<UploadApi>,
+    plap: StoredValue<PlapApi>,
+    library: Library,
+) -> impl IntoView {
+    // only image-to-video scenes have a source image
+    let has_image = doc.with_untracked(|d| {
+        d.scene(scene)
+            .is_some_and(|draft| matches!(draft.args, InferenceArgs::LTX(_)))
+    });
+    let refining = Memo::new(move |_| doc.with(|d| d.refining.contains(&scene)));
+    let rows = RwSignal::new(doc.with_untracked(|d| {
+        d.scene(scene)
+            .map(|draft| to_rows(&draft.raw.params))
+            .unwrap_or_default()
+    }));
 
-    let on_remove = Callback::new(move |key: String| {
-        variables.update(|v| v.retain(|e| e.key != key));
+    let number = move || doc.with(|d| d.position(scene).map(|i| i + 1));
+    let error = move || doc.with(|d| d.errors.get(&scene).cloned());
+    let content = move || {
+        doc.with(|d| {
+            d.scene(scene)
+                .map(|draft| draft.raw.content.0.clone())
+                .unwrap_or_default()
+        })
+    };
+    let evaluated = Memo::new(move |_| {
+        doc.with(|d| {
+            d.scene(scene)
+                .and_then(|draft| draft.evaluated.as_ref())
+                .map(|e| e.original.0.clone())
+        })
+    });
+    let refined = move || {
+        doc.with(|d| {
+            d.scene(scene)
+                .and_then(|draft| draft.evaluated.as_ref())
+                .and_then(|e| e.refined.as_ref())
+                .map(|r| r.0.clone())
+                .unwrap_or_default()
+        })
+    };
+
+    let set_params = move |params: Params| {
+        doc.update(|d| {
+            if let Some(draft) = d.scene_mut(scene) {
+                draft.raw.params = params;
+            }
+        });
+    };
+
+    let evaluate = move || doc.update(|d| d.evaluate(scene));
+
+    // adds and removes param rows to match the template, then evaluates
+    let sync_and_evaluate = move || {
+        let found = doc.with_untracked(|d| {
+            let draft = d.scene(scene)?;
+            // an invalid name leaves the rows alone; evaluating reports it
+            let used = draft.raw.content.varnames().ok()?;
+            Some((used, d.storyline.params.clone()))
+        });
+        if let Some((used, defaults)) = found {
+            rows.update(|r| sync_rows(r, &used, &defaults));
+            set_params(rows.with_untracked(|r| to_params(r)));
+        }
+        evaluate();
+    };
+
+    // a scene that was never evaluated has no edit to wait for
+    if doc.with_untracked(|d| d.scene(scene).is_some_and(|x| x.evaluated.is_none())) {
+        evaluate();
+    }
+
+    let on_content_settled = debounced(EDIT_DEBOUNCE, sync_and_evaluate);
+    // params never add or remove rows, so a deleted row stays deleted
+    let on_params_settled = debounced(EDIT_DEBOUNCE, evaluate);
+
+    let on_content = move |ev: leptos::ev::Event| {
+        let content = Template(event_target_value(&ev));
+        doc.update(|d| {
+            if let Some(draft) = d.scene_mut(scene) {
+                draft.raw.content = content;
+            }
+        });
+        on_content_settled();
+    };
+
+    let on_params = Callback::new(move |params| {
+        set_params(params);
+        on_params_settled();
     });
 
-    let on_add = move |_| {
-        let key = new_key.get_untracked().trim().to_string();
-        if key.is_empty() {
+    // catches up with edits still waiting on the debounce, then refines
+    let refine = move || {
+        sync_and_evaluate();
+        if doc.with_untracked(|d| !d.errors.contains_key(&scene)) {
+            spawn_local(refine_scene(doc, api.get_value(), scene));
+        }
+    };
+
+    // same as refining: evaluate first, and stop if that fails
+    let generate = move || {
+        sync_and_evaluate();
+        if doc.with_untracked(|d| !d.errors.contains_key(&scene)) {
+            spawn_local(generate_scene(doc, plap.get_value(), scene));
+        }
+    };
+
+    // Ctrl+Enter generates from anywhere in the scene
+    let on_scene_key = move |ev: leptos::ev::KeyboardEvent| {
+        if !ev.ctrl_key() || ev.alt_key() || ev.key() != "Enter" {
             return;
         }
-        let val = new_val.get_untracked();
-        variables.update(|v| match v.iter().find(|e| e.key == key) {
-            Some(existing) => existing.value.set(val),
-            None => v.push(VariableEntry {
-                key,
-                value: RwSignal::new(val),
-            }),
+        ev.prevent_default();
+        // a number box only commits when it loses focus
+        let focused: HtmlElement = event_target(&ev);
+        // neither call fails for an element that has focus
+        let _ = focused.blur();
+        let _ = focused.focus();
+        generate();
+    };
+
+    // Ctrl+S saves the storyline, Ctrl+Space refines this scene
+    let on_shortcut = move |ev: leptos::ev::KeyboardEvent| {
+        if !ev.ctrl_key() || ev.alt_key() {
+            return;
+        }
+        if ev.key().eq_ignore_ascii_case("s") {
+            // instead of the browser's "save page"
+            ev.prevent_default();
+            sync_and_evaluate();
+            library.save(doc);
+        } else if ev.code() == "Space" {
+            ev.prevent_default();
+            refine();
+        }
+    };
+
+    let on_refined_input = move |ev: leptos::ev::Event| {
+        let text = event_target_value(&ev);
+        let refined = (!text.is_empty()).then_some(Compiled(text));
+        doc.update(|d| {
+            if let Some(e) = d
+                .scene_mut(scene)
+                .and_then(|draft| draft.evaluated.as_mut())
+            {
+                e.refined = refined;
+            }
         });
-        set_new_key.set(String::new());
-        set_new_val.set(String::new());
     };
 
-    view! {
-        <section class="panel">
-            <header class="panel-head">
-                <h2 class="panel-title">"Variables"</h2>
-            </header>
-            <ul class="item-list cmd-list">
-                {move || {
-                    variables
-                        .get()
-                        .into_iter()
-                        .map(|entry| view! { <VariableRow entry on_remove /> })
-                        .collect_view()
-                }}
-            </ul>
-            <div class="panel-actions variable-add">
-                <input
-                    class="panel-input"
-                    placeholder="key, e.g. mc:female"
-                    prop:value=move || new_key.get()
-                    on:input=move |ev| set_new_key.set(event_target_value(&ev))
-                />
-                <input
-                    class="panel-input"
-                    placeholder="value"
-                    prop:value=move || new_val.get()
-                    on:input=move |ev| set_new_val.set(event_target_value(&ev))
-                />
-                <button class="ghost-btn" on:click=on_add>
-                    "Add variable"
-                </button>
-            </div>
-        </section>
-    }
-}
-
-/// One inference: its fully editable run settings, the two editable raw
-/// templates, and a live-compiled preview of each against the current
-/// variable set.
-#[component]
-fn InferenceRow(
-    row: InferenceRowData,
-    vars: Memo<HashMap<String, String>>,
-    on_remove: Callback<u32>,
-) -> impl IntoView {
-    let InferenceRowData {
-        key,
-        workflow_id,
-        checkpoint,
-        loras,
-        width,
-        height,
-        steps,
-        n_iter,
-        seed,
-        positive,
-        negative,
-        references: _,
-    } = row;
-
-    let compiled_positive = Memo::new(move |_| compile(&positive.get(), &vars.get()));
-    let compiled_negative = Memo::new(move |_| compile(&negative.get(), &vars.get()));
-
-    view! {
-        <li class="inference-row">
-            <div class="inference-head">
-                <span class="inference-idx">{format!("#{}", key + 1)}</span>
-                <button
-                    class="peek-btn danger"
-                    title="Remove inference"
-                    on:click=move |_| on_remove.run(key)
-                >
-                    "✕"
-                </button>
-            </div>
-
-            <div class="inference-grid">
-                <div class="field">
-                    <span class="field-label">"Checkpoint"</span>
-                    <input
-                        class="panel-input"
-                        prop:value=move || checkpoint.get()
-                        on:input=move |ev| checkpoint.set(event_target_value(&ev))
-                    />
-                </div>
-                <div class="field">
-                    <span class="field-label">"Workflow id"</span>
-                    <input
-                        class="panel-input"
-                        placeholder="(none)"
-                        prop:value=move || workflow_id.get()
-                        on:input=move |ev| workflow_id.set(event_target_value(&ev))
-                    />
-                </div>
-                <div class="field">
-                    <span class="field-label">"Width"</span>
-                    <input
-                        class="panel-input"
-                        type="number"
-                        min="1"
-                        prop:value=move || width.get().to_string()
-                        on:input=move |ev| set_from_input(width, ev)
-                    />
-                </div>
-                <div class="field">
-                    <span class="field-label">"Height"</span>
-                    <input
-                        class="panel-input"
-                        type="number"
-                        min="1"
-                        prop:value=move || height.get().to_string()
-                        on:input=move |ev| set_from_input(height, ev)
-                    />
-                </div>
-                <div class="field">
-                    <span class="field-label">"Steps"</span>
-                    <input
-                        class="panel-input"
-                        type="number"
-                        min="1"
-                        prop:value=move || steps.get().to_string()
-                        on:input=move |ev| set_from_input(steps, ev)
-                    />
-                </div>
-                <div class="field">
-                    <span class="field-label">"Iterations (max 4)"</span>
-                    <input
-                        class="panel-input"
-                        type="number"
-                        min="1"
-                        max="4"
-                        prop:value=move || n_iter.get().to_string()
-                        on:input=move |ev| set_from_input(n_iter, ev)
-                    />
-                </div>
-                <div class="field">
-                    <span class="field-label">"Seed"</span>
-                    <input
-                        class="panel-input"
-                        type="number"
-                        prop:value=move || seed.get().to_string()
-                        on:input=move |ev| set_from_input(seed, ev)
-                    />
-                </div>
-            </div>
-
-            <label class="field-label">"LoRAs (one path per line)"</label>
-            <textarea
-                class="panel-input tpl-textarea small"
-                prop:value=move || loras.get()
-                on:input=move |ev| loras.set(event_target_value(&ev))
-            ></textarea>
-
-            <label class="field-label">"Positive"</label>
-            <textarea
-                class="panel-input tpl-textarea"
-                prop:value=move || positive.get()
-                on:input=move |ev| positive.set(event_target_value(&ev))
-            ></textarea>
-            <pre class="preview-json tpl-compiled">{move || compiled_positive.get()}</pre>
-
-            <label class="field-label">"Negative"</label>
-            <textarea
-                class="panel-input tpl-textarea"
-                prop:value=move || negative.get()
-                on:input=move |ev| negative.set(event_target_value(&ev))
-            ></textarea>
-            <pre class="preview-json tpl-compiled">{move || compiled_negative.get()}</pre>
-        </li>
-    }
-}
-
-/// Shared editor body for a `Storyline`, whether it was just fetched or was
-/// just created blank in memory. All per-field signals are created here,
-/// once, from the initial `storyline` — typing never re-fetches or rebuilds
-/// unrelated rows.
-#[component]
-fn StorylineForm(
-    api: TemplateApi,
-    storyline: Storyline,
-    set_session: WriteSignal<Option<JWT>>,
-    on_saved: Callback<String>,
-) -> impl IntoView {
-    let id = storyline.id.0.clone();
-    let (status, set_status) = signal(String::new());
-    let variables = RwSignal::new(collect_variables(&storyline));
-    let (inferences, set_inferences) = signal(collect_inferences(&storyline));
-    let next_key = RwSignal::new(storyline.inferences.len() as u32);
-
-    let vars_map = Memo::new(move |_| {
-        variables
-            .get()
-            .into_iter()
-            .map(|e| (e.key, e.value.get()))
-            .collect::<HashMap<_, _>>()
-    });
-
-    let on_add_inference = move |_| {
-        let key = next_key.get_untracked();
-        next_key.set(key + 1);
-        set_inferences.update(|rows| rows.push(to_row(default_inference(), key)));
-    };
-
-    let on_remove_inference = Callback::new(move |key: u32| {
-        set_inferences.update(|rows| rows.retain(|r| r.key != key));
-    });
-
-    let on_save = {
-        let api = api.clone();
-        let id = id.clone();
-        move |_| {
-            let api = api.clone();
-            let id = id.clone();
-            let edited = Storyline {
-                id: StoryTemplateId(id.clone()),
-                inferences: inferences.get_untracked().iter().map(to_inference).collect(),
-                variables: variables
-                    .get_untracked()
-                    .into_iter()
-                    .map(|e| (e.key, e.value.get_untracked()))
-                    .collect(),
-            };
-
-            set_status.set("Saving…".to_string());
-            spawn_local(async move {
-                match api.write(edited).await {
-                    Ok(_) => {
-                        set_status.set("Saved".to_string());
-                        on_saved.run(id);
+    let (copied, set_copied) = signal(false);
+    let on_copied_expired = debounced(COPIED_NOTE, move || set_copied.set(false));
+    let on_refined_click = move |_| {
+        let text = refined();
+        if text.is_empty() {
+            return;
+        }
+        spawn_local(async move {
+            match clipboard::copy(&text).await {
+                Ok(()) => {
+                    // `None` means the row is still there
+                    if set_copied.try_set(true).is_none() {
+                        on_copied_expired();
                     }
-                    Err(DomainError::NotAllowed(_)) => {
-                        session::clear();
-                        set_session.set(None);
-                    }
-                    Err(e) => set_status.set(format!("Save failed: {e}")),
                 }
-            });
+                Err(e) => {
+                    doc.try_update(|d| {
+                        if d.scene(scene).is_some() {
+                            d.errors.insert(scene, format!("Failed to copy: {e}"));
+                        }
+                    });
+                }
+            }
+        });
+    };
+
+    let on_delete = move |_| doc.update(|d| d.remove(scene));
+
+    // only the handle is draggable, so text in the inputs can still be selected
+    let on_drag_start = move |ev: leptos::ev::DragEvent| {
+        if let Some(transfer) = ev.data_transfer() {
+            // Firefox won't start a drag without data
+            let _ = transfer.set_data("text/plain", &scene.to_string());
+        }
+        dragging.set(Some(scene));
+    };
+    // a drop is only accepted if the default is prevented
+    let on_drag_over = move |ev: leptos::ev::DragEvent| {
+        if dragging.get_untracked().is_some() {
+            ev.prevent_default();
+        }
+    };
+    let on_drop = move |ev: leptos::ev::DragEvent| {
+        if let Some(source) = dragging.get_untracked() {
+            ev.prevent_default();
+            dragging.set(None);
+            doc.update(|d| d.move_to(source, scene));
         }
     };
 
     view! {
-        <div class="tpl-body">
-            {move || {
-                let s = status.get();
-                (!s.is_empty()).then(|| view! { <p class="panel-status">{s}</p> })
-            }}
-
-            <VariablesPanel variables />
-
-            <div class="tpl-inferences">
-                <div class="tpl-inferences-head">
-                    <h3 class="tpl-subtitle">"Inferences"</h3>
-                    <button class="ghost-btn" on:click=on_add_inference>
-                        "+ Add inference"
+        // focusable, so the shortcut also works after clicking an empty spot
+        <li
+            class="inference-row"
+            tabindex="-1"
+            on:keydown=on_scene_key
+            class:dragging=move || dragging.get() == Some(scene)
+            on:dragover=on_drag_over
+            on:drop=on_drop
+        >
+            <div class="inference-head">
+                <div class="scene-title">
+                    <span
+                        class="drag-handle"
+                        title="Drag to reorder"
+                        draggable="true"
+                        on:dragstart=on_drag_start
+                        on:dragend=move |_| dragging.set(None)
+                    >
+                        "⠿"
+                    </span>
+                    <span class="inference-idx">
+                        {move || number().map(|n| format!("#{n}"))}
+                    </span>
+                </div>
+                <div class="scene-title">
+                    <button
+                        class="ghost-btn"
+                        disabled=move || refining.get()
+                        on:click=move |_| refine()
+                    >
+                        {move || if refining.get() { "Refining…" } else { "Refine" }}
+                    </button>
+                    <button class="peek-btn danger" title="Delete scene" on:click=on_delete>
+                        "✕"
                     </button>
                 </div>
-                <ul class="item-list tpl-inference-list">
-                    {move || {
-                        inferences
-                            .get()
-                            .into_iter()
-                            .map(|row| {
-                                view! {
-                                    <InferenceRow row vars=vars_map on_remove=on_remove_inference />
-                                }
-                            })
-                            .collect_view()
-                    }}
-                </ul>
             </div>
 
-            <div class="panel-actions">
-                <button class="ghost-btn" on:click=on_save>
-                    "Save changes"
-                </button>
+            <div class="scene-columns" class:with-image=has_image>
+                {has_image.then(|| view! { <SceneImage doc scene api=uploads /> })}
+
+                <div class="scene-column">
+                    <label class="field-label">"Raw"</label>
+                    <textarea
+                        class="panel-input tpl-textarea"
+                        prop:value=content
+                        on:input=on_content
+                        on:keydown=on_shortcut
+                    ></textarea>
+
+                    {move || error().map(|e| view! { <p class="auth-error">{e}</p> })}
+
+                    <label class="field-label">"Evaluated"</label>
+                    <pre class="preview-json tpl-compiled">
+                        {move || evaluated.get().unwrap_or_else(|| "(not evaluated)".to_string())}
+                    </pre>
+
+                    <label class="field-label">
+                        {move || if copied.get() { "Refined · copied" } else { "Refined" }}
+                    </label>
+                    <textarea
+                        class="panel-input tpl-textarea"
+                        placeholder="optional, evaluate first"
+                        disabled=move || refining.get() || evaluated.get().is_none()
+                        prop:value=refined
+                        on:input=on_refined_input
+                        on:click=on_refined_click
+                    ></textarea>
+
+                    <GenerateButton doc scene on_generate=Callback::new(move |()| generate()) />
+                </div>
+
+                <div class="scene-column">
+                    <ArgsInput doc scene />
+                    <ParamEditor label="Scene params" rows on_change=on_params />
+                </div>
             </div>
-        </div>
+        </li>
     }
 }
 
-/// Loads one existing template by id, then hands it to [`StorylineForm`].
+/// The selected storyline as a list of its drafts.
 #[component]
-fn ExistingTemplateEditor(
-    api: TemplateApi,
-    id: String,
-    set_session: WriteSignal<Option<JWT>>,
-    on_saved: Callback<String>,
+fn StorylineView(
+    doc: RwSignal<Doc>,
+    api: StoredValue<WorkerApi>,
+    uploads: StoredValue<UploadApi>,
+    plap: StoredValue<PlapApi>,
+    library: Library,
 ) -> impl IntoView {
-    let (reload, set_reload) = signal(0u32);
+    let tipe = doc.with_untracked(|d| d.storyline.tipe);
+    let id = doc.with_untracked(|d| d.storyline.id.to_string());
+    let dragging = RwSignal::new(None::<usize>);
+    let unsaved = Memo::new(move |_| doc.with(Doc::is_unsaved));
+    let saving = Memo::new(move |_| doc.with(|d| d.saving));
+    let deleting = Memo::new(move |_| doc.with(|d| d.deleting));
+    let sync_error = move || doc.with(|d| d.sync_error.clone());
 
-    let data = LocalResource::new({
-        let api = api.clone();
-        let id = id.clone();
-        move || {
-            let api = api.clone();
-            let id = id.clone();
-            reload.track();
-            async move { api.read(&id).await }
+    let confirmation = format!("Delete {id}? This can't be undone.");
+    let on_delete = move |_| {
+        if window()
+            .confirm_with_message(&confirmation)
+            .unwrap_or(false)
+        {
+            library.delete(doc);
         }
-    });
+    };
+
+    let on_add = move |_| doc.update(|d| d.push(blank_draft(tipe)));
 
     view! {
         <section class="panel template-panel">
             <header class="panel-head">
-                <h2 class="panel-title">{id.clone()}</h2>
-                <button
-                    class="peek-btn panel-refresh"
-                    title="Refresh"
-                    on:click=move |_| set_reload.update(|n| *n += 1)
-                >
-                    "↻"
-                </button>
+                <h2 class="panel-title">{id}</h2>
+                <div class="panel-actions">
+                    <span class="tag">
+                        {move || if unsaved.get() { "unsaved changes" } else { "saved" }}
+                    </span>
+                    <button
+                        class="ghost-btn danger"
+                        disabled=move || saving.get() || deleting.get()
+                        on:click=on_delete
+                    >
+                        {move || if deleting.get() { "Deleting…" } else { "Delete" }}
+                    </button>
+                    <button
+                        class="ghost-btn"
+                        disabled=move || saving.get() || deleting.get() || !unsaved.get()
+                        on:click=move |_| library.save(doc)
+                    >
+                        {move || if saving.get() { "Saving…" } else { "Save" }}
+                    </button>
+                </div>
             </header>
 
-            <Suspense fallback=|| view! { <p class="muted panel-note">"Loading…"</p> }>
-                {
-                    let api = api.clone();
-                    move || {
-                        let api = api.clone();
-                        Suspend::new(async move {
-                            match data.await {
-                                Ok(storyline) => {
-                                    view! { <StorylineForm api storyline set_session on_saved /> }
-                                        .into_any()
-                                }
-                                Err(DomainError::NotAllowed(_)) => {
-                                    request_animation_frame(move || {
-                                        session::clear();
-                                        set_session.set(None);
-                                    });
-                                    view! {
-                                        <p class="muted panel-note">
-                                            "Session expired — returning to sign in…"
-                                        </p>
-                                    }
-                                        .into_any()
-                                }
-                                Err(err) => {
-                                    view! {
-                                        <p class="auth-error">{format!("Failed to load: {err}")}</p>
-                                    }
-                                        .into_any()
-                                }
+            <div class="tpl-body">
+                {move || sync_error().map(|e| view! { <p class="auth-error">{e}</p> })}
+
+                <StorylineSettings doc api />
+
+                <div class="tpl-inferences">
+                    <div class="tpl-inferences-head">
+                        <h3 class="tpl-subtitle">"Scenes"</h3>
+                        <button class="ghost-btn" on:click=on_add>
+                            "+ Add scene"
+                        </button>
+                    </div>
+                    <ul class="item-list tpl-inference-list">
+                        <For
+                            each=move || doc.with(|d| d.keys.clone())
+                            key=|scene| *scene
+                            children=move |scene| {
+                                view! { <SceneRow doc scene dragging api uploads plap library /> }
                             }
-                        })
-                    }
-                }
-            </Suspense>
+                        />
+                    </ul>
+                </div>
+            </div>
         </section>
     }
 }
 
 #[component]
 pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView {
-    let api = TemplateApi::new(jwt, URL(ENV.api_base.to_string()));
+    let account = jwt.clone();
+    let host = URL(ENV.api_base.into());
+    let api = StoredValue::new(WorkerApi::new(jwt.clone(), host.clone()));
+    let uploads = StoredValue::new(UploadApi::new(jwt.clone(), host.clone()));
+    let plap = StoredValue::new(PlapApi::new(
+        jwt.clone(),
+        host.clone(),
+        StorageBucket(ENV.model_bucket.to_string()),
+        StorageBucket(ENV.io_bucket.to_string()),
+    ));
+    let library = Library::new(TemplateApi::new(jwt, host));
+    library.refresh();
 
-    let (ids, set_ids) = signal::<Vec<String>>(Vec::new());
-    let (list_status, set_list_status) = signal(String::new());
-    let (selected, set_selected) = signal::<Option<TemplateTarget>>(None);
+    let new_name = RwSignal::new(String::new());
 
-    let selected_existing_id = Memo::new(move |_| match selected.get() {
-        Some(TemplateTarget::Existing(id)) => Some(id),
-        _ => None,
-    });
+    let on_select = move |ev: leptos::ev::Event| {
+        let value = event_target_value(&ev);
+        library.open((!value.is_empty()).then_some(StorylineId(value)));
+    };
 
-    // fetch the id list once, on mount
-    {
-        let api = api.clone();
-        Effect::new(move |_| {
-            let api = api.clone();
-            spawn_local(async move {
-                match api.list().await {
-                    Ok(list) => set_ids.set(list),
-                    Err(DomainError::NotAllowed(_)) => {
-                        session::clear();
-                        set_session.set(None);
-                    }
-                    Err(e) => set_list_status.set(format!("Failed to load templates: {e}")),
-                }
-            });
-        });
-    }
+    let on_new = move |tipe: StorylineType| {
+        if library.create(&new_name.get_untracked(), tipe) {
+            new_name.set(String::new());
+        }
+    };
 
-    let on_saved = Callback::new(move |id: String| {
-        set_ids.update(|list| {
-            if !list.iter().any(|x| x == &id) {
-                list.push(id.clone());
-            }
-        });
-        set_selected.set(Some(TemplateTarget::Existing(id)));
-    });
-
-    let on_create = Callback::new(move |id: String| {
-        set_selected.set(Some(TemplateTarget::New(blank_storyline(id))));
-    });
-
-    let logout = move |_| {
-        session::clear();
-        set_session.set(None);
+    // a file dropped outside a drop zone would make the browser open it, losing
+    // unsaved edits
+    let ignore_files = |ev: leptos::ev::DragEvent| {
+        if image::is_file_drag(&ev) {
+            ev.prevent_default();
+        }
     };
 
     view! {
-        <main class="dash">
+        <main class="dash" on:dragover=ignore_files on:drop=ignore_files>
             <header class="dash-bar">
                 <span class="brand">
                     <span class="brand-mark">"⬡"</span>
@@ -775,49 +921,64 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
                         "Templates"
                     </a>
                 </nav>
-                <button class="ghost-btn" on:click=logout>
-                    "Log out"
-                </button>
+                <Account jwt=account set_session />
             </header>
 
             <section class="dash-body wide">
                 <h1>"Templates"</h1>
 
-                {move || {
-                    let s = list_status.get();
-                    (!s.is_empty()).then(|| view! { <p class="auth-error">{s}</p> })
-                }}
+                {move || library.error.get().map(|e| view! { <p class="auth-error">{e}</p> })}
 
                 <div class="tpl-picker">
-                    <TemplateSelect ids selected=selected_existing_id set_selected />
-                    <NewTemplateForm ids on_create />
+                    <select class="panel-input tpl-select" on:change=on_select>
+                        <option value="" prop:selected=move || library.selected.get().is_none()>
+                            "— choose a storyline —"
+                        </option>
+                        <For
+                            each=move || library.ids()
+                            key=|id| id.clone()
+                            children=move |id| {
+                                let value = id.0.clone();
+                                let label = id.0.clone();
+                                view! {
+                                    <option
+                                        value=value
+                                        prop:selected=move || {
+                                            library.selected.get().as_ref() == Some(&id)
+                                        }
+                                    >
+                                        {label}
+                                    </option>
+                                }
+                            }
+                        />
+                    </select>
+                    <input
+                        class="panel-input tpl-select"
+                        placeholder="new storyline name"
+                        prop:value=move || new_name.get()
+                        on:input=move |ev| new_name.set(event_target_value(&ev))
+                    />
+                    <button class="ghost-btn" on:click=move |_| on_new(StorylineType::T2I)>
+                        "+ New T2I"
+                    </button>
+                    <button class="ghost-btn" on:click=move |_| on_new(StorylineType::I2V)>
+                        "+ New I2V"
+                    </button>
                 </div>
 
                 {move || {
-                    selected
-                        .get()
-                        .map(|target| match target {
-                            TemplateTarget::Existing(id) => {
-                                view! {
-                                    <ExistingTemplateEditor api=api.clone() id set_session on_saved />
-                                }
-                                    .into_any()
-                            }
-                            TemplateTarget::New(storyline) => {
-                                let label = storyline.id.0.clone();
-                                view! {
-                                    <section class="panel template-panel">
-                                        <header class="panel-head">
-                                            <h2 class="panel-title">{label}</h2>
-                                            <span class="tag">"unsaved"</span>
-                                        </header>
-                                        <StorylineForm api=api.clone() storyline set_session on_saved />
-                                    </section>
-                                }
-                                    .into_any()
-                            }
-                        })
+                    (library.selected.get().is_some() && library.current().is_none())
+                        .then(|| view! { <p class="muted">"Loading…"</p> })
                 }}
+
+                // keyed so switching storylines remounts the view. A plain closure
+                // would reuse rows whose keys match, leaving stale state behind.
+                <For
+                    each=move || library.current()
+                    key=|(id, _)| id.clone()
+                    children=move |(_, doc)| view! { <StorylineView doc api uploads plap library /> }
+                />
             </section>
         </main>
     }

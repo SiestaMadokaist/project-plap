@@ -6,6 +6,7 @@ pub(crate) fn code(e: &DomainError) -> u16 {
         DomainError::MissingPayload => 400,
         DomainError::NotFound => 404,
         DomainError::NotAllowed(_) => 403,
+        DomainError::TransferTooLarge { .. } => 413,
         DomainError::ValidationError(_) => 403,
         DomainError::Prerequisite(_) => 412,
         DomainError::RateLimited => 429,
@@ -16,7 +17,6 @@ pub(crate) fn code(e: &DomainError) -> u16 {
         DomainError::Serialize(_) => 500,
         DomainError::NotImplemented => 501,
         DomainError::InvalidSelector(_) => 500,
-        DomainError::TransferTooLarge { .. } => 500,
         DomainError::BillOptimization(_) => 500,
 
         // --- an upstream dependency failed (5xx) ---

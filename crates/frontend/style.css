@@ -229,6 +229,22 @@ body {
   color: var(--text);
 }
 
+.ghost-btn.danger {
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+  color: var(--danger-text);
+}
+
+.ghost-btn.danger:hover {
+  border-color: var(--danger-text);
+}
+
+.ghost-btn:disabled {
+  border-color: var(--border);
+  color: var(--text-mute);
+  cursor: not-allowed;
+}
+
 .dash-body {
   max-width: 760px;
   margin: 0 auto;
@@ -277,6 +293,29 @@ body {
   padding: 14px 16px;
   background: var(--surface-2);
   border-bottom: 1px solid var(--border);
+}
+
+.panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+
+.account {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.account-name {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-dim);
+  font-size: 13px;
 }
 
 .panel-title {
@@ -538,6 +577,135 @@ body {
   justify-content: space-between;
   gap: 10px;
   margin-bottom: 10px;
+}
+
+/* scene: prompts on the left, params on the right */
+.scene-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.scene-column {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* image-to-video scenes get a thumbnail column of a fixed width */
+.scene-columns.with-image {
+  grid-template-columns: 160px minmax(0, 3fr) minmax(0, 2fr);
+}
+
+.scene-image {
+  width: 160px;
+}
+
+.dropzone {
+  display: grid;
+  place-items: center;
+  width: 160px;
+  height: 160px;
+  overflow: hidden;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  color: var(--text-mute);
+  font-size: 12px;
+  text-align: center;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.dropzone:hover,
+.dropzone.over {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.dropzone img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.dropzone span {
+  padding: 8px;
+}
+
+.dropzone input {
+  display: none;
+}
+
+.args-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: end;
+}
+
+.args-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.size-input {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 8px;
+  align-items: end;
+}
+
+.size-input .peek-btn {
+  /* centred against the inputs, not the labels above them */
+  margin-bottom: 7px;
+}
+
+.number-input {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.param-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+@media (max-width: 720px) {
+  .scene-columns,
+  .scene-columns.with-image {
+    grid-template-columns: 1fr;
+  }
+}
+
+.scene-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.drag-handle {
+  cursor: grab;
+  color: var(--text-mute);
+  user-select: none;
+}
+
+/* the scene that Ctrl+Enter acts on */
+.inference-row:focus-within {
+  border-color: var(--accent);
+}
+
+.inference-row:focus {
+  outline: none;
+}
+
+.inference-row.dragging {
+  opacity: 0.5;
 }
 
 .inference-head {

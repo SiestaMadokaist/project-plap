@@ -1,6 +1,6 @@
-#[cfg(feature = "datatransfer")]
+// #[cfg(feature = "datatransfer")]
 use std::path::PathBuf;
-#[cfg(feature = "datatransfer")]
+// #[cfg(feature = "datatransfer")]
 use std::{path::Path, process::Stdio};
 
 use aws_config::SdkConfig;
@@ -10,9 +10,9 @@ use aws_sdk_s3::{
     Client,
 };
 use domain::storage::{DirTree, ItemVersion};
-#[cfg(feature = "datatransfer")]
+// #[cfg(feature = "datatransfer")]
 use tokio::process::Command;
-#[cfg(feature = "datatransfer")]
+// #[cfg(feature = "datatransfer")]
 use tokio::sync::OnceCell;
 
 use crate::application::ports::clients::storage::StorageClient;
@@ -27,7 +27,7 @@ pub struct S3Storage {
     client: Client,
     region: ComputeRegion,
     bucket: String,
-    #[cfg(feature = "datatransfer")]
+    // #[cfg(feature = "datatransfer")]
     bucket_region: OnceCell<String>,
     // set none if bucket doesnt allow acl
     acl: Option<ObjectCannedAcl>,
@@ -76,7 +76,7 @@ impl S3Storage {
             client,
             region,
             bucket,
-            #[cfg(feature = "datatransfer")]
+            // #[cfg(feature = "datatransfer")]
             bucket_region: OnceCell::new(),
             rootdir,
             local_workdir,
@@ -85,7 +85,7 @@ impl S3Storage {
         }
     }
 
-    #[cfg(feature = "datatransfer")]
+    // #[cfg(feature = "datatransfer")]
     async fn bucket_region(&self) -> Result<ComputeRegion, DomainError> {
         if let Some(region) = self.bucket_region.get() {
             return ComputeRegion::try_from(region.as_str())
@@ -118,7 +118,7 @@ impl S3Storage {
         Ok(computed)
     }
 
-    #[cfg(feature = "datatransfer")]
+    // #[cfg(feature = "datatransfer")]
     async fn is_same_region(&self) -> Result<bool, DomainError> {
         let bucket_region = self.bucket_region().await?;
         Ok(bucket_region == self.region)
@@ -137,7 +137,7 @@ impl S3Storage {
             .to_string()
     }
 
-    #[cfg(feature = "datatransfer")]
+    // #[cfg(feature = "datatransfer")]
     fn assert_within_limit(&self, size: i64) -> Result<(), DomainError> {
         if size > self.max_size {
             return Err(DomainError::TransferTooLarge {
@@ -150,7 +150,7 @@ impl S3Storage {
 
     // sums the size of every object under `key` and reports whether it's a
     // single exact-match object (plain `cp`) or a prefix (`cp --recursive`).
-    #[cfg(feature = "datatransfer")]
+    // #[cfg(feature = "datatransfer")]
     async fn remote_extent(&self, key: &str) -> Result<(i64, bool), DomainError> {
         let mut total: i64 = 0;
         let mut count: u32 = 0;
@@ -198,7 +198,7 @@ impl S3Storage {
         Ok((total, !(count == 1 && exact_match)))
     }
 
-    #[cfg(feature = "datatransfer")]
+    // #[cfg(feature = "datatransfer")]
     fn local_size(path: &Path) -> std::io::Result<i64> {
         let meta = std::fs::metadata(path)?;
         if meta.is_dir() {
@@ -216,7 +216,7 @@ impl S3Storage {
      * using spawn aws s3 cp because it is much more faster than buffer streaming.
      * because aws s3 cp is performing the task in multiple connection.
      */
-    #[cfg(feature = "datatransfer")]
+    // #[cfg(feature = "datatransfer")]
     async fn spawn_cp(&self, args: &Vec<String>) -> Result<(), DomainError> {
         let mut cmd = Command::new("aws");
         cmd.args(args);
@@ -238,7 +238,7 @@ impl S3Storage {
 }
 
 impl S3Storage {
-    #[cfg(feature = "datatransfer")]
+    // #[cfg(feature = "datatransfer")]
     fn download_args(
         &self,
         remote: &StoragePath,
@@ -259,7 +259,7 @@ impl S3Storage {
         Ok(args)
     }
 
-    #[cfg(feature = "datatransfer")]
+    // #[cfg(feature = "datatransfer")]
     fn upload_args(
         &self,
         remote: &StoragePath,
@@ -288,7 +288,7 @@ impl StorageClient for S3Storage {
         "s3".into()
     }
 
-    #[cfg(feature = "datatransfer")]
+    // #[cfg(feature = "datatransfer")]
     fn abs_path(&self, path: &Path) -> PathBuf {
         let path_str = path.to_str().unwrap_or_default();
         let dst = format!("{}{}", self.local_workdir, path_str);
@@ -300,7 +300,7 @@ impl StorageClient for S3Storage {
         StorageBucket(self.bucket.clone())
     }
 
-    #[cfg(feature = "datatransfer")]
+    // #[cfg(feature = "datatransfer")]
     async fn download(&self, remote: &StoragePath, local: &Path) -> Result<(), DomainError> {
         tracing::debug!("starting download");
         let same_region = self.is_same_region().await?;
@@ -317,7 +317,7 @@ impl StorageClient for S3Storage {
         self.spawn_cp(&args).await
     }
 
-    #[cfg(feature = "datatransfer")]
+    // #[cfg(feature = "datatransfer")]
     async fn upload(&self, local: &Path, remote: &StoragePath) -> Result<(), DomainError> {
         let same_region = self.is_same_region().await?;
         if !same_region {
@@ -363,6 +363,28 @@ impl StorageClient for S3Storage {
             .get_object()
             .bucket(&self.bucket)
             .key(self.key(path))
+            .presigned(config)
+            .await
+            .map_err(|e| DomainError::Disconnected(e.to_string()))?;
+        Ok(req.uri().to_string())
+    }
+
+    async fn presigned_put(
+        &self,
+        path: &StoragePath,
+        size: u64,
+        ttl: std::time::Duration,
+    ) -> Result<String, DomainError> {
+        let config = aws_sdk_s3::presigning::PresigningConfig::expires_in(ttl)
+            .map_err(|e| DomainError::Serialize(e.to_string()))?;
+        let length = i64::try_from(size).map_err(|e| DomainError::Serialize(e.to_string()))?;
+        let req = self
+            .client
+            .put_object()
+            .bucket(&self.bucket)
+            .key(self.key(path))
+            // signed into the url, so S3 refuses any other body size
+            .content_length(length)
             .presigned(config)
             .await
             .map_err(|e| DomainError::Disconnected(e.to_string()))?;
@@ -484,16 +506,16 @@ mod tests {
 
     // use aws_sdk_s3::types::ObjectCannedAcl::PublicRead;
 
-    #[cfg(feature = "datatransfer")]
+    // #[cfg(feature = "datatransfer")]
     use std::str::FromStr;
 
-    #[cfg(feature = "datatransfer")]
+    // #[cfg(feature = "datatransfer")]
     use aws_sdk_s3::types::ObjectCannedAcl::PublicRead;
 
-    #[cfg(feature = "datatransfer")]
+    // #[cfg(feature = "datatransfer")]
     use super::*;
     #[test]
-    #[cfg(feature = "datatransfer")]
+    // #[cfg(feature = "datatransfer")]
     fn test_download_args() -> Result<(), DomainError> {
         use std::str::FromStr;
 
@@ -521,7 +543,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(feature = "datatransfer")]
+    // #[cfg(feature = "datatransfer")]
     #[test]
     fn test_upload_args() -> Result<(), DomainError> {
         let config = SdkConfig::builder()
@@ -545,6 +567,37 @@ mod tests {
             "s3 cp models/checkpoints/x.safetensors s3://test-bucket/models/checkpoints/1322/x.safetensors --recursive";
         let actual = args.join(" ");
         assert_eq!(&actual, expected);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn presigned_put_signs_the_content_length() -> Result<(), DomainError> {
+        let config = SdkConfig::builder()
+            .behavior_version(aws_config::BehaviorVersion::latest())
+            .credentials_provider(aws_sdk_s3::config::SharedCredentialsProvider::new(
+                aws_sdk_s3::config::Credentials::new("key", "secret", None, None, "test"),
+            ))
+            .build();
+        let storage = S3Storage::new(
+            config,
+            ComputeRegion::AWSUsEast1,
+            "test-bucket".into(),
+            "models/".into(),
+            "models/".into(),
+            100,
+            None,
+        );
+        let url = storage
+            .presigned_put(
+                &StoragePath("uploads/x".into()),
+                42,
+                std::time::Duration::from_secs(60),
+            )
+            .await?;
+        println!("{url}");
+        assert!(url.contains("X-Amz-SignedHeaders=content-length%3Bhost"));
+        // a checksum computed over the (empty) presign-time body would break every upload
+        assert!(!url.to_lowercase().contains("checksum"));
         Ok(())
     }
 

@@ -10,7 +10,7 @@ http:
     type: json
     data: |-
       {
-        "address": "0xef5864d650441d5a5f696cd0e4f19b116fa22180",
+        "address": "0xac17c13e5ffb6a744361a5e174af5ae1a8333fdb",
         "iat": {{iat}},
         "exp": {{exp}}
       }
@@ -35,5 +35,6 @@ settings:
   timeout: 0
   followRedirects: true
   maxRedirects: 5
+  forwardAuthorizationHeader: true
 
 docs: Request a login challenge. iat/exp are unix seconds, set by the before-request script (iat = now - 5s, exp = now + 1h). The server rejects clock drift and sessions longer than AUTH_SESSION_TTL.

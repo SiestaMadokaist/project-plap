@@ -1,0 +1,47 @@
+info:
+  name: Queue inference
+  type: http
+  seq: 4
+
+http:
+  method: POST
+  url: "{{baseUrl}}/agents/command/generate"
+  body:
+    type: json
+    data: |-
+      {
+        "action_id": "Inference-sample",
+        "priority": 1760000000000,
+        "tasks": [
+          {
+            "wf_path": null,
+            "checkpoint": "diving-anima-v7.0.safetensors",
+            "evaluated": {
+              "original": "1girl, solo, on stage, playing piano",
+              "refined": null
+            },
+            "args": {
+              "tipe": "anima",
+              "height": 1008,
+              "width": 800,
+              "n": 1,
+              "step": 8,
+              "image_ref": null
+            }
+          }
+        ]
+      }
+  auth:
+    type: bearer
+    token: "{{token}}"
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  Queue a batch of prepared tasks as one inference command.
+  args.tipe: anima (height, width, n, step) | ltx (duration, fps).
+  An action_id that is already queued is rejected with 412.

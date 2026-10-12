@@ -25,6 +25,8 @@ pub enum Known {
     ClipText(NodeInput<inputs::ClipTextEncode>),
     #[serde(rename = "EmptySD3LatentImage")]
     SD3Latent(NodeInput<inputs::EmptySD3LatentImage>),
+    #[serde(rename = "KSampler")]
+    KSampler(NodeInput<inputs::KSampler>),
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]

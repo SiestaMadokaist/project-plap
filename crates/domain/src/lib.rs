@@ -4,6 +4,6 @@ pub mod errors;
 pub mod hot_reload;
 pub mod prompts;
 pub mod storage;
-pub mod storyline;
+pub mod storyboard;
 pub mod translation;
 pub mod user;
