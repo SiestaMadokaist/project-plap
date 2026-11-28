@@ -16,7 +16,7 @@ use crate::{
 pub mod inputs;
 pub mod nodes;
 
-#[derive(Debug, Serialize, Clone, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ExportApi {
     client_id: String,
     prompt: HashMap<String, ApiNode>,

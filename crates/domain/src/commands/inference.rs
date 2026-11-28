@@ -1,31 +1,16 @@
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
 
 use crate::storage::StoragePath;
-use pkg::types::{strings::URL, unit};
+use pkg::{
+    prompt::{evaluated::Compiled, raw::Raw},
+    types::{strings::URL, unit},
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkflowId(pub String);
-
 pub trait Inferrable {}
-/**
- * the evaluated string
- * comments is stripped
- * variables is evaluated
- *
- * the evaluation is performed is in the frontend side
- * @example
- * """
- * # Qualifiers
- * masterpiece, best quality, absurdres
- *
- * # MC Female
- * lumine from genshin impact
- *
- * # Expression
- * happy, smile, winking.
- * """
- */
-impl Inferrable for String {}
+// impl Inferrable for Raw {}
+
 /**
  * when the prompts request already evaluated and ready to be queued
  */
@@ -34,8 +19,8 @@ pub struct InferenceConfig<S: Inferrable> {
     pub workflow_id: Option<StoragePath>,
     pub loras: Vec<StoragePath>,
     pub checkpoint: String,
-    pub positive: S,
-    pub negative: S,
+    // pub image: Prompt<S>,
+    pub negative: String,
     pub width: unit::Px,
     pub height: unit::Px,
     pub steps: unit::Index1,
@@ -65,10 +50,14 @@ where
     Ok(n_iter)
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
-pub struct InferenceArgs {
-    pub config: InferenceConfig<String>,
-}
+// #[derive(Debug, Serialize, Deserialize, Clone)]
+// pub struct InferenceArgs {
+//     pub config: InferenceConfig<Compiled>,
+// }
+
+// impl InferenceConfig<String> {
+//     pub fn infer(&self) -> InferenceConfig<RawTemplate>
+// }
 
 #[cfg(test)]
 mod tests {

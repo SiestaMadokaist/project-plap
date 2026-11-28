@@ -1,14 +1,13 @@
 interface Preset {
-    name: string,
-    params: Map<string, string>;
+    name: string;
+    params: Params;
 }
 
 type Option<X> = undefined | X;
-
 type VarName = string & { _?: 'varname' };
 type VarValue = string & { _?: 'varvalue' };
 type PublicURL = string & { _?: 'url' };
-type RawTemplate = string & { _?: 'raw' };
+type Template = string & { _?: 'raw' };
 type Compiled = string & { _?: 'compiled' };
 // type Refined = string & { _?: 'refined' };
 
@@ -21,10 +20,12 @@ interface Evaluated {
 }
 
 interface Raw {
-    text: RawTemplate;
+    text: Template;
     params: Params;
     evaluated(default_args: Params): Evaluated;
 }
+
+// --- probably go to domain
 
 interface PromptImage {
     workflow_id: string,
@@ -53,7 +54,6 @@ interface Prepared<T extends PromptArgs> {
     args: T,
 }
 
-// --- probably go to domain
 interface StoryBoard<T extends PromptArgs> {
     id: string;
     shots: Draft<T>[];
