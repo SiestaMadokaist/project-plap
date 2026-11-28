@@ -4,7 +4,7 @@ use domain::{
     commands::inference::InferenceConfig,
     errors::DomainError,
     storage::StoragePath,
-    storyline::{RawTemplate, Storyline, StoryTemplateId},
+    storyboard::{RawTemplate, StoryTemplateId, Storyboard},
 };
 use leptos::prelude::*;
 use pkg::{
@@ -83,8 +83,8 @@ fn default_inference() -> InferenceConfig<RawTemplate> {
 }
 
 /// A brand new, empty template: one blank inference, no variables.
-fn blank_storyline(id: String) -> Storyline {
-    Storyline {
+fn blank_storyline(id: String) -> Storyboard {
+    Storyboard {
         id: StoryTemplateId(id),
         inferences: vec![default_inference()],
         variables: HashMap::new(),
@@ -96,7 +96,7 @@ fn blank_storyline(id: String) -> Storyline {
 #[derive(Clone)]
 enum TemplateTarget {
     Existing(String),
-    New(Storyline),
+    New(Storyboard),
 }
 
 /// One row of the variables editor: a fixed key plus an editable value.
@@ -111,7 +111,7 @@ struct VariableEntry {
 /// (alphabetically, since `HashMap` has no stable order of its own), then
 /// any template reference that isn't defined yet (seeded with an empty
 /// value so it shows up as needing one).
-fn collect_variables(storyline: &Storyline) -> Vec<VariableEntry> {
+fn collect_variables(storyline: &Storyboard) -> Vec<VariableEntry> {
     let mut order: Vec<String> = storyline.variables.keys().cloned().collect();
     order.sort();
     let mut values = storyline.variables.clone();
@@ -166,7 +166,13 @@ fn to_row(base: InferenceConfig<RawTemplate>, key: u32) -> InferenceRowData {
         key,
         workflow_id: RwSignal::new(base.workflow_id.map(|w| w.0).unwrap_or_default()),
         checkpoint: RwSignal::new(base.checkpoint),
-        loras: RwSignal::new(base.loras.into_iter().map(|l| l.0).collect::<Vec<_>>().join("\n")),
+        loras: RwSignal::new(
+            base.loras
+                .into_iter()
+                .map(|l| l.0)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
         width: RwSignal::new(base.width.0),
         height: RwSignal::new(base.height.0),
         steps: RwSignal::new(base.steps.0),
@@ -180,8 +186,8 @@ fn to_row(base: InferenceConfig<RawTemplate>, key: u32) -> InferenceRowData {
 
 fn to_inference(row: &InferenceRowData) -> InferenceConfig<RawTemplate> {
     let workflow_id = row.workflow_id.get_untracked();
-    let workflow_id = (!workflow_id.trim().is_empty())
-        .then(|| StoragePath(workflow_id.trim().to_string()));
+    let workflow_id =
+        (!workflow_id.trim().is_empty()).then(|| StoragePath(workflow_id.trim().to_string()));
     let loras = row
         .loras
         .get_untracked()
@@ -206,7 +212,7 @@ fn to_inference(row: &InferenceRowData) -> InferenceConfig<RawTemplate> {
     }
 }
 
-fn collect_inferences(storyline: &Storyline) -> Vec<InferenceRowData> {
+fn collect_inferences(storyline: &Storyboard) -> Vec<InferenceRowData> {
     storyline
         .inferences
         .iter()
@@ -538,7 +544,7 @@ fn InferenceRow(
 #[component]
 fn StorylineForm(
     api: TemplateApi,
-    storyline: Storyline,
+    storyline: Storyboard,
     set_session: WriteSignal<Option<JWT>>,
     on_saved: Callback<String>,
 ) -> impl IntoView {
@@ -572,9 +578,13 @@ fn StorylineForm(
         move |_| {
             let api = api.clone();
             let id = id.clone();
-            let edited = Storyline {
+            let edited = Storyboard {
                 id: StoryTemplateId(id.clone()),
-                inferences: inferences.get_untracked().iter().map(to_inference).collect(),
+                inferences: inferences
+                    .get_untracked()
+                    .iter()
+                    .map(to_inference)
+                    .collect(),
                 variables: variables
                     .get_untracked()
                     .into_iter()

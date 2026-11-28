@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use serde::{Deserialize, Serialize};
+
 use crate::prompt::{
     base::{Compiled, Params},
     error::PromptError,
@@ -7,6 +9,7 @@ use crate::prompt::{
     template::Template,
 };
 
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Raw {
     content: Template,
     params: Params,

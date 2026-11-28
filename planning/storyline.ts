@@ -30,8 +30,10 @@ interface Raw {
 interface PromptImage {
     workflow_id: string,
     type: 'image';
+
     height: number,
     width: number,
+    step: number,
     iter: number; // how many times generated.
 }
 
@@ -64,5 +66,4 @@ interface StoryBoard<T extends PromptArgs> {
 interface QueuedTasks<T extends PromptArgs> {
     id: string;
     shots: Prepared<T>[];
-
 }
