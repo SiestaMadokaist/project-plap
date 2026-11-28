@@ -6,21 +6,72 @@ use crate::prompt::base::VarName;
 pub struct Template(pub String);
 impl Template {
     /**
-     * returns every #(name) found here, where name is alphanumeric + ':'
+     * remove every comments
+     * line that starts with "#" is a comment
      */
-    pub(crate) fn keys(&self) -> impl Iterator<Item = &str> + '_ {
-        self.0
-            .split("#(")
+    fn cleaned(&self) -> String {
+        let lines = self.0.split("\n");
+        let mut v: Vec<&str> = vec![];
+        for line in lines {
+            if line.starts_with("#") {
+                continue;
+            }
+            v.push(line);
+        }
+        v.join("\n")
+    }
+
+    /**
+     * returns every %(name) found here, where name is alphanumeric + ':'
+     */
+    pub(crate) fn varnames(&self) -> Vec<VarName> {
+        let cleaned = self.cleaned();
+        cleaned
+            .split("%(")
             .skip(1) // text before the first "#("
             .filter_map(|segment| segment.split_once(')'))
             .map(|(name, _)| name)
             .filter(|name| {
                 !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == ':')
             })
+            .map(|x| VarName(x.to_string()))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::prompt::template::Template;
+    #[test]
+    fn test_simple() -> Result<(), ()> {
+        let text = "hello %(mc:female), your %(outfit:upper) looks dazzling";
+        let template = Template(text.into());
+        let keys = template.varnames();
+        assert_eq!(keys[0].0, "mc:female");
+        assert_eq!(keys[1].0, "outfit:upper");
+        Ok(())
     }
 
-    pub(crate) fn varnames(&self) -> impl Iterator<Item = VarName> + '_ {
-        let keys = self.keys();
-        keys.into_iter().map(|x| VarName(x.to_string()))
+    #[test]
+    fn test_multiline() -> Result<(), ()> {
+        let text = [
+            "# Qualifiers (xxx:abc)",
+            "masterpiece, best quality, absurdres, high quality",
+            "# Background",
+            "beach background, parasol, horizon",
+            "# Characters",
+            "%(mc:female) %(xxx:123)",
+            "# Head",
+            "%(outfit:head)",
+        ]
+        .join("\n");
+        let template = Template(text);
+        let cleaned = template.cleaned();
+        assert!(cleaned.find("Qualifiers").is_none());
+        let keys = template.varnames();
+        assert_eq!(keys[0].0, "mc:female");
+        assert_eq!(keys[1].0, "xxx:123");
+        assert_eq!(keys[2].0, "outfit:head");
+        Ok(())
     }
 }

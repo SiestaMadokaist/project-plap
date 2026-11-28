@@ -1,6 +1,6 @@
+use crate::prompt::base::Compiled;
 use serde::{Deserialize, Serialize};
 
-use crate::prompt::base::Compiled;
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Evaluated {
     pub original: Compiled,

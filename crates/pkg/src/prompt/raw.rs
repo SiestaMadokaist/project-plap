@@ -13,7 +13,7 @@ pub struct Raw {
 impl Raw {
     fn compiled(&self, defaults: Params) -> Result<Compiled, PromptError> {
         // let combined = self.combined(defaults)?;
-        let varnames: Vec<VarName> = self.content.varnames().collect();
+        let varnames: Vec<VarName> = self.content.varnames();
         let mut result = self.content.clone().0;
         for name in varnames {
             let local = self.params.get(&name);
