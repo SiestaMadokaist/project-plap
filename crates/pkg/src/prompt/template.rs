@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-use crate::prompt::base::VarName;
+use crate::prompt::{
+    base::{Compiled, Params, VarName},
+    error::PromptError,
+};
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Hash)]
 pub struct Template(pub String);
@@ -9,7 +12,7 @@ impl Template {
      * remove every comments
      * line that starts with "#" is a comment
      */
-    fn cleaned(&self) -> String {
+    pub fn cleaned(&self) -> String {
         let lines = self.0.split("\n");
         let mut v: Vec<&str> = vec![];
         for line in lines {
@@ -19,6 +22,19 @@ impl Template {
             v.push(line);
         }
         v.join("\n")
+    }
+
+    pub fn compile(&self, params: Params) -> Result<Compiled, PromptError> {
+        let varnames: Vec<VarName> = self.varnames();
+        let mut result = self.cleaned();
+        for name in varnames {
+            let local = params.get(&name);
+            let value = local.ok_or_else(|| PromptError::MissingVariable(name.clone()));
+            let placeholder = format!("%({})", name.0);
+            let unwrapped = value?;
+            result = result.replace(&placeholder, &unwrapped.0);
+        }
+        Ok(Compiled(result))
     }
 
     /**
@@ -62,7 +78,7 @@ mod tests {
             "# Characters",
             "%(mc:female) %(xxx:123)",
             "# Head",
-            "%(outfit:head)",
+            "%(body:head)",
         ]
         .join("\n");
         let template = Template(text);
@@ -71,7 +87,7 @@ mod tests {
         let keys = template.varnames();
         assert_eq!(keys[0].0, "mc:female");
         assert_eq!(keys[1].0, "xxx:123");
-        assert_eq!(keys[2].0, "outfit:head");
+        assert_eq!(keys[2].0, "body:head");
         Ok(())
     }
 }
