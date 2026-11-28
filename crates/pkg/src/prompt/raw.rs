@@ -23,7 +23,7 @@ impl Raw {
         }
     }
 
-    pub fn set_params(&mut self, params: Params) {
+    pub fn set_params(&mut self, params: &Params) {
         for key in params.keys() {
             let value = params.get(key).unwrap();
             self.params.insert(key.clone(), value.clone());
@@ -133,7 +133,7 @@ mod tests {
         defaults: &[(&str, &str)],
     ) -> Result<String, PromptError> {
         let mut raw = Raw::new(Template(text.to_string()));
-        raw.set_params(params(local));
+        raw.set_params(&params(local));
         let evaluated = raw.evaluated(params(defaults))?;
         Ok(evaluated.finalized().0.clone())
     }

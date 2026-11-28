@@ -1,6 +1,6 @@
 use domain::{
     errors::DomainError,
-    storyline::{StoryTemplateId, Storyboard},
+    storyboard::{StoryTemplateId, Storyboard},
 };
 use pkg::auth::claims::Username;
 

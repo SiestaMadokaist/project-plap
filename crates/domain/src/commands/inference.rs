@@ -11,10 +11,7 @@ pub struct WorkflowId(pub String);
 pub trait Inferrable {}
 // impl Inferrable for Raw {}
 
-/**
- * when the prompts request already evaluated and ready to be queued
- */
-#[derive(Debug, Serialize, Deserialize, Clone)]
+// #[derive(Debug, Serialize, Deserialize, Clone)]
 // pub struct InferenceConfig {
 //     pub workflow_id: Option<StoragePath>,
 //     pub loras: Vec<StoragePath>,

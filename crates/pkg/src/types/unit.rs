@@ -15,16 +15,31 @@ impl Index1 {
     pub fn next(&mut self) {
         self.0 += 1;
     }
+
+    pub fn idx(&self) -> usize {
+        let i0 = Index0::from(*self);
+        i0.0 as usize
+    }
 }
 
 impl Index0 {
     pub fn next(&mut self) {
         self.0 += 1;
     }
+
+    pub fn idx(&self) -> usize {
+        self.0 as usize
+    }
 }
 
 pub const INDEX_ZERO: Index0 = Index0(0);
 pub const INDEX_FIRST: Index1 = Index1(1);
+
+impl From<usize> for Index0 {
+    fn from(value: usize) -> Self {
+        Index0(value as i32)
+    }
+}
 
 impl From<Index1> for Index0 {
     fn from(value: Index1) -> Self {

@@ -11,7 +11,7 @@ pub struct Draft {
 }
 
 impl Draft {
-    pub fn set_params(&mut self, params: Params) {
+    pub fn set_params(&mut self, params: &Params) {
         self.raw.set_params(params);
     }
 }
