@@ -1,6 +1,6 @@
 use domain::{
     errors::DomainError,
-    storyboard::storyline::{StoryTemplateId, Storyline},
+    storyboard::storyline::{StorylineId, Storyline},
 };
 use pkg::auth::claims::Username;
 
@@ -11,11 +11,11 @@ pub trait StoryTemplateRepository {
         &self,
         owner: &Username,
         recursive: bool,
-    ) -> Result<Vec<StoryTemplateId>, DomainError>;
+    ) -> Result<Vec<StorylineId>, DomainError>;
 
-    async fn get(&self, owner: &Username, id: &StoryTemplateId) -> Result<Storyline, DomainError>;
+    async fn get(&self, owner: &Username, id: &StorylineId) -> Result<Storyline, DomainError>;
 
     async fn write(&self, owner: &Username, payload: &Storyline) -> Result<Storyline, DomainError>;
 
-    async fn delete(&self, owner: &Username, id: &StoryTemplateId) -> Result<(), DomainError>;
+    async fn delete(&self, owner: &Username, id: &StorylineId) -> Result<(), DomainError>;
 }

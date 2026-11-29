@@ -13,17 +13,17 @@ use crate::{
     storyboard::{draft::Draft, preset::Preset},
 };
 
-id_type!(StoryTemplateId);
+id_type!(StorylineId);
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Storyline {
-    pub id: StoryTemplateId,
+    pub id: StorylineId,
     pub scenes: Vec<Draft>,
     pub params: Params,
 }
 
 impl Storyline {
-    pub fn id(&self) -> &StoryTemplateId {
+    pub fn id(&self) -> &StorylineId {
         &self.id
     }
 
@@ -58,7 +58,7 @@ mod tests {
     use crate::storyboard::{
         draft::Draft,
         preset::{Preset, PresetId},
-        storyline::{StoryTemplateId, Storyline},
+        storyline::{Storyline, StorylineId},
     };
 
     const SCENES: usize = 10;
@@ -80,7 +80,7 @@ mod tests {
         .expect("invalid draft fixture");
 
         Storyline {
-            id: StoryTemplateId("story".to_string()),
+            id: StorylineId("story".to_string()),
             scenes: vec![scene; SCENES],
             params: Params::new(),
         }

@@ -4,7 +4,7 @@ use domain::{
     commands::inference::InferenceConfig,
     errors::DomainError,
     storage::StoragePath,
-    storyboard::{RawTemplate, StoryTemplateId, Storyboard},
+    // storyboard::{RawTemplate, StoryTemplateId, Storyboard},
 };
 use leptos::prelude::*;
 use pkg::{

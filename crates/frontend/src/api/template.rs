@@ -1,6 +1,6 @@
 use domain::{
     errors::DomainError,
-    storyboard::{StoryTemplateId, Storyboard},
+    storyboard::storyline::{StorylineId, Storyline},
 };
 use dto::{
     resources::templates::{
@@ -33,8 +33,8 @@ impl TemplateApi {
     }
 
     /// Fetch one template.
-    pub async fn read(&self, id: &str) -> Result<Storyboard, DomainError> {
-        let payload = ReadTemplatePayload(StoryTemplateId(id.to_string()));
+    pub async fn read(&self, id: StorylineId) -> Result<Storyline, DomainError> {
+        let payload = ReadTemplatePayload(id);
         let url = self.host.e("/story/templates/read");
         let builder = Request::post(&url.0)
             .json(&payload)
@@ -45,7 +45,7 @@ impl TemplateApi {
 
     /// Write back an edited template — same `id` as [`Self::read`] returned,
     /// with `inferences` / `variables` changed as needed.
-    pub async fn write(&self, storyline: Storyboard) -> Result<(), DomainError> {
+    pub async fn write(&self, storyline: Storyline) -> Result<(), DomainError> {
         let payload = WriteTemplatePayload(storyline);
         let url = self.host.e("/story/templates/create");
         let builder = Request::post(&url.0)
