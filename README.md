@@ -1,5 +1,4 @@
-# Project Plap
-
+# Project PLAP (PipeLine AI Production)
 A personal playground repository where I tinker with Rust, practice writing cleaner code, and build random tools for whatever has caught my attention lately.
 ---
 

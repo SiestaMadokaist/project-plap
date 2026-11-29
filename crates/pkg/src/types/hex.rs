@@ -13,6 +13,12 @@ pub struct Plain {}
 impl HexPrefix for Plain {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+// on the wire it's a plain string, and deserializing goes through the same validation
+#[serde(try_from = "String", into = "String")]
+#[serde(bound(
+    serialize = "P: Clone",
+    deserialize = "Hex<P>: TryFrom<String, Error = FormatError>"
+))]
 pub struct Hex<P: HexPrefix> {
     pub s: String,
     // used to block manually creating
@@ -86,6 +92,25 @@ impl StringFormat for Hex<Plain> {
 
     fn as_str(&self) -> &str {
         &self.s
+    }
+}
+
+impl<P: HexPrefix> From<Hex<P>> for String {
+    fn from(value: Hex<P>) -> String {
+        value.s
+    }
+}
+
+impl TryFrom<String> for Hex<Zx> {
+    type Error = FormatError;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        value.as_str().try_into()
+    }
+}
+impl TryFrom<String> for Hex<Plain> {
+    type Error = FormatError;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        value.as_str().try_into()
     }
 }
 

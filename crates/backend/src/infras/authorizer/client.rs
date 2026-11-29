@@ -76,6 +76,12 @@ fn deny(e: impl ToString) -> DomainError {
 impl Authorizer for EthAuth {
     async fn challenge(&self, req: ReqChallenge) -> Result<ServerChallenge, DomainError> {
         let now = Timestamp::now().utc().expect("should be a valid utc");
+        tracing::info!(
+            "now={} iat={} exp={}",
+            now.timestamp(),
+            req.iat().0,
+            req.exp().0
+        );
         if !req.is_valid(&now, &self.clock_skew, &self.session_ttl) {
             return Err(deny("challenge request failed validation"));
         }

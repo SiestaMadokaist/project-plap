@@ -14,7 +14,7 @@ API_URL                  = $(shell cd terraform && terraform output -raw api_url
 .PHONY: all verify check lint fmt test typos build package plan deploy run run-api watch-api \
         invoke-api invoke-ws invoke-cron tf-init clean deploy-bin \
         build-api package-api deploy-api frontend-serve frontend-build frontend-deploy \
-        coverage coverage-summary coverage-lcov dynamo dynamo-tables
+        coverage coverage-summary coverage-lcov dynamo dynamo-tables pm2 pm2-stop
 
 all: verify build
 
@@ -140,6 +140,15 @@ run-api:
 # same as run-api, but rebuilds and restarts on source changes (requires: cargo install cargo-watch)
 watch-api:
 	ENV_PATH=./envs/.env.api.localhost cargo watch -w crates -w Cargo.toml -x 'run -p backend --bin api'
+
+# dynamo + watch-api + frontend-serve in the background (requires: npm i -g pm2).
+# Safe to re-run: it restarts them. Follow output with `pm2 logs`.
+pm2:
+	pm2 start ecosystem.config.cjs
+
+# leaves the dynamodb-local container running
+pm2-stop:
+	pm2 delete ecosystem.config.cjs
 
 # invoke-api:
 # 	@cargo lambda invoke api --invoke-address 127.0.0.1 --data-file /tmp/api.json

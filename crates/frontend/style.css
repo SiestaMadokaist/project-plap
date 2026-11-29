@@ -540,6 +540,50 @@ body {
   margin-bottom: 10px;
 }
 
+/* scene: prompts on the left, params on the right */
+.scene-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.scene-column {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.param-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+@media (max-width: 720px) {
+  .scene-columns {
+    grid-template-columns: 1fr;
+  }
+}
+
+.scene-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.drag-handle {
+  cursor: grab;
+  color: var(--text-mute);
+  user-select: none;
+}
+
+.inference-row.dragging {
+  opacity: 0.5;
+}
+
 .inference-head {
   display: flex;
   align-items: center;
