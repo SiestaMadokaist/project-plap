@@ -1,5 +1,5 @@
 use crate::application::ports::clients::diffusions::DiffusionClient;
-use domain::{commands::inference::InferenceConfig, errors::DomainError};
+use domain::{errors::DomainError, storyboard};
 use pkg::comfy;
 
 pub struct A1111 {
@@ -16,8 +16,8 @@ impl A1111 {
 impl DiffusionClient for A1111 {
     async fn generate(
         &self,
-        _params: &InferenceConfig<String>,
-        _workflow: Option<comfy::workflow::api::ExportApi>,
+        _params: &storyboard::prepared::Prepared,
+        _workflow: &Option<comfy::workflow::api::ExportApi>,
     ) -> Result<(), DomainError> {
         let _ = &self.base_url;
         Err(DomainError::NotImplemented)

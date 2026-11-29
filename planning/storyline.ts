@@ -30,10 +30,10 @@ interface Raw {
 interface PromptImage {
     workflow_id: string,
     type: 'image';
-
     height: number,
     width: number,
     step: number,
+    checkpoint: string,
     iter: number; // how many times generated.
 }
 

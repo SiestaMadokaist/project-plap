@@ -3,10 +3,7 @@ use std::ops::Add;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
-    commands::{
-        command::Action::Network, compute::ComputeArgs, inference::InferenceArgs,
-        network::NetworkArgs,
-    },
+    commands::{command::Action::Network, compute::ComputeArgs, network::NetworkArgs},
     errors::DomainError,
 };
 use pkg::{
@@ -151,7 +148,7 @@ impl CommandDomain {
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(tag = "action", content = "data", rename_all = "lowercase")]
 pub enum Action {
-    Inference(InferenceArgs),
+    // Inference(InferenceArgs),
     Network(NetworkArgs),
     Compute(ComputeArgs),
 }

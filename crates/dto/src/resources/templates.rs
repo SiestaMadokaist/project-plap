@@ -1,6 +1,6 @@
 use domain::{
     storage::StoragePath,
-    storyboard::{StoryTemplateId, Storyboard},
+    storyboard::storyline::{StoryTemplateId, Storyline},
 };
 use pkg::json_type;
 use serde::{Deserialize, Serialize};
@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::{resources::list::ListResponse, response::DTO};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WriteTemplatePayload(pub Storyboard);
+pub struct WriteTemplatePayload(pub Storyline);
 json_type!(WriteTemplatePayload);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -20,7 +20,7 @@ pub struct ReadTemplatePayload(pub StoryTemplateId);
 json_type!(ReadTemplatePayload);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ReadTemplateResponse(pub Storyboard);
+pub struct ReadTemplateResponse(pub Storyline);
 
 pub type ListStoryTemplate = ListResponse<StoryTemplateId>;
 

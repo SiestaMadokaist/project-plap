@@ -12,6 +12,10 @@ impl Preset {
         Self { name, params }
     }
 
+    pub fn name(&self) -> &PresetId {
+        &self.name
+    }
+
     pub fn params(&self) -> &Params {
         &self.params
     }

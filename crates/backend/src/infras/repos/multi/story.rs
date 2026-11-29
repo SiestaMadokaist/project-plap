@@ -1,7 +1,7 @@
 use domain::{
     errors::DomainError,
     storage::{StoragePath, StoragePrefix},
-    storyboard::{StoryTemplateId, Storyboard},
+    storyboard::storyline::{StoryTemplateId, Storyline},
 };
 use pkg::auth::claims::Username;
 
@@ -29,10 +29,10 @@ impl S3StoryRepository {
 }
 
 impl StoryTemplateRepository for S3StoryRepository {
-    async fn get(&self, owner: &Username, id: &StoryTemplateId) -> Result<Storyboard, DomainError> {
+    async fn get(&self, owner: &Username, id: &StoryTemplateId) -> Result<Storyline, DomainError> {
         let path = Self::key(owner, id);
         let data = self.storage.read(&path).await?;
-        let json = serde_json::from_str::<Storyboard>(&data)?;
+        let json = serde_json::from_str::<Storyline>(&data)?;
         Ok(json)
     }
 
@@ -55,11 +55,7 @@ impl StoryTemplateRepository for S3StoryRepository {
         Ok(ids)
     }
 
-    async fn write(
-        &self,
-        owner: &Username,
-        payload: &Storyboard,
-    ) -> Result<Storyboard, DomainError> {
+    async fn write(&self, owner: &Username, payload: &Storyline) -> Result<Storyline, DomainError> {
         let path = Self::key(owner, payload.id());
         let data = serde_json::to_vec(payload)?;
         self.storage.write(&path, &data).await?;

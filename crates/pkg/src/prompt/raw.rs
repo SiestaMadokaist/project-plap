@@ -11,8 +11,8 @@ use crate::prompt::{
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Raw {
-    content: Template,
-    params: Params,
+    pub content: Template,
+    pub params: Params,
 }
 
 impl Raw {

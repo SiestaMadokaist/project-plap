@@ -5,9 +5,9 @@ use crate::storyboard::inference::InferenceArgs;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Draft {
-    raw: Raw,
-    evaluated: Option<Evaluated>,
-    args: InferenceArgs,
+    pub raw: Raw,
+    pub evaluated: Option<Evaluated>,
+    pub args: InferenceArgs,
 }
 
 impl Draft {

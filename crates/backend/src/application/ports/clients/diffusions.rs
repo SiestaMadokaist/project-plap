@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use domain::{commands::inference::InferenceConfig, errors::DomainError};
+use domain::{errors::DomainError, storyboard};
 use pkg::comfy;
 
 #[cfg_attr(test, mockall::automock)]
@@ -8,8 +8,8 @@ use pkg::comfy;
 pub trait DiffusionClient {
     async fn generate(
         &self,
-        params: &InferenceConfig<String>,
-        workflow: Option<comfy::workflow::api::ExportApi>,
+        params: &storyboard::prepared::Prepared,
+        workflow: &Option<comfy::workflow::api::ExportApi>,
     ) -> Result<(), DomainError>;
 }
 
@@ -20,8 +20,8 @@ pub trait DiffusionClient {
 impl<T: DiffusionClient> DiffusionClient for Rc<T> {
     async fn generate(
         &self,
-        params: &InferenceConfig<String>,
-        workflow: Option<comfy::workflow::api::ExportApi>,
+        params: &storyboard::prepared::Prepared,
+        workflow: &Option<comfy::workflow::api::ExportApi>,
     ) -> Result<(), DomainError> {
         self.as_ref().generate(params, workflow).await
     }

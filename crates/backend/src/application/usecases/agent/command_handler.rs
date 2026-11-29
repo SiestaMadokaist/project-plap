@@ -3,15 +3,12 @@ use crate::application::{
         clients::{self},
         repository::{self, agent_command::AgentCommandRepository},
     },
-    usecases::agent::h_inference::HandleInference,
+    // usecases::agent::h_inference::HandleInference,
 };
 #[cfg(feature = "datatransfer")]
 use domain::commands::network::NetworkArgs;
 use domain::{
-    commands::{
-        command::{Action, CommandDomain, CommandStage, Progression},
-        inference::InferenceArgs,
-    },
+    commands::command::{Action, CommandDomain, CommandStage, Progression},
     errors::DomainError,
 };
 use pkg::macros::{trait_clients, trait_repos};
@@ -76,19 +73,19 @@ impl<'a, R: CommandHandlerRepos, C: CommandHandlerClients> CommandHandler<'a, R,
         Ok(command_stage)
     }
 
-    async fn handle_inference(&self, arg: &InferenceArgs) -> Result<CommandStage, DomainError> {
-        let progress = self.params.progress.clone();
-        let config = &arg.config;
-        let mut handler = HandleInference::new(self.clients, progress, config);
-        let updated_progress = handler.exec().await;
-        let command_stage = self.record_progress(&updated_progress).await?;
-        Ok(command_stage)
-    }
+    // async fn handle_inference(&self, arg: &InferenceArgs) -> Result<CommandStage, DomainError> {
+    //     let progress = self.params.progress.clone();
+    //     let config = &arg.config;
+    //     let mut handler = HandleInference::new(self.clients, progress, config);
+    //     let updated_progress = handler.exec().await;
+    //     let command_stage = self.record_progress(&updated_progress).await?;
+    //     Ok(command_stage)
+    // }
 
     pub async fn exec(&mut self) -> Result<CommandStage, DomainError> {
         let action = &self.params.action;
         match action {
-            Action::Inference(arg) => self.handle_inference(arg).await,
+            // Action::Inference(arg) => self.handle_inference(arg).await,
             #[cfg(feature = "datatransfer")]
             Action::Network(arg) => self.handle_network(arg).await,
             _ => Ok(CommandStage::Failed),

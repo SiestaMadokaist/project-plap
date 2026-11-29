@@ -2,7 +2,7 @@ use pkg::{
     id_type,
     prompt::base::Params,
     types::{
-        range::{Range, RangeError},
+        range::{RangeError, RangeSlice},
         unit,
     },
 };
@@ -27,15 +27,18 @@ impl Storyline {
         &self.id
     }
 
-    // todo
-    pub fn apply(&mut self, preset: Preset, range: Range) -> Result<(), RangeError> {
-        let mut scenes = self.scenes.clone();
-        let size: unit::Index0 = scenes.len().into();
-        if range.can_slice(&unit::Index1::from(size))? {
-            let targets = &mut scenes[range.from().idx()..range.to().idx()];
-            for t in targets {
-                let _: () = t.set_params(preset.params());
-            }
+    pub fn apply(&mut self, preset: Preset, range: RangeSlice) -> Result<(), RangeError> {
+        let scenes = &mut self.scenes;
+        let size = unit::Index1(scenes.len() as i32);
+        let lowerbound = range.from().idx();
+        let upperbound = range.to().idx();
+        if !range.can_slice(&size)? {
+            return Err(RangeError::Overflow(size, range.to()));
+        }
+        let targets = &mut scenes[lowerbound..=upperbound];
+        for t in targets {
+            let p = preset.params();
+            let _: () = t.set_params(p);
         }
         Ok(())
     }
@@ -46,7 +49,7 @@ mod tests {
     use pkg::{
         prompt::base::{Params, VarName, VarValue},
         types::{
-            range::{Range, RangeError},
+            range::{RangeError, RangeSlice},
             unit::Index1,
         },
     };
@@ -64,7 +67,15 @@ mod tests {
         let scene: Draft = serde_json::from_value(json!({
             "raw": { "content": "%(x)", "params": {} },
             "evaluated": null,
-            "args": { "Image": {} },
+            "args": {
+                "tipe": "anima",
+                "workflow_id": "workflow",
+                "height": 1,
+                "width": 1,
+                "step": 1,
+                "checkpoint": "checkpoint",
+                "n": 1,
+            },
         }))
         .expect("invalid draft fixture");
 
@@ -80,8 +91,8 @@ mod tests {
         Preset::new(PresetId("preset".to_string()), params)
     }
 
-    fn range(from: i32, to: i32) -> Range {
-        Range::new(Index1(from), Index1(to))
+    fn range(from: i32, to: i32) -> RangeSlice {
+        RangeSlice::new(Index1(from), Index1(to))
     }
 
     /// 0-based indices of the scenes that received the preset
@@ -91,8 +102,9 @@ mod tests {
             .iter()
             .enumerate()
             .filter(|(_, scene)| {
-                let value = serde_json::to_value(scene).expect("cannot serialize draft");
-                value["raw"]["params"]["x"] == "1"
+                let params = &scene.raw.params;
+                let value = params.get(&VarName("x".into()));
+                value.map(|x| x == &VarValue("1".into())).unwrap_or(false)
             })
             .map(|(i, _)| i)
             .collect()

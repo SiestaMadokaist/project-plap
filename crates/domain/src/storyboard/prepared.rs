@@ -5,6 +5,6 @@ use crate::storyboard::inference::InferenceArgs;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Prepared {
-    evaluated: Evaluated,
-    args: InferenceArgs,
+    pub evaluated: Evaluated,
+    pub args: InferenceArgs,
 }
