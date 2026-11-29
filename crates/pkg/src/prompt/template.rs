@@ -40,7 +40,7 @@ impl Template {
     /**
      * returns every %(name) found here, where name is alphanumeric + ':'
      */
-    pub(crate) fn varnames(&self) -> Result<Vec<VarName>, PromptError> {
+    pub fn varnames(&self) -> Result<Vec<VarName>, PromptError> {
         let cleaned = self.cleaned();
         let candidates: Vec<&str> = cleaned
             .split("%(")

@@ -6,5 +6,6 @@ pub mod diffusions;
 pub mod inference_model_provider;
 pub mod notification;
 pub mod raws;
+pub mod refiner;
 pub mod storage;
 pub mod translator;

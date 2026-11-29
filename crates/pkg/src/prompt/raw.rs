@@ -34,10 +34,12 @@ impl Raw {
         let mut result = HashMap::new();
         let varnames = self.content.varnames()?;
         for vn in &varnames {
+            // an unset local param falls back to the default
             let value = self
                 .params
                 .get(vn)
-                .or_else(|| defaults.get(vn))
+                .filter(|v| !v.is_unset())
+                .or_else(|| defaults.get(vn).filter(|v| !v.is_unset()))
                 .ok_or_else(|| PromptError::MissingVariable(vn.clone()))?;
             result.insert(vn.clone(), value.clone());
         }
@@ -193,6 +195,39 @@ mod tests {
     #[test]
     fn empty_value_is_allowed() -> Result<(), PromptError> {
         assert_eq!(eval("a%(x)b", &[("x", "")], &[])?, "ab");
+        Ok(())
+    }
+
+    #[test]
+    fn unset_local_param_falls_back_to_default() -> Result<(), PromptError> {
+        let result = eval("%(x)", &[("x", "###")], &[("x", "default")])?;
+        assert_eq!(result, "default");
+        Ok(())
+    }
+
+    #[test]
+    fn empty_local_param_overrides_default() -> Result<(), PromptError> {
+        assert_eq!(eval("a%(x)b", &[("x", "")], &[("x", "1")])?, "ab");
+        Ok(())
+    }
+
+    #[test]
+    fn unset_param_without_default_is_missing() {
+        let result = eval("%(x)", &[("x", "###")], &[]);
+        assert!(matches!(result, Err(PromptError::MissingVariable(_))));
+    }
+
+    #[test]
+    fn unset_default_is_missing() {
+        let result = eval("%(x)", &[], &[("x", "###")]);
+        assert!(matches!(result, Err(PromptError::MissingVariable(_))));
+    }
+
+    #[test]
+    fn only_exactly_three_hashes_is_unset() -> Result<(), PromptError> {
+        for value in ["##", "####", " ###"] {
+            assert_eq!(eval("%(x)", &[("x", value)], &[])?, value);
+        }
         Ok(())
     }
 

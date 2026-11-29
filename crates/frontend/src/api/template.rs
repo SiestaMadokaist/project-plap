@@ -1,6 +1,6 @@
 use domain::{
     errors::DomainError,
-    storyboard::storyline::{StorylineId, Storyline},
+    storyboard::storyline::{Storyline, StorylineId},
 };
 use dto::{
     resources::templates::{

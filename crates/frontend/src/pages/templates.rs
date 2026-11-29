@@ -1,5 +1,11 @@
-//! MVP storyline viewer. Everything lives in memory (no backend calls yet), so
-//! a page reload throws away all edits.
+//! MVP storyline viewer. Storylines live in memory, so a page reload throws
+//! away all edits. The only backend call is refining a scene.
+
+use std::{
+    collections::HashMap,
+    sync::atomic::{AtomicUsize, Ordering},
+    time::Duration,
+};
 
 use domain::storyboard::{draft::Draft, storyline::Storyline};
 use leptos::prelude::*;
@@ -7,12 +13,27 @@ use pkg::{
     auth::claims::JWT,
     prompt::{
         base::{Compiled, Params, VarName, VarValue},
+        error::PromptError,
         template::Template,
     },
+    types::strings::URL,
 };
 use serde_json::{json, Value};
+use wasm_bindgen_futures::spawn_local;
 
-use crate::session;
+use crate::{
+    api::worker::WorkerApi,
+    clipboard,
+    components::size_input::{Size, SizeInput},
+    debounce::debounced,
+    env::ENV,
+    session,
+};
+
+/// How long typing has to pause before a scene is re-evaluated.
+const EDIT_DEBOUNCE: Duration = Duration::from_secs(1);
+/// How long the "copied" note stays up.
+const COPIED_NOTE: Duration = Duration::from_secs(2);
 
 /// JSON for one scene. Built as JSON because `WorkflowId` has no public
 /// constructor.
@@ -59,6 +80,8 @@ struct Doc {
     /// `keys[i]` identifies `storyline.scenes[i]`
     keys: Vec<usize>,
     next_key: usize,
+    /// last evaluation or refine error, by scene key
+    errors: HashMap<usize, String>,
 }
 
 impl Doc {
@@ -68,6 +91,7 @@ impl Doc {
             storyline,
             keys: (0..count).collect(),
             next_key: count,
+            errors: HashMap::new(),
         }
     }
 
@@ -95,6 +119,40 @@ impl Doc {
         if let Some(position) = self.position(key) {
             self.storyline.scenes.remove(position);
             self.keys.remove(position);
+            self.errors.remove(&key);
+        }
+    }
+
+    /// Evaluates scene `key`. An unchanged prompt keeps its refinement, a changed
+    /// one drops it. On failure the previous result stays and the error is kept.
+    fn evaluate(&mut self, key: usize) {
+        let Some(position) = self.position(key) else {
+            return;
+        };
+        let defaults = self.storyline.params.clone();
+        let Some(draft) = self.storyline.scenes.get_mut(position) else {
+            return;
+        };
+        match draft.raw.evaluated(defaults) {
+            Ok(new) => {
+                let unchanged = draft
+                    .evaluated
+                    .as_ref()
+                    .is_some_and(|old| old.original == new.original);
+                if !unchanged {
+                    draft.evaluated = Some(new);
+                }
+                self.errors.remove(&key);
+            }
+            Err(e) => {
+                self.errors.insert(key, describe(e));
+            }
+        }
+    }
+
+    fn evaluate_all(&mut self) {
+        for key in self.keys.clone() {
+            self.evaluate(key);
         }
     }
 
@@ -109,32 +167,28 @@ impl Doc {
     }
 }
 
-/// `key = value` lines, sorted because `HashMap` has no stable order.
-fn format_params(params: &Params) -> String {
-    if params.is_empty() {
-        return "(none)".to_string();
+fn describe(error: PromptError) -> String {
+    match error {
+        PromptError::MissingVariable(name) => format!("Missing a value for `{}`", name.0),
+        PromptError::InvalidVariable(message) => format!("Invalid variable: {message}"),
     }
-    let mut lines: Vec<String> = params
-        .iter()
-        .map(|(k, v)| format!("{} = {}", k.0, v.0))
-        .collect();
-    lines.sort();
-    lines.join("\n")
 }
 
 /// One editable param. Kept apart from the `HashMap` so rows keep their order,
 /// and a key can be empty or duplicated while it's being typed.
 #[derive(Clone, Copy)]
 struct ParamRow {
+    /// unique across every editor, so a new row never reuses a removed one's view
     id: usize,
     key: RwSignal<String>,
     value: RwSignal<String>,
 }
 
 impl ParamRow {
-    fn new(id: usize, key: String, value: String) -> Self {
+    fn new(key: String, value: String) -> Self {
+        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
         Self {
-            id,
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             key: RwSignal::new(key),
             value: RwSignal::new(value),
         }
@@ -147,8 +201,7 @@ fn to_rows(params: &Params) -> Vec<ParamRow> {
     pairs.sort_by(|a, b| a.0 .0.cmp(&b.0 .0));
     pairs
         .into_iter()
-        .enumerate()
-        .map(|(id, (k, v))| ParamRow::new(id, k.0.clone(), v.0.clone()))
+        .map(|(k, v)| ParamRow::new(k.0.clone(), v.0.clone()))
         .collect()
 }
 
@@ -162,37 +215,41 @@ fn to_params(rows: &[ParamRow]) -> Params {
         .collect()
 }
 
-/// Key/value editor for one scene's params.
-#[component]
-fn SceneParams(docs: RwSignal<Vec<Doc>>, story: usize, scene: usize) -> impl IntoView {
-    let initial = docs.with_untracked(|d| {
-        d[story]
-            .scene(scene)
-            .map(|draft| to_rows(&draft.raw.params))
-            .unwrap_or_default()
+/// Matches the rows to the variables `used` by a template: drops unset rows that
+/// are no longer used, and appends an unset row for each used variable that has
+/// neither a row nor a value in `defaults`.
+fn sync_rows(rows: &mut Vec<ParamRow>, used: &[VarName], defaults: &Params) {
+    rows.retain(|row| {
+        let key = row.key.get_untracked();
+        let key = key.trim();
+        key.is_empty()
+            || row.value.get_untracked() != VarValue::UNSET
+            || used.iter().any(|name| name.0 == key)
     });
-    let next_id = RwSignal::new(initial.len());
-    let rows = RwSignal::new(initial);
+    for name in used {
+        let has_row = rows.iter().any(|r| r.key.get_untracked().trim() == name.0);
+        let has_default = defaults.get(name).is_some_and(|v| !v.is_unset());
+        if !has_row && !has_default {
+            rows.push(ParamRow::new(name.0.clone(), VarValue::unset().0));
+        }
+    }
+}
 
-    // writes the rows back into the draft
-    let sync = move || {
-        let params = rows.with_untracked(|r| to_params(r));
-        docs.update(|d| {
-            if let Some(draft) = d[story].scene_mut(scene) {
-                draft.raw.params = params;
-            }
-        });
-    };
+/// Key/value editor over `rows`, which the caller owns. Every edit made here
+/// reports the whole map through `on_change`.
+#[component]
+fn ParamEditor(
+    label: &'static str,
+    rows: RwSignal<Vec<ParamRow>>,
+    on_change: Callback<Params>,
+) -> impl IntoView {
+    let sync = move || on_change.run(rows.with_untracked(|r| to_params(r)));
 
-    let on_add = move |_| {
-        let id = next_id.get_untracked();
-        next_id.set(id + 1);
-        rows.update(|r| r.push(ParamRow::new(id, String::new(), String::new())));
-    };
+    let on_add = move |_| rows.update(|r| r.push(ParamRow::new(String::new(), String::new())));
 
     view! {
         <div class="scene-column">
-            <label class="field-label">"Scene params"</label>
+            <label class="field-label">{label}</label>
             <For
                 each=move || rows.get()
                 key=|row| row.id
@@ -238,41 +295,77 @@ fn SceneParams(docs: RwSignal<Vec<Doc>>, story: usize, scene: usize) -> impl Int
     }
 }
 
+/// Storyline-wide settings: the pipeline on the left, the params shared by every
+/// scene on the right.
+#[component]
+fn StorylineSettings(doc: RwSignal<Doc>) -> impl IntoView {
+    let rows = RwSignal::new(doc.with_untracked(|d| to_rows(&d.storyline.params)));
+    let on_change = Callback::new(move |params| doc.update(|d| d.storyline.params = params));
+
+    view! {
+        <div class="scene-columns">
+            <div class="scene-column">
+                <label class="field-label">"Pipeline"</label>
+                // placeholder: the choice isn't stored or used yet
+                <select class="panel-input">
+                    <option>"T2I: Anima"</option>
+                    <option>"I2V: LTX"</option>
+                </select>
+            </div>
+
+            <div class="scene-column">
+                <ParamEditor label="Storyline params" rows on_change />
+                <button class="ghost-btn" on:click=move |_| doc.update(Doc::evaluate_all)>
+                    "Re-evaluate all scenes"
+                </button>
+            </div>
+        </div>
+    }
+}
+
 /// One `Draft`: raw template, evaluated prompt and its refinement on the left,
-/// the scene's params on the right.
+/// the scene's params on the right. Edits to the template or the params
+/// re-evaluate the scene after [`EDIT_DEBOUNCE`].
 ///
-/// `story` is a position (storylines are only appended), `scene` is a [`Doc`]
-/// key. `dragging` holds the key of the scene being dragged.
+/// `scene` is a [`Doc`] key. `dragging` holds the key of the scene being dragged.
 #[component]
 fn SceneRow(
-    docs: RwSignal<Vec<Doc>>,
-    story: usize,
+    doc: RwSignal<Doc>,
     scene: usize,
     dragging: RwSignal<Option<usize>>,
+    api: StoredValue<WorkerApi>,
 ) -> impl IntoView {
-    let (error, set_error) = signal(String::new());
+    let (refining, set_refining) = signal(false);
+    // placeholder: not stored in the draft or used yet
+    let size = RwSignal::new(Size {
+        width: 832,
+        height: 1216,
+    });
+    let rows = RwSignal::new(doc.with_untracked(|d| {
+        d.scene(scene)
+            .map(|draft| to_rows(&draft.raw.params))
+            .unwrap_or_default()
+    }));
 
-    let number = move || docs.with(|d| d[story].position(scene).map(|i| i + 1));
+    let number = move || doc.with(|d| d.position(scene).map(|i| i + 1));
+    let error = move || doc.with(|d| d.errors.get(&scene).cloned());
     let content = move || {
-        docs.with(|d| {
-            d[story]
-                .scene(scene)
+        doc.with(|d| {
+            d.scene(scene)
                 .map(|draft| draft.raw.content.0.clone())
                 .unwrap_or_default()
         })
     };
     let evaluated = Memo::new(move |_| {
-        docs.with(|d| {
-            d[story]
-                .scene(scene)
+        doc.with(|d| {
+            d.scene(scene)
                 .and_then(|draft| draft.evaluated.as_ref())
                 .map(|e| e.original.0.clone())
         })
     });
     let refined = move || {
-        docs.with(|d| {
-            d[story]
-                .scene(scene)
+        doc.with(|d| {
+            d.scene(scene)
                 .and_then(|draft| draft.evaluated.as_ref())
                 .and_then(|e| e.refined.as_ref())
                 .map(|r| r.0.clone())
@@ -280,40 +373,93 @@ fn SceneRow(
         })
     };
 
+    let set_params = move |params: Params| {
+        doc.update(|d| {
+            if let Some(draft) = d.scene_mut(scene) {
+                draft.raw.params = params;
+            }
+        });
+    };
+
+    let evaluate = move || doc.update(|d| d.evaluate(scene));
+
+    // adds and removes param rows to match the template, then evaluates
+    let sync_and_evaluate = move || {
+        let found = doc.with_untracked(|d| {
+            let draft = d.scene(scene)?;
+            // an invalid name leaves the rows alone; evaluating reports it
+            let used = draft.raw.content.varnames().ok()?;
+            Some((used, d.storyline.params.clone()))
+        });
+        if let Some((used, defaults)) = found {
+            rows.update(|r| sync_rows(r, &used, &defaults));
+            set_params(rows.with_untracked(|r| to_params(r)));
+        }
+        evaluate();
+    };
+
+    let on_content_settled = debounced(EDIT_DEBOUNCE, sync_and_evaluate);
+    // params never add or remove rows, so a deleted row stays deleted
+    let on_params_settled = debounced(EDIT_DEBOUNCE, evaluate);
+
     let on_content = move |ev: leptos::ev::Event| {
         let content = Template(event_target_value(&ev));
-        docs.update(|d| {
-            if let Some(draft) = d[story].scene_mut(scene) {
+        doc.update(|d| {
+            if let Some(draft) = d.scene_mut(scene) {
                 draft.raw.content = content;
             }
         });
+        on_content_settled();
     };
 
-    // replaces the whole `Evaluated`, so any earlier refinement is dropped
-    let on_evaluate = move |_| {
-        let result = docs.with_untracked(|d| {
-            let doc = &d[story];
-            doc.scene(scene)
-                .map(|draft| draft.raw.evaluated(doc.storyline.params.clone()))
+    let on_params = Callback::new(move |params| {
+        set_params(params);
+        on_params_settled();
+    });
+
+    // sends the evaluated prompt to the refiner and stores the reply as `refined`
+    let on_refine = move |_| {
+        let original = doc.with_untracked(|d| {
+            d.scene(scene)
+                .and_then(|draft| draft.evaluated.as_ref())
+                .map(|e| e.original.clone())
         });
-        let Some(result) = result else { return };
-        let (value, message) = match result {
-            Ok(value) => (Some(value), String::new()),
-            Err(e) => (None, format!("{e:?}")),
-        };
-        set_error.set(message);
-        docs.update(|d| {
-            if let Some(draft) = d[story].scene_mut(scene) {
-                draft.evaluated = value;
-            }
+        let Some(original) = original else { return };
+        let api = api.get_value();
+        doc.update(|d| {
+            d.errors.remove(&scene);
+        });
+        set_refining.set(true);
+
+        // the row may be gone by the time the reply arrives, hence the `try_`s
+        spawn_local(async move {
+            let reply = api.refine(original.clone()).await;
+            doc.try_update(|d| match reply {
+                Ok(response) => {
+                    let current = d
+                        .scene_mut(scene)
+                        .and_then(|draft| draft.evaluated.as_mut())
+                        // dropped if the prompt changed meanwhile
+                        .filter(|e| e.original == original);
+                    if let Some(e) = current {
+                        *e = e.refined(response.prompt);
+                    }
+                }
+                Err(e) => {
+                    if d.scene(scene).is_some() {
+                        d.errors.insert(scene, format!("Failed to refine: {e}"));
+                    }
+                }
+            });
+            set_refining.try_set(false);
         });
     };
 
-    let on_refine = move |ev: leptos::ev::Event| {
+    let on_refined_input = move |ev: leptos::ev::Event| {
         let text = event_target_value(&ev);
         let refined = (!text.is_empty()).then_some(Compiled(text));
-        docs.update(|d| {
-            if let Some(e) = d[story]
+        doc.update(|d| {
+            if let Some(e) = d
                 .scene_mut(scene)
                 .and_then(|draft| draft.evaluated.as_mut())
             {
@@ -322,7 +468,33 @@ fn SceneRow(
         });
     };
 
-    let on_delete = move |_| docs.update(|d| d[story].remove(scene));
+    let (copied, set_copied) = signal(false);
+    let on_copied_expired = debounced(COPIED_NOTE, move || set_copied.set(false));
+    let on_refined_click = move |_| {
+        let text = refined();
+        if text.is_empty() {
+            return;
+        }
+        spawn_local(async move {
+            match clipboard::copy(&text).await {
+                Ok(()) => {
+                    // `None` means the row is still there
+                    if set_copied.try_set(true).is_none() {
+                        on_copied_expired();
+                    }
+                }
+                Err(e) => {
+                    doc.try_update(|d| {
+                        if d.scene(scene).is_some() {
+                            d.errors.insert(scene, format!("Failed to copy: {e}"));
+                        }
+                    });
+                }
+            }
+        });
+    };
+
+    let on_delete = move |_| doc.update(|d| d.remove(scene));
 
     // only the handle is draggable, so text in the inputs can still be selected
     let on_drag_start = move |ev: leptos::ev::DragEvent| {
@@ -342,7 +514,7 @@ fn SceneRow(
         if let Some(source) = dragging.get_untracked() {
             ev.prevent_default();
             dragging.set(None);
-            docs.update(|d| d[story].move_to(source, scene));
+            doc.update(|d| d.move_to(source, scene));
         }
     };
 
@@ -369,8 +541,15 @@ fn SceneRow(
                     </span>
                 </div>
                 <div class="scene-title">
-                    <button class="ghost-btn" on:click=on_evaluate>
+                    <button class="ghost-btn" on:click=move |_| evaluate()>
                         "Evaluate"
+                    </button>
+                    <button
+                        class="ghost-btn"
+                        disabled=move || refining.get() || evaluated.get().is_none()
+                        on:click=on_refine
+                    >
+                        {move || if refining.get() { "Refining…" } else { "Refine" }}
                     </button>
                     <button class="peek-btn danger" title="Delete scene" on:click=on_delete>
                         "✕"
@@ -387,27 +566,30 @@ fn SceneRow(
                         on:input=on_content
                     ></textarea>
 
-                    {move || {
-                        let e = error.get();
-                        (!e.is_empty()).then(|| view! { <p class="auth-error">{e}</p> })
-                    }}
+                    {move || error().map(|e| view! { <p class="auth-error">{e}</p> })}
 
                     <label class="field-label">"Evaluated"</label>
                     <pre class="preview-json tpl-compiled">
                         {move || evaluated.get().unwrap_or_else(|| "(not evaluated)".to_string())}
                     </pre>
 
-                    <label class="field-label">"Refined"</label>
+                    <label class="field-label">
+                        {move || if copied.get() { "Refined · copied" } else { "Refined" }}
+                    </label>
                     <textarea
                         class="panel-input tpl-textarea"
                         placeholder="optional, evaluate first"
-                        disabled=move || evaluated.get().is_none()
+                        disabled=move || refining.get() || evaluated.get().is_none()
                         prop:value=refined
-                        on:input=on_refine
+                        on:input=on_refined_input
+                        on:click=on_refined_click
                     ></textarea>
                 </div>
 
-                <SceneParams docs story scene />
+                <div class="scene-column">
+                    <SizeInput size />
+                    <ParamEditor label="Scene params" rows on_change=on_params />
+                </div>
             </div>
         </li>
     }
@@ -415,13 +597,13 @@ fn SceneRow(
 
 /// The selected storyline as a list of its drafts.
 #[component]
-fn StorylineView(docs: RwSignal<Vec<Doc>>, story: usize) -> impl IntoView {
+fn StorylineView(doc: RwSignal<Doc>, api: StoredValue<WorkerApi>) -> impl IntoView {
     let (error, set_error) = signal(String::new());
-    let id = docs.with_untracked(|d| d[story].storyline.id.to_string());
+    let id = doc.with_untracked(|d| d.storyline.id.to_string());
     let dragging = RwSignal::new(None::<usize>);
 
     let on_add = move |_| match blank_draft() {
-        Ok(draft) => docs.update(|d| d[story].push(draft)),
+        Ok(draft) => doc.update(|d| d.push(draft)),
         Err(e) => set_error.set(format!("Failed to add a scene: {e}")),
     };
 
@@ -433,10 +615,7 @@ fn StorylineView(docs: RwSignal<Vec<Doc>>, story: usize) -> impl IntoView {
             </header>
 
             <div class="tpl-body">
-                <label class="field-label">"Storyline params"</label>
-                <pre class="preview-json tpl-compiled">
-                    {move || docs.with(|d| format_params(&d[story].storyline.params))}
-                </pre>
+                <StorylineSettings doc />
 
                 <div class="tpl-inferences">
                     <div class="tpl-inferences-head">
@@ -451,10 +630,10 @@ fn StorylineView(docs: RwSignal<Vec<Doc>>, story: usize) -> impl IntoView {
                     }}
                     <ul class="item-list tpl-inference-list">
                         <For
-                            each=move || docs.with(|d| d[story].keys.clone())
+                            each=move || doc.with(|d| d.keys.clone())
                             key=|scene| *scene
                             children=move |scene| {
-                                view! { <SceneRow docs story scene dragging /> }
+                                view! { <SceneRow doc scene dragging api /> }
                             }
                         />
                     </ul>
@@ -466,11 +645,20 @@ fn StorylineView(docs: RwSignal<Vec<Doc>>, story: usize) -> impl IntoView {
 
 #[component]
 pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView {
-    // unused until the template backend is wired in through `TemplateApi`
-    let _ = jwt;
+    let api = StoredValue::new(WorkerApi::new(jwt, URL(ENV.api_base.into())));
+
+    // storyline signals belong to this page, including the ones made in handlers
+    let owner = Owner::current();
+    let new_doc = move |storyline| {
+        let create = || RwSignal::new(Doc::new(storyline));
+        match &owner {
+            Some(owner) => owner.with(create),
+            None => create(),
+        }
+    };
 
     let (initial, load_error) = match sample_storyline() {
-        Ok(sample) => (vec![Doc::new(sample)], None),
+        Ok(sample) => (vec![new_doc(sample)], None),
         Err(e) => (Vec::new(), Some(format!("Failed to build the sample: {e}"))),
     };
     let docs = RwSignal::new(initial);
@@ -488,7 +676,8 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
             params: Params::new(),
         });
         if let Ok(storyline) = storyline {
-            docs.update(|d| d.push(Doc::new(storyline)));
+            let doc = new_doc(storyline);
+            docs.update(|d| d.push(doc));
             selected.set(Some(index));
         }
     };
@@ -532,7 +721,8 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
                             docs
                                 .with(|d| {
                                     d.iter()
-                                        .map(|x| x.storyline.id.to_string())
+                                        // ids never change, so edits don't need tracking
+                                        .map(|doc| doc.with_untracked(|x| x.storyline.id.to_string()))
                                         .collect::<Vec<_>>()
                                 })
                                 .into_iter()
@@ -555,9 +745,16 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
                     </button>
                 </div>
 
-                {move || {
-                    selected.get().map(|story| view! { <StorylineView docs story /> })
-                }}
+                // keyed so switching storylines remounts the view. A plain closure
+                // would reuse rows whose keys match, leaving stale state behind.
+                <For
+                    each=move || selected.get()
+                    key=|story| *story
+                    children=move |story| {
+                        docs.with_untracked(|d| d.get(story).copied())
+                            .map(|doc| view! { <StorylineView doc api /> })
+                    }
+                />
             </section>
         </main>
     }

@@ -229,6 +229,12 @@ body {
   color: var(--text);
 }
 
+.ghost-btn:disabled {
+  border-color: var(--border);
+  color: var(--text-mute);
+  cursor: not-allowed;
+}
+
 .dash-body {
   max-width: 760px;
   margin: 0 auto;
@@ -553,6 +559,24 @@ body {
   flex-direction: column;
   gap: 8px;
   min-width: 0;
+}
+
+.size-input {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 8px;
+  align-items: end;
+}
+
+.size-input .peek-btn {
+  /* centred against the inputs, not the labels above them */
+  margin-bottom: 7px;
+}
+
+.size-side {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
 .param-row {

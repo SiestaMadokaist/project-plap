@@ -44,6 +44,10 @@ pub struct ApiEnv {
     pub template_region: ComputeRegion,
     pub template_bucket: String,
     pub template_rootdir: StoragePrefix,
+
+    /// Ollama chat endpoint, e.g. `http://localhost:11434/api/chat`
+    pub refiner_url: URL,
+    pub refiner_model: String,
 }
 
 impl ApiEnv {
@@ -93,6 +97,11 @@ impl ApiEnv {
             model_rootdir: env::var("MODEL_ROOTDIR")
                 .map(StoragePrefix)
                 .expect("MODEL_ROOTDIR must be set"),
+
+            refiner_url: env::var("REFINER_URL")
+                .map(URL)
+                .expect("REFINER_URL must be set"),
+            refiner_model: env::var("REFINER_MODEL").expect("REFINER_MODEL must be set"),
         }
     }
 

@@ -13,6 +13,7 @@ use backend::application::{
             },
             models::{list::GetListSvc, preview::PreviewSvc},
         },
+        refiner::refine::RefineSvc,
         template::{
             delete::TemplateDeleteSvc, list::TemplateListSvc, read::TemplateReadSvc,
             write::TemplateWriteSvc,
@@ -37,6 +38,7 @@ pub fn router() -> Router<AppState> {
         .route(&R::HQInstanceLaunch.to_string(), post(instance_launch))
         .route(&R::HQInstanceControl.to_string(), post(instance_control))
         .route(&R::HQInstanceList.to_string(), post(instance_list))
+        .route(&R::Refine.to_string(), post(refine))
 }
 
 async fn list_models(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
@@ -122,4 +124,9 @@ async fn instance_control(
 async fn instance_list(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
     let clients = app.clients.start(&ctx);
     reply(ListCompute::new(&clients, p.try_into()?).exec().await)
+}
+
+async fn refine(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(RefineSvc::new(&clients, p.try_into()?).exec().await)
 }

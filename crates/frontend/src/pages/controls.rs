@@ -167,9 +167,7 @@ fn ModelList(
             async move {
                 match req {
                     None => Ok::<_, DomainError>(None),
-                    Some(r) => {
-                        api.preview(r.images, r.json, r.safetensors).await.map(Some)
-                    }
+                    Some(r) => api.preview(r.images, r.json, r.safetensors).await.map(Some),
                 }
             }
         }

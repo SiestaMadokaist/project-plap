@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use crate::env::ApiEnv;
 use aws_config::SdkConfig;
@@ -6,12 +6,13 @@ use backend::{
     application::{
         ports::clients::container::{
             HasAuthValidator, HasEngines, HasModelStorage, HasNotification, HasOutputStorage,
+            HasRefiner,
         },
         usecases::translations::traits::ClientCtx,
     },
     infras::{
         authorizer::client::EthAuth, compute::DefaultEngines, http::internal_builder,
-        notifications::discord::Discord, storage::s3::S3Storage,
+        notifications::discord::Discord, refiners::ollama::OllamaRefiner, storage::s3::S3Storage,
     },
 };
 use domain::ctx;
@@ -23,6 +24,7 @@ struct StaticClients {
     output_storage: S3Storage,
     model_storage: S3Storage,
     authorizer: EthAuth,
+    refiner: OllamaRefiner,
 }
 
 pub struct ApiClients<'a, C: ClientCtx> {
@@ -33,6 +35,8 @@ pub struct ApiClients<'a, C: ClientCtx> {
 }
 
 const MAX_SIZE: i64 = 100 * 1024 * 1024;
+/// generous: a local model may have to be loaded before it can answer
+const REFINER_TIMEOUT: Duration = Duration::from_secs(120);
 
 impl StaticClients {
     pub fn arc(env: &ApiEnv, config: &SdkConfig) -> Arc<Self> {
@@ -76,6 +80,14 @@ impl StaticClients {
                 env.auth_min_iat,
             )
             .expect("AUTH_PRIVKEY must be a valid secp256k1 scalar"),
+            refiner: OllamaRefiner::new(
+                reqwest::Client::builder()
+                    .timeout(REFINER_TIMEOUT)
+                    .build()
+                    .expect("build refiner http client cannot fail"),
+                env.refiner_url.clone(),
+                env.refiner_model.clone(),
+            ),
         }
     }
 }
@@ -138,6 +150,13 @@ impl<A: ClientCtx> HasModelStorage for ApiClients<'_, A> {
     type ModelStorage = S3Storage;
     fn model_storage(&self) -> &Self::ModelStorage {
         &self.statics.model_storage
+    }
+}
+
+impl<A: ClientCtx> HasRefiner for ApiClients<'_, A> {
+    type Refiner = OllamaRefiner;
+    fn refiner(&self) -> &Self::Refiner {
+        &self.statics.refiner
     }
 }
 

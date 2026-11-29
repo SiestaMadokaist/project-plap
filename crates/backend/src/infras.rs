@@ -7,6 +7,7 @@ pub mod http;
 pub(crate) mod http_error;
 pub mod notifications;
 pub mod raws;
+pub mod refiners;
 pub mod repos;
 pub mod storage;
 pub mod translators;

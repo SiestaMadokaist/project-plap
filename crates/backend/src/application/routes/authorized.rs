@@ -31,5 +31,7 @@ pub enum AuthorizedRoute {
     TemplateDelete,
     #[serde(rename = "/story/templates/read")]
     TemplateRead,
+    #[serde(rename = "/refiner/refine")]
+    Refine,
 }
 displayable!(AuthorizedRoute);

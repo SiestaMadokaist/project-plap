@@ -1,13 +1,18 @@
 use crate::application::ports::clients::{
     authorizer::Authorizer, compute::ComputeEngines, compute_agent::ComputeAgent,
     diffusions::DiffusionClient, inference_model_provider::InferenceModelProvider,
-    notification::NotificationClient, raws::RawsClient, storage::StorageClient,
-    translator::TranslatorClient,
+    notification::NotificationClient, raws::RawsClient, refiner::RefinerClient,
+    storage::StorageClient, translator::TranslatorClient,
 };
 
 pub trait HasTranslator {
     type Translator: TranslatorClient;
     fn translator(&self) -> &Self::Translator;
+}
+
+pub trait HasRefiner {
+    type Refiner: RefinerClient;
+    fn refiner(&self) -> &Self::Refiner;
 }
 
 pub trait HasModelStorage {
