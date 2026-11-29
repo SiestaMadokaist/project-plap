@@ -86,6 +86,33 @@ impl DDBUserRepository {
 }
 
 impl UserRepository for DDBUserRepository {
+    async fn usernames(&self) -> Result<Vec<Username>, UserError> {
+        let out = self
+            .client
+            .scan()
+            .table_name(&self.table)
+            .projection_expression("#username")
+            .expression_attribute_names("#username", "username")
+            .limit(10)
+            .send()
+            .await
+            .map_err(|e| RepositoryError::Disconnected(format!("{e:?}")))?;
+
+        out.items
+            .unwrap_or_default()
+            .into_iter()
+            .map(|item| {
+                #[derive(Deserialize)]
+                struct Row {
+                    username: Username,
+                }
+                from_item::<_, Row>(item)
+                    .map(|row| row.username)
+                    .map_err(|e| RepositoryError::Serialize(e.to_string()))
+            })
+            .collect()
+    }
+
     async fn get(&self, id: &Username) -> Result<User, UserError> {
         let out = self
             .client
@@ -107,7 +134,6 @@ impl UserRepository for DDBUserRepository {
     async fn put(&self, user: &User) -> Result<(), UserError> {
         let av_map =
             to_item(UserItem::from(user)).map_err(|e| RepositoryError::Serialize(e.to_string()))?;
-
         self.client
             .put_item()
             .table_name(&self.table)
@@ -133,7 +159,7 @@ impl UserRepository for DDBUserRepository {
 
     async fn find(&self, address: &Eth0x) -> Result<User, UserError> {
         let s = address.get().as_str().to_string();
-        let item = self
+        let result = self
             .client
             .query()
             .table_name(&self.table)
@@ -148,8 +174,8 @@ impl UserRepository for DDBUserRepository {
             .unwrap_or_default()
             .into_iter()
             .next()
-            .ok_or_else(|| RepositoryError::Conflict(s.clone()))?;
-
+            .ok_or_else(|| RepositoryError::Conflict(s.clone()));
+        let item = result?;
         let user_item: UserItem =
             from_item(item).map_err(|e| RepositoryError::Serialize(e.to_string()))?;
         Ok(user_item.into())

@@ -10,6 +10,8 @@ pub type UserError = RepositoryError<Username>;
 #[cfg_attr(test, mockall::automock)]
 #[allow(async_fn_in_trait)]
 pub trait UserRepository {
+    /// Up to 10 usernames, in no particular order.
+    async fn usernames(&self) -> Result<Vec<Username>, UserError>;
     /// Look up by `username` (the table's partition key).
     async fn get(&self, id: &Username) -> Result<User, UserError>;
     async fn put(&self, user: &User) -> Result<(), UserError>;

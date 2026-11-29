@@ -33,8 +33,10 @@ impl<C: IChallengeClients, R: IChallengeRepos> UsecaseAPI<ServerChallenge>
     for GetChallenge<'_, C, R>
 {
     async fn exec(&self) -> Result<ServerChallenge, DomainError> {
-        self.repos
-            .user()
+        let user_repo = self.repos.user();
+        let names = user_repo.usernames().await?;
+        dbg!(&names);
+        user_repo
             .find(self.payload.address())
             .await
             .map_err(|e| DomainError::NotAllowed(e.to_string()))?;

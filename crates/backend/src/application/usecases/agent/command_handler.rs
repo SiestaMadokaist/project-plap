@@ -1,11 +1,11 @@
+use crate::application::ports::clients::notification::NotificationClient;
 use crate::application::{
     ports::{
         clients::{self},
         repository::{self, agent_command::AgentCommandRepository},
     },
-    // usecases::agent::h_inference::HandleInference,
+    usecases::agent::h_network::HandleNetwork,
 };
-#[cfg(feature = "datatransfer")]
 use domain::commands::network::NetworkArgs;
 use domain::{
     commands::command::{Action, CommandDomain, CommandStage, Progression},
@@ -54,12 +54,7 @@ impl<'a, R: CommandHandlerRepos, C: CommandHandlerClients> CommandHandler<'a, R,
         }
     }
 
-    #[cfg(feature = "datatransfer")]
     async fn handle_network(&self, args: &NetworkArgs) -> Result<CommandStage, DomainError> {
-        use crate::application::{
-            ports::clients::notification::NotificationClient,
-            usecases::agent::h_network::HandleNetwork,
-        };
         let progress = self.params.progress.clone();
         let handler = HandleNetwork::new(self.clients, args, progress);
         let updated = handler.exec().await;
@@ -86,7 +81,6 @@ impl<'a, R: CommandHandlerRepos, C: CommandHandlerClients> CommandHandler<'a, R,
         let action = &self.params.action;
         match action {
             // Action::Inference(arg) => self.handle_inference(arg).await,
-            #[cfg(feature = "datatransfer")]
             Action::Network(arg) => self.handle_network(arg).await,
             _ => Ok(CommandStage::Failed),
         }

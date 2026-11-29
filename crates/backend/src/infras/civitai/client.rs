@@ -1,4 +1,4 @@
-#[cfg(feature = "datatransfer")]
+// #[cfg(feature = "datatransfer")]
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -64,7 +64,7 @@ impl InferenceModelProvider for CivitaiAPI {
         PathBuf::from(dst)
     }
 
-    #[cfg(feature = "datatransfer")]
+    // #[cfg(feature = "datatransfer")]
     async fn download(&self, id: &InferenceModelId, dst: &Path) -> anyhow::Result<()> {
         let url = self.host.e("/api/download/models/").e(&id.to_string());
         let req = self.client.get(url.to_string());

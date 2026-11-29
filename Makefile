@@ -135,23 +135,23 @@ dynamo-tables:
 	cd terraform/local && terraform init && terraform apply
 
 run-api:
-	ENV_PATH=.env.api.localhost cargo run -p backend --bin api
+	ENV_PATH=./envs/.env.api.localhost cargo run -p backend --bin api
 
 # same as run-api, but rebuilds and restarts on source changes (requires: cargo install cargo-watch)
 watch-api:
-	ENV_PATH=.env.api.localhost cargo watch -w crates -w Cargo.toml -x 'run -p backend --bin api'
+	ENV_PATH=./envs/.env.api.localhost cargo watch -w crates -w Cargo.toml -x 'run -p backend --bin api'
 
-invoke-api:
-	@cargo lambda invoke api --invoke-address 127.0.0.1 --data-file /tmp/api.json
+# invoke-api:
+# 	@cargo lambda invoke api --invoke-address 127.0.0.1 --data-file /tmp/api.json
 
-invoke-ws:
-	@cargo lambda invoke ws --invoke-address 127.0.0.1 --data-file events/ws.json
+# invoke-ws:
+# 	@cargo lambda invoke ws --invoke-address 127.0.0.1 --data-file events/ws.json
 
 run-cron:
 	cargo lambda watch --invoke-address 127.0.0.1 --env-file .env.production
 
-invoke-cron:
-	@cargo lambda invoke cron --invoke-address 127.0.0.1 --data-file events/cron.json
+# invoke-cron:
+# 	@cargo lambda invoke cron --invoke-address 127.0.0.1 --data-file events/cron.json
 
 # --- terraform ---
 # Run `make tf-init` once before first deploy

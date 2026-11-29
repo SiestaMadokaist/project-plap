@@ -1,4 +1,4 @@
-#[cfg(feature = "datatransfer")]
+// #[cfg(feature = "datatransfer")]
 use std::path::{Path, PathBuf};
 
 use domain::{
@@ -23,12 +23,12 @@ pub trait StorageClient {
     fn public_url(&self, path: &StoragePath) -> String;
     async fn ls(&self, prefix: &StoragePrefix, recursive: bool) -> Result<DirTree, DomainError>;
 
-    #[cfg(feature = "datatransfer")]
+    // #[cfg(feature = "datatransfer")]
     async fn upload(&self, local: &Path, remote: &StoragePath) -> Result<(), DomainError>;
-    #[cfg(feature = "datatransfer")]
+    // #[cfg(feature = "datatransfer")]
     async fn download(&self, remote: &StoragePath, local: &Path) -> Result<(), DomainError>;
 
-    #[cfg(feature = "datatransfer")]
+    // #[cfg(feature = "datatransfer")]
     fn abs_path(&self, path: &Path) -> PathBuf;
 
     async fn versions(&self, path: &StoragePath) -> Result<ItemVersion, DomainError>;
