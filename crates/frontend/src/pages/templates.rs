@@ -9,15 +9,17 @@ use std::{
     time::Duration,
 };
 
-use domain::errors::DomainError;
-use domain::storyboard::{
-    draft::Draft,
-    storyline::{Storyline, StorylineId},
+use domain::{
+    errors::DomainError,
+    storage::StoragePath,
+    storyboard::{
+        draft::Draft,
+        storyline::{Storyline, StorylineId},
+    },
 };
 use leptos::prelude::*;
 use pkg::{
     auth::claims::JWT,
-    comfy::workflow::info::WorkflowId,
     prompt::{
         base::{Compiled, Params, VarName, VarValue},
         error::PromptError,
@@ -43,14 +45,16 @@ const EDIT_DEBOUNCE: Duration = Duration::from_secs(1);
 /// How long the "copied" note stays up.
 const COPIED_NOTE: Duration = Duration::from_secs(2);
 
-/// Workflow ids a storyline can pick from. The first is the default.
-const WORKFLOWS: [&str; 2] = ["t2i-anima", "i2v-ltx"];
+/// Workflows a storyline can pick from, as `(label, path)`. The first is the
+/// default for new storylines.
+const WORKFLOWS: [(&str, &str); 2] = [
+    ("T2I-ANIMA", "workflows/t2i-anima"),
+    ("I2V-LTX", "workflows/i2v-ltx"),
+];
 
-/// An empty scene for `workflow_id`. Built as JSON because `WorkflowId` has no
-/// public constructor.
-fn blank_draft(workflow_id: &str) -> Result<Draft, serde_json::Error> {
+/// An empty scene. Built as JSON, which is shorter than spelling out the args.
+fn blank_draft() -> Result<Draft, serde_json::Error> {
     serde_json::from_value(json!({
-        "workflow_id": workflow_id,
         "raw": { "content": "", "params": {} },
         "evaluated": null,
         "args": {
@@ -71,8 +75,6 @@ struct Doc {
     /// `keys[i]` identifies `storyline.scenes[i]`
     keys: Vec<usize>,
     next_key: usize,
-    /// the picked workflow, shared by every scene and given to new ones
-    workflow: String,
     /// last evaluation or refine error, by scene key
     errors: HashMap<usize, String>,
     /// the storyline as the server has it, `None` if it was never saved
@@ -90,13 +92,7 @@ struct Doc {
 impl Doc {
     fn new(storyline: Storyline, saved: Option<Value>) -> Self {
         let count = storyline.scenes.len();
-        let workflow = storyline
-            .scenes
-            .first()
-            .map_or(WORKFLOWS[0], |draft| draft.workflow_id.to_string())
-            .to_string();
         Self {
-            workflow,
             storyline,
             keys: (0..count).collect(),
             next_key: count,
@@ -174,16 +170,6 @@ impl Doc {
         for key in self.keys.clone() {
             self.evaluate(key);
         }
-    }
-
-    /// Gives every scene the workflow `name`.
-    fn set_workflow(&mut self, name: String) -> Result<(), serde_json::Error> {
-        let id: WorkflowId = serde_json::from_value(Value::String(name.clone()))?;
-        for draft in &mut self.storyline.scenes {
-            draft.workflow_id = id.clone();
-        }
-        self.workflow = name;
-        Ok(())
     }
 
     /// Drops every scene, which turns pending work on them into a no-op.
@@ -425,17 +411,19 @@ fn StorylineSettings(doc: RwSignal<Doc>, api: StoredValue<WorkerApi>) -> impl In
     let rows = RwSignal::new(doc.with_untracked(|d| to_rows(&d.storyline.params)));
     let on_change = Callback::new(move |params| doc.update(|d| d.storyline.params = params));
 
-    let (error, set_error) = signal(None::<String>);
+    let workflow =
+        Memo::new(move |_| doc.with(|d| d.storyline.wf_path.as_ref().map(|path| path.0.clone())));
+    // a saved storyline may have no workflow, or one that isn't offered here
+    let unlisted = move || {
+        let current = workflow.get();
+        let listed = WORKFLOWS
+            .iter()
+            .any(|(_, path)| current.as_deref() == Some(*path));
+        (!listed).then(|| current.unwrap_or_else(|| "(none)".to_string()))
+    };
     let on_workflow = move |ev: leptos::ev::Event| {
-        let name = event_target_value(&ev);
-        doc.update(|d| {
-            let result = d.set_workflow(name);
-            set_error.set(
-                result
-                    .err()
-                    .map(|e| format!("Failed to set the workflow: {e}")),
-            );
-        });
+        let path = StoragePath(event_target_value(&ev));
+        doc.update(|d| d.storyline.wf_path = Some(path));
     };
 
     view! {
@@ -443,20 +431,29 @@ fn StorylineSettings(doc: RwSignal<Doc>, api: StoredValue<WorkerApi>) -> impl In
             <div class="scene-column">
                 <label class="field-label">"Workflow"</label>
                 <select class="panel-input" on:change=on_workflow>
+                    {move || {
+                        unlisted()
+                            .map(|current| {
+                                view! {
+                                    <option disabled=true prop:selected=true>
+                                        {current}
+                                    </option>
+                                }
+                            })
+                    }}
                     {WORKFLOWS
-                        .map(|name| {
+                        .map(|(label, path)| {
                             view! {
                                 <option
-                                    value=name
-                                    prop:selected=move || doc.with(|d| d.workflow == name)
+                                    value=path
+                                    prop:selected=move || workflow.get().as_deref() == Some(path)
                                 >
-                                    {name.to_uppercase()}
+                                    {label}
                                 </option>
                             }
                         })
                         .collect_view()}
                 </select>
-                {move || error.get().map(|e| view! { <p class="auth-error">{e}</p> })}
             </div>
 
             <div class="scene-column">
@@ -691,7 +688,7 @@ fn SceneRow(
                 <div class="scene-title">
                     <button
                         class="ghost-btn"
-                        disabled=move || refining.get() || evaluated.get().is_none()
+                        disabled=move || refining.get()
                         on:click=move |_| refine()
                     >
                         {move || if refining.get() { "Refining…" } else { "Refine" }}
@@ -766,7 +763,7 @@ fn StorylineView(
         }
     };
 
-    let on_add = move |_| match blank_draft(&doc.with_untracked(|d| d.workflow.clone())) {
+    let on_add = move |_| match blank_draft() {
         Ok(draft) => doc.update(|d| d.push(draft)),
         Err(e) => set_error.set(format!("Failed to add a scene: {e}")),
     };

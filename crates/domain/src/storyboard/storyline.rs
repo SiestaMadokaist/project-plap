@@ -9,7 +9,7 @@ use pkg::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    // commands::inference::{},
+    storage::StoragePath,
     storyboard::{draft::Draft, preset::Preset},
 };
 
@@ -18,6 +18,7 @@ id_type!(StorylineId);
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Storyline {
     pub id: StorylineId,
+    pub wf_path: Option<StoragePath>,
     pub scenes: Vec<Draft>,
     pub params: Params,
 }
@@ -80,6 +81,7 @@ mod tests {
         .expect("invalid draft fixture");
 
         Storyline {
+            wf_path: None,
             id: StorylineId("story".to_string()),
             scenes: vec![scene; SCENES],
             params: Params::new(),

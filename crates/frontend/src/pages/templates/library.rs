@@ -3,7 +3,10 @@
 
 use std::collections::BTreeSet;
 
-use domain::storyboard::storyline::{Storyline, StorylineId};
+use domain::{
+    storage::StoragePath,
+    storyboard::storyline::{Storyline, StorylineId},
+};
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
@@ -121,9 +124,10 @@ impl Library {
             self.error.set(problem);
             return false;
         }
-        match blank_draft(WORKFLOWS[0]) {
+        match blank_draft() {
             Ok(draft) => {
                 let storyline = Storyline {
+                    wf_path: Some(StoragePath(WORKFLOWS[0].1.to_string())),
                     id: id.clone(),
                     scenes: vec![draft],
                     params: Default::default(),
