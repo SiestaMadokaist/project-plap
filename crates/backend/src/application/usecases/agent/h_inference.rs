@@ -8,61 +8,56 @@
 // };
 // use pkg::{comfy, macros::trait_clients};
 
-// trait_clients!(HandleInferenceClient, HasDiffusion, HasModelStorage);
+use domain::{commands::command::Progression, errors::DomainError, storyboard::prepared::Prepared};
+use pkg::{comfy, trait_clients};
 
-// pub struct HandleInference<'a, C: HandleInferenceClient> {
-//     clients: &'a C,
-//     progress: Progression,
-//     config: &'a InferenceConfig<String>,
-// }
+use crate::application::ports::clients::{
+    container::{HasDiffusion, HasModelStorage},
+    storage::StorageClient,
+};
 
-// impl<'a, C: HandleInferenceClient> HandleInference<'a, C> {
-//     pub fn new(clients: &'a C, progress: Progression, config: &'a InferenceConfig<String>) -> Self {
-//         Self {
-//             clients,
-//             progress,
-//             config,
-//         }
-//     }
+trait_clients!(HandleInferenceClient, HasDiffusion, HasModelStorage);
 
-//     async fn generate(&mut self) -> Result<(), DomainError> {
-//         if self.progress.is_done() {
-//             return Ok(());
-//         }
-//         let expand = match &self.config.workflow_id {
-//             None => None,
-//             Some(path) => {
-//                 let storage = self.clients.model_storage();
-//                 let string = storage
-//                     .read(path)
-//                     .await
-//                     .inspect_err(|_| tracing::error!("failed to read {}", path))?;
-//                 let deserialized: comfy::workflow::api::ExportApi = serde_json::from_str(&string)?;
-//                 Some(deserialized)
-//             }
-//         };
-//         let diffusion = self.clients.diffusion();
-//         diffusion
-//             .generate(self.config, expand)
-//             .await
-//             .map_err(|x| DomainError::ApiError(x.to_string()))?;
-//         Ok(())
-//     }
+pub struct HandleInference<'a, C: HandleInferenceClient> {
+    clients: &'a C,
+    progress: Progression,
+    params: Prepared,
+}
 
-//     pub async fn exec(&mut self) -> Progression {
-//         let result = self.generate().await;
-//         match result {
-//             Ok(_p) => {
-//                 self.progress.increment();
-//                 self.progress.clone()
-//             }
-//             Err(e) => {
-//                 self.progress.fail(&e);
-//                 self.progress.clone()
-//             }
-//         }
-//     }
-// }
+impl<'a, C: HandleInferenceClient> HandleInference<'a, C> {
+    pub fn new(clients: &'a C, progress: Progression, params: Prepared) -> Self {
+        Self {
+            clients,
+            progress,
+            params,
+        }
+    }
+
+    async fn workflow(&self) -> Result<Option<comfy::workflow::api::ExportApi>, DomainError> {
+        let owf_path = &self.params.wf_path;
+        match owf_path {
+            None => Ok(None),
+            Some(wf_path) => {
+                let storage = self.clients.model_storage();
+                let json = storage
+                    .read(wf_path)
+                    .await
+                    .inspect_err(|_| tracing::error!("failed to read {}", wf_path))?;
+                let workflow: comfy::workflow::api::ExportApi = serde_json::from_str(&json)?;
+                Ok(Some(workflow))
+            }
+        }
+    }
+
+    pub async fn generate(&mut self) -> Result<(), DomainError> {
+        if self.progress.is_done() {
+            return Ok(());
+        }
+        let wf = self.workflow().await?;
+        let _: () = self.clients.diffusion().generate(&self.params, &wf).await?;
+        Ok(())
+    }
+}
 
 // #[cfg(test)]
 // mod tests {

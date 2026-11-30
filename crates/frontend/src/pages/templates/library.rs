@@ -7,7 +7,7 @@ use domain::storyboard::storyline::{Storyline, StorylineId};
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
-use super::{blank_draft, Doc};
+use super::{blank_draft, Doc, WORKFLOWS};
 use crate::api::template::TemplateApi;
 
 #[derive(Clone, Copy)]
@@ -121,7 +121,7 @@ impl Library {
             self.error.set(problem);
             return false;
         }
-        match blank_draft() {
+        match blank_draft(WORKFLOWS[0]) {
             Ok(draft) => {
                 let storyline = Storyline {
                     id: id.clone(),

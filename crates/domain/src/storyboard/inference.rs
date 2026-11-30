@@ -1,7 +1,4 @@
-use pkg::{
-    comfy::workflow::info::WorkflowId,
-    types::{strings::URL, time::Second, unit},
-};
+use pkg::types::{strings::URL, time::Second, unit};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -13,7 +10,6 @@ pub enum InferenceArgs {
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct T2I {
-    pub workflow_id: WorkflowId,
     pub height: unit::Px,
     pub width: unit::Px,
     pub checkpoint: String,
@@ -24,7 +20,6 @@ pub struct T2I {
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct I2V {
-    pub workflow_id: WorkflowId,
     pub duration: Second,
     pub fps: unit::Counter,
     pub image_ref: Option<URL>,
