@@ -36,7 +36,7 @@ displayable!(URL);
 // on the wire it's a plain string, and deserializing goes through the same validation
 #[serde(try_from = "String", into = "String")]
 // the field is private so that creation must use try_from, which validates
-pub struct Filename(String);
+pub struct Filename(pub String);
 
 impl std::fmt::Display for Filename {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

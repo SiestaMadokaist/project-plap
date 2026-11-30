@@ -1,5 +1,6 @@
 use leptos::prelude::*;
-use web_sys::HtmlInputElement;
+
+use super::number_input::NumberInput;
 
 /// Both sides of a size are multiples of this.
 const SIZE_STEP: u32 = 16;
@@ -23,60 +24,56 @@ impl Size {
 /// step. `None` if it isn't a whole number or is too large.
 fn snap(text: &str) -> Option<u32> {
     let value: u32 = text.trim().parse().ok()?;
-    value.max(1).checked_next_multiple_of(SIZE_STEP)
+    value
+        .max(1)
+        .checked_next_multiple_of(SIZE_STEP)
+        // sizes are stored as `i32`
+        .filter(|v| i32::try_from(*v).is_ok())
 }
 
 /// Width × height inputs with a button between them that swaps the two. A typed
 /// value is rounded once it's committed (Enter or leaving the box).
 #[component]
-pub fn SizeInput(size: RwSignal<Size>) -> impl IntoView {
+pub fn SizeInput(size: Signal<Size>, on_commit: Callback<Size>) -> impl IntoView {
+    let width = Signal::derive(move || size.get().width);
+    let height = Signal::derive(move || size.get().height);
+    let on_width = Callback::new(move |width| {
+        on_commit.run(Size {
+            width,
+            ..size.get_untracked()
+        })
+    });
+    let on_height = Callback::new(move |height| {
+        on_commit.run(Size {
+            height,
+            ..size.get_untracked()
+        })
+    });
+
     view! {
         <div class="size-input">
-            <SideInput
+            <NumberInput
                 label="Width"
-                value=Signal::derive(move || size.get().width)
-                on_commit=Callback::new(move |width| size.update(|s| s.width = width))
+                value=width
+                parse=snap
+                step=SIZE_STEP
+                on_commit=on_width
             />
             <button
                 class="peek-btn"
                 title="Swap width and height"
-                on:click=move |_| size.update(|s| *s = s.swapped())
+                on:click=move |_| on_commit.run(size.get_untracked().swapped())
             >
                 "⇄"
             </button>
-            <SideInput
+            <NumberInput
                 label="Height"
-                value=Signal::derive(move || size.get().height)
-                on_commit=Callback::new(move |height| size.update(|s| s.height = height))
+                value=height
+                parse=snap
+                step=SIZE_STEP
+                on_commit=on_height
             />
         </div>
-    }
-}
-
-#[component]
-fn SideInput(label: &'static str, value: Signal<u32>, on_commit: Callback<u32>) -> impl IntoView {
-    let on_change = move |ev: leptos::ev::Event| {
-        let input: HtmlInputElement = event_target(&ev);
-        // an invalid entry goes back to the previous value
-        let next = snap(&input.value()).unwrap_or_else(|| value.get_untracked());
-        // written directly: if `next` equals the previous value, the typed text
-        // would otherwise stay in the box
-        input.set_value(&next.to_string());
-        on_commit.run(next);
-    };
-
-    view! {
-        <label class="size-side">
-            <span class="field-label">{label}</span>
-            <input
-                class="panel-input"
-                type="number"
-                min=SIZE_STEP
-                step=SIZE_STEP
-                prop:value=move || value.get().to_string()
-                on:change=on_change
-            />
-        </label>
     }
 }
 

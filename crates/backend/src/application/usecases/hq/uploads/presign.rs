@@ -60,10 +60,9 @@ impl<'a, C: PresignClients> PresignUploadSvc<'a, C> {
             .auth()
             .ok_or(DomainError::NotAllowed("unauthorized".into()))?;
         let date_string = self.now.to_datestring().unwrap_or("UNKNOWN-DATE".into());
-        let s = format!(
-            "{}/{}/{}",
-            auth.username, date_string, self.payload.filename
-        );
+        let prefix = &self.payload.prefix;
+        let path = prefix.file(&self.payload.filename);
+        let s = format!("{}/{}/{}", auth.username, date_string, path);
         Ok(StoragePath(s))
     }
 }
@@ -83,6 +82,7 @@ impl<C: PresignClients> UsecaseAPI<PresignUploadResponse> for PresignUploadSvc<'
 
 #[cfg(test)]
 mod tests {
+    use domain::storage::StoragePrefix;
     use pkg::{
         auth::claims::{AuthClaims, Username},
         id::{TraceFlag, TraceId},
@@ -126,6 +126,7 @@ mod tests {
     ) -> Result<PresignUploadResponse, DomainError> {
         let payload = PresignUploadPayload {
             size,
+            prefix: StoragePrefix("output".into()),
             filename: "photo.jpg".to_string().try_into().expect("valid filename"),
         };
         PresignUploadSvc::new(clients, ctx, payload, NOW)

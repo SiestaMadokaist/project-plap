@@ -28,5 +28,6 @@ pub struct I2V {
     pub duration: Second,
     // default: 20
     pub fps: unit::Counter,
-    pub image_ref: URL,
+    // default: none
+    pub image_ref: Option<URL>,
 }

@@ -16,12 +16,16 @@ wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 # drag and drop, shortcuts, copying and inputs on the templates page
 web-sys = { version = "0.3", features = [
+    "Blob",
     "Clipboard",
     "DataTransfer",
     "DragEvent",
+    "File",
+    "FileList",
     "HtmlInputElement",
     "KeyboardEvent",
     "Navigator",
+    "Url",
     "Window",
 ] }
 hex = { workspace = true }

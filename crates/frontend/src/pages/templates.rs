@@ -1,6 +1,8 @@
 //! MVP storyline editor. Edits live in memory until the storyline is saved
 //! through the template API.
 
+mod args;
+mod image;
 mod library;
 
 use std::{
@@ -36,14 +38,11 @@ use pkg::{
 use serde_json::Value;
 use wasm_bindgen_futures::spawn_local;
 
-use self::library::Library;
+use self::{args::ArgsInput, image::ImageState, image::SceneImage, library::Library};
 use crate::{
-    api::{template::TemplateApi, worker::WorkerApi},
+    api::{template::TemplateApi, upload::UploadApi, worker::WorkerApi},
     clipboard,
-    components::{
-        account::Account,
-        size_input::{Size, SizeInput},
-    },
+    components::account::Account,
     debounce::debounced,
     env::ENV,
 };
@@ -86,8 +85,7 @@ fn blank_draft(tipe: StorylineType) -> Draft {
         StorylineType::I2V => InferenceArgs::LTX(I2V {
             duration: Second(10),
             fps: Counter(20),
-            // required by the type, and there's nothing to pick it with yet
-            image_ref: URL(String::new()),
+            image_ref: None,
         }),
     };
     Draft {
@@ -116,6 +114,8 @@ struct Doc {
     refining: HashSet<usize>,
     /// `(done, total)` while every scene is being refined
     refine_progress: Option<(usize, usize)>,
+    /// this session's image uploads, by scene key
+    images: HashMap<usize, ImageState>,
 }
 
 impl Doc {
@@ -132,6 +132,7 @@ impl Doc {
             sync_error: None,
             refining: HashSet::new(),
             refine_progress: None,
+            images: HashMap::new(),
         }
     }
 
@@ -165,6 +166,7 @@ impl Doc {
             self.storyline.scenes.remove(position);
             self.keys.remove(position);
             self.errors.remove(&key);
+            self.forget_image(key);
         }
     }
 
@@ -203,6 +205,9 @@ impl Doc {
 
     /// Drops every scene, which turns pending work on them into a no-op.
     fn clear(&mut self) {
+        for key in self.keys.clone() {
+            self.forget_image(key);
+        }
         self.storyline.scenes.clear();
         self.keys.clear();
         self.errors.clear();
@@ -480,14 +485,15 @@ fn SceneRow(
     scene: usize,
     dragging: RwSignal<Option<usize>>,
     api: StoredValue<WorkerApi>,
+    uploads: StoredValue<UploadApi>,
     library: Library,
 ) -> impl IntoView {
-    let refining = Memo::new(move |_| doc.with(|d| d.refining.contains(&scene)));
-    // placeholder: not stored in the draft or used yet
-    let size = RwSignal::new(Size {
-        width: 800,
-        height: 1008,
+    // only image-to-video scenes have a source image
+    let has_image = doc.with_untracked(|d| {
+        d.scene(scene)
+            .is_some_and(|draft| matches!(draft.args, InferenceArgs::LTX(_)))
     });
+    let refining = Memo::new(move |_| doc.with(|d| d.refining.contains(&scene)));
     let rows = RwSignal::new(doc.with_untracked(|d| {
         d.scene(scene)
             .map(|draft| to_rows(&draft.raw.params))
@@ -692,7 +698,9 @@ fn SceneRow(
                 </div>
             </div>
 
-            <div class="scene-columns">
+            <div class="scene-columns" class:with-image=has_image>
+                {has_image.then(|| view! { <SceneImage doc scene api=uploads /> })}
+
                 <div class="scene-column">
                     <label class="field-label">"Raw"</label>
                     <textarea
@@ -723,7 +731,7 @@ fn SceneRow(
                 </div>
 
                 <div class="scene-column">
-                    <SizeInput size />
+                    <ArgsInput doc scene />
                     <ParamEditor label="Scene params" rows on_change=on_params />
                 </div>
             </div>
@@ -736,6 +744,7 @@ fn SceneRow(
 fn StorylineView(
     doc: RwSignal<Doc>,
     api: StoredValue<WorkerApi>,
+    uploads: StoredValue<UploadApi>,
     library: Library,
 ) -> impl IntoView {
     let tipe = doc.with_untracked(|d| d.storyline.tipe);
@@ -800,7 +809,7 @@ fn StorylineView(
                             each=move || doc.with(|d| d.keys.clone())
                             key=|scene| *scene
                             children=move |scene| {
-                                view! { <SceneRow doc scene dragging api library /> }
+                                view! { <SceneRow doc scene dragging api uploads library /> }
                             }
                         />
                     </ul>
@@ -815,6 +824,7 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
     let account = jwt.clone();
     let host = URL(ENV.api_base.into());
     let api = StoredValue::new(WorkerApi::new(jwt.clone(), host.clone()));
+    let uploads = StoredValue::new(UploadApi::new(jwt.clone(), host.clone()));
     let library = Library::new(TemplateApi::new(jwt, host));
     library.refresh();
 
@@ -831,8 +841,16 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
         }
     };
 
+    // a file dropped outside a drop zone would make the browser open it, losing
+    // unsaved edits
+    let ignore_files = |ev: leptos::ev::DragEvent| {
+        if image::is_file_drag(&ev) {
+            ev.prevent_default();
+        }
+    };
+
     view! {
-        <main class="dash">
+        <main class="dash" on:dragover=ignore_files on:drop=ignore_files>
             <header class="dash-bar">
                 <span class="brand">
                     <span class="brand-mark">"⬡"</span>
@@ -902,7 +920,7 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
                 <For
                     each=move || library.current()
                     key=|(id, _)| id.clone()
-                    children=move |(_, doc)| view! { <StorylineView doc api library /> }
+                    children=move |(_, doc)| view! { <StorylineView doc api uploads library /> }
                 />
             </section>
         </main>

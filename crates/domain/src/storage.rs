@@ -1,5 +1,5 @@
 use chrono::Utc;
-use pkg::macros::id_type;
+use pkg::{macros::id_type, types::strings::Filename};
 use serde::{Deserialize, Serialize};
 
 id_type!(StorageBucket);
@@ -19,6 +19,10 @@ pub struct DirTree {
 }
 
 impl StoragePrefix {
+    pub fn file(&self, other: &Filename) -> StoragePath {
+        let s = format!("{}/{}", self.0, other.0);
+        StoragePath(s)
+    }
     pub fn add(&self, other: &StoragePath) -> StoragePath {
         let s = format!("{}{}", self.0, other.0);
         StoragePath(s)

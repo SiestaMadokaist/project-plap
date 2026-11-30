@@ -1,4 +1,4 @@
-use domain::storage::StoragePath;
+use domain::storage::{StoragePath, StoragePrefix};
 use pkg::{json_type, types::strings::Filename};
 use serde::{Deserialize, Serialize};
 
@@ -9,6 +9,7 @@ pub struct PresignUploadPayload {
     /// exact size of the file to be uploaded, in bytes
     pub size: u64,
     pub filename: Filename,
+    pub prefix: StoragePrefix,
 }
 json_type!(PresignUploadPayload);
 
