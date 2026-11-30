@@ -1,12 +1,7 @@
-use std::{cell::Cell, rc::Rc};
+use std::rc::Rc;
 
-use backend::trigger::{
-    commandq::CommandQ, idle_terminator::IdleTerminator, output_listener::NewOutputListener,
-};
-use pkg::{
-    id::TraceId,
-    types::{peek::Peek, time::Timestamp},
-};
+use backend::trigger::{commandq::CommandQ, output_listener::NewOutputListener};
+use pkg::id::TraceId;
 
 mod bootstrap;
 mod env;
@@ -34,9 +29,6 @@ async fn main() -> anyhow::Result<()> {
     let trace_id = TraceId::new(pkg::id::TraceFlag::ServerGenerated, uid);
     let context = domain::ctx::Context::guest(trace_id);
     let clients = Rc::new(base_clients.start(&context));
-    let start_at = Timestamp::now();
-    let rc_start_at = Rc::new(Cell::new(start_at));
-    let rc_start_peek = Peek::new(rc_start_at.clone());
     let queue_handler = CommandQ::new(
         clients.as_ref(),
         repos.as_ref(),
@@ -44,23 +36,8 @@ async fn main() -> anyhow::Result<()> {
     );
     let blacklists = &env.blacklist_tags();
     // let blacklists = env.blacklist_tags();
-    let output_listener = NewOutputListener::new(
-        clients.as_ref(),
-        repos.as_ref(),
-        watch_dir,
-        rc_start_at.clone(),
-        blacklists,
-    );
-    let idle_terminator = IdleTerminator::new(
-        clients.as_ref(),
-        repos.as_ref(),
-        rc_start_peek,
-        env.cache_ttl,
-    );
-    tokio::try_join!(
-        queue_handler.run(),
-        output_listener.run(),
-        idle_terminator.run()
-    )?;
+    let output_listener =
+        NewOutputListener::new(clients.as_ref(), repos.as_ref(), watch_dir, blacklists);
+    tokio::try_join!(queue_handler.run(), output_listener.run())?;
     Ok(())
 }

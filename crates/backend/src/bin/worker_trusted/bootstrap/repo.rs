@@ -3,18 +3,14 @@ use std::sync::Arc;
 use aws_sdk_dynamodb::Client;
 
 use backend::{
-    application::ports::repository::container::{HasAgentCommand, HasHotReload, HasPromptHistory},
+    application::ports::repository::container::{HasAgentCommand, HasPromptHistory},
     constant::ddb::DDBTable::{self},
-    infras::repos::{
-        dynamo::{agent_command::DDBAgentCommandRepository, hotreload::DDBHotReloadRepository},
-        prompts::PromptRepository,
-    },
+    infras::repos::{dynamo::agent_command::DDBAgentCommandRepository, prompts::PromptRepository},
 };
 use pkg::enums::stage::Stage;
 
 pub struct EC2DiffusionRepo {
     agent_command: DDBAgentCommandRepository,
-    hotreload: DDBHotReloadRepository,
     prompt: PromptRepository,
 }
 
@@ -29,10 +25,6 @@ impl EC2DiffusionRepo {
                 client.clone(),
                 DDBTable::AgentCommands.table_name(stage),
             ),
-            hotreload: DDBHotReloadRepository::new(
-                client.clone(),
-                DDBTable::HotReloads.table_name(stage),
-            ),
             prompt: PromptRepository::default(),
         }
     }
@@ -42,13 +34,6 @@ impl HasAgentCommand for EC2DiffusionRepo {
     type AgentCommand = DDBAgentCommandRepository;
     fn agent_command(&self) -> &Self::AgentCommand {
         &self.agent_command
-    }
-}
-
-impl HasHotReload for EC2DiffusionRepo {
-    type HotReload = DDBHotReloadRepository;
-    fn hotreload(&self) -> &Self::HotReload {
-        &self.hotreload
     }
 }
 

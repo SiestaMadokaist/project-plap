@@ -38,11 +38,7 @@ trait_clients!(
     clients::container::HasNotification,
     clients::container::HasComputeAgent
 );
-trait_repos!(
-    SaveOutputRepos,
-    repository::container::HasHotReload,
-    repository::container::HasPromptHistory
-);
+trait_repos!(SaveOutputRepos, repository::container::HasPromptHistory);
 pub struct SaveOutput<'a, C: SaveOutputClient, R: SaveOutputRepos> {
     clients: &'a C,
     _repos: &'a R,
@@ -99,9 +95,7 @@ impl<'a, C: SaveOutputClient, R: SaveOutputRepos> SaveOutput<'a, C, R> {
         Ok(())
     }
 
-    /// Who launched this instance, read back from its own `Username` tag via
-    /// `ComputeAgent::username` (ec2:DescribeTags) - same source `IdleTerminator`
-    /// uses to key its `HotReloadRepository` lookups.
+    /// Who this worker runs for; outputs are stored under their folder.
     async fn username(&self) -> Result<Username, DomainError> {
         self.clients
             .agent()

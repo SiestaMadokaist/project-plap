@@ -16,6 +16,7 @@ module.exports = {
   apps: [
     app("dynamo", "dynamo"),
     app("api", "watch-api"),
+    app("worker-trusted", "watch-trusted"),
     app("frontend", "frontend-serve"),
   ],
 };

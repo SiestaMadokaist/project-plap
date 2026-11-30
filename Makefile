@@ -1,8 +1,8 @@
 STAGE     ?= production
 FUNCTIONS := api ws cron
 DIST_DIR  := dist
-
-S3_BIN_BUCKET := s3://secure-storage-ramadoka/bin
+# every dotenv lives here (gitignored)
+ENV_DIR   := $(CURDIR)/envs
 
 TF_VARS := -var="stage=$(STAGE)"
 
@@ -12,8 +12,8 @@ FRONTEND_DISTRIBUTION_ID = $(shell cd terraform && terraform output -raw fronten
 API_URL                  = $(shell cd terraform && terraform output -raw api_url 2>/dev/null)
 
 .PHONY: all verify check lint fmt test typos build package plan deploy run run-api watch-api \
-        invoke-api invoke-ws invoke-cron tf-init clean deploy-bin \
-        build-api package-api deploy-api frontend-serve frontend-build frontend-deploy \
+        invoke-api invoke-ws invoke-cron tf-init clean \
+        build-api package-api deploy-api watch-trusted frontend-serve frontend-build frontend-deploy \
         coverage coverage-summary coverage-lcov dynamo dynamo-tables pm2 pm2-stop
 
 all: verify build
@@ -56,18 +56,17 @@ coverage-lcov:
 # --- build & package ---
 # Requires: cargo-lambda (cargo install cargo-lambda)
 
-# extra cargo flags for the lambda builds. Empty by default so local builds stay fast;
-# the deploy targets below set it (target-specific variables reach their prerequisites).
+# extra cargo flags for the lambda builds
 FEATURES ?=
 build:
 	cargo lambda build -p backend --release --arm64 $(FEATURES) --bin api --bin ws --bin cron
 
 # Each function ships its own dotenv at the zip root, loaded via ENV_PATH (see lambda.tf).
-# api needs the auth/storage vars in .env.api; ws/cron run on .env.production.
+# api needs the auth/storage vars in envs/.env.api; ws/cron run on envs/.env.production.
 package: build
 	mkdir -p $(DIST_DIR)
 	@for fn in $(FUNCTIONS); do \
-		case $$fn in api) env=.env.api ;; *) env=.env.production ;; esac; \
+		case $$fn in api) env=$(ENV_DIR)/.env.api ;; *) env=$(ENV_DIR)/.env.production ;; esac; \
 		echo "unzipped size $$fn: $$(du -h target/lambda/$$fn/bootstrap | cut -f1) ($$env)"; \
 		rm -f $(DIST_DIR)/$$fn.zip; \
 		zip -j $(DIST_DIR)/$$fn.zip target/lambda/$$fn/bootstrap $$env; \
@@ -82,32 +81,26 @@ package-api: build-api
 	mkdir -p $(DIST_DIR)
 	@echo "unzipped size api: $$(du -h target/lambda/api/bootstrap | cut -f1)"
 	rm -f $(DIST_DIR)/api.zip
-	zip -j $(DIST_DIR)/api.zip target/lambda/api/bootstrap .env.api
+	zip -j $(DIST_DIR)/api.zip target/lambda/api/bootstrap $(ENV_DIR)/.env.api
 
 # for now deprecated because the migration from direct aws lambda logic to axum-server
 # deploy-api: package-api
 # 	cd terraform && terraform apply -target=aws_lambda_function.api -auto-approve $(TF_VARS)
 
-# --- standalone binary deploy (e.g. worker-trusted on EC2) ---
-
-deploy-bin:
-	cargo build -p backend --release --features datatransfer,remote-ec2 --bin worker-trusted
-	SANITY_RUN=true ENV_PATH="./.env.diffusion" ./target/release/worker-trusted
-	aws s3 cp .env.diffusion $(S3_BIN_BUCKET)/.env.diffusion
-	aws s3 cp target/release/worker-trusted $(S3_BIN_BUCKET)/diffusion-agent
-
 # --- frontend (Leptos CSR, requires: cargo install trunk) ---
 
-frontend-serve:
-	cd crates/frontend && trunk serve
+# Build-time config (API base, bucket names) is baked into the wasm by
+# crates/frontend/build.rs. envs/.env.frontend is exported into the process env,
+# which wins over what build.rs reads itself (.env.frontend.example when absent).
+FRONTEND_ENV = set -a; [ ! -f $(ENV_DIR)/.env.frontend ] || . $(ENV_DIR)/.env.frontend; set +a;
 
-# Build-time config (API base, bucket names) comes from .env.frontend (or
-# .env.frontend.example when the former is absent, e.g. CI), read by
-# crates/frontend/build.rs and baked into the wasm. A process env var of
-# the same name overrides the file — here PLAP_API_BASE is set from terraform's
-# api_url output when the stack is applied, so a shipped bundle targets the deployed API.
+frontend-serve:
+	$(FRONTEND_ENV) cd crates/frontend && trunk serve
+
+# PLAP_API_BASE is set from terraform's api_url output when the stack is applied,
+# so a shipped bundle targets the deployed API.
 frontend-build:
-	cd crates/frontend && $(if $(strip $(API_URL)),PLAP_API_BASE="$(API_URL)" )trunk build --release
+	$(FRONTEND_ENV) cd crates/frontend && $(if $(strip $(API_URL)),PLAP_API_BASE="$(API_URL)" )trunk build --release
 
 # Upload dist/ to S3 and bust the CloudFront cache.
 # Hashed JS/WASM get a 1-year immutable cache; index.html is never cached.
@@ -135,13 +128,16 @@ dynamo-tables:
 	cd terraform/local && terraform init && terraform apply
 
 run-api:
-	ENV_PATH=./envs/.env.api.localhost cargo run -p backend --bin api
+	ENV_PATH=$(ENV_DIR)/.env.api.localhost cargo run -p backend --bin api
 
 # same as run-api, but rebuilds and restarts on source changes (requires: cargo install cargo-watch)
 watch-api:
-	ENV_PATH=./envs/.env.api.localhost cargo watch -w crates -w Cargo.toml -x 'run -p backend --bin api'
+	ENV_PATH=$(ENV_DIR)/.env.api.localhost cargo watch -w crates -w Cargo.toml -x 'run -p backend --bin api'
 
-# dynamo + watch-api + frontend-serve in the background (requires: npm i -g pm2).
+watch-trusted:
+	ENV_PATH=$(ENV_DIR)/.env.trusted cargo watch -w crates -w Cargo.toml -x 'run -p backend --features datatransfer --bin worker-trusted'
+
+# dynamo + watch-api + watch-trusted + frontend-serve in the background (requires: npm i -g pm2).
 # Safe to re-run: it restarts them. Follow output with `pm2 logs`.
 pm2:
 	pm2 start ecosystem.config.cjs
@@ -157,7 +153,7 @@ pm2-stop:
 # 	@cargo lambda invoke ws --invoke-address 127.0.0.1 --data-file events/ws.json
 
 run-cron:
-	cargo lambda watch --invoke-address 127.0.0.1 --env-file .env.production
+	cargo lambda watch --invoke-address 127.0.0.1 --env-file $(ENV_DIR)/.env.cron
 
 # invoke-cron:
 # 	@cargo lambda invoke cron --invoke-address 127.0.0.1 --data-file events/cron.json
@@ -167,8 +163,6 @@ run-cron:
 
 tf-init:
 	cd terraform && terraform init
-
-plan deploy deploy-api: FEATURES := --features remote-ec2
 
 plan: package
 	cd terraform && terraform plan $(TF_VARS)

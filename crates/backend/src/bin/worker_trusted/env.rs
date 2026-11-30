@@ -1,9 +1,5 @@
 use domain::storage::StoragePrefix;
-use pkg::{
-    enums::stage::Stage,
-    types::{strings::URL, time::Second},
-    utils::{var_or, var_second},
-};
+use pkg::{enums::stage::Stage, types::strings::URL, utils::var_or};
 use std::env;
 
 pub struct DiffusionEnv {
@@ -14,7 +10,6 @@ pub struct DiffusionEnv {
     pub sentry_dsn: Option<String>,
     pub sentry_env: String,
 
-    pub localhost: bool,
     pub max_data_transfer: i64,
     pub watch_dir: String,
     // pub aws_region: String,
@@ -32,7 +27,6 @@ pub struct DiffusionEnv {
     pub model_bucket: String,
     pub model_rootdir: StoragePrefix,
 
-    pub cache_ttl: Second,
     pub inference_host: URL,
 
     blacklist_tags: String,
@@ -42,7 +36,6 @@ const DEFAULT_MAX_DATA_TRANSFER_BYTES: i64 = 30 * 1024 * 1024 * 1024;
 impl DiffusionEnv {
     pub fn from_env() -> Self {
         Self {
-            localhost: env::var("IS_LOCALHOST").expect("IS_LOCALHOST flag must be set") == "true", // @todo
             stage: var_or("STAGE", "production"),
             sanity_run: var_or("SANITY_RUN", "false"),
 
@@ -82,7 +75,6 @@ impl DiffusionEnv {
                 .map(StoragePrefix)
                 .expect("OUTPUT_ROOTDIR must be set"),
             blacklist_tags: env::var("BLACKLIST_TAGS").expect("BLACKLIST_TAGS must be set"),
-            cache_ttl: var_second("CACHE_TTL"),
         }
     }
 

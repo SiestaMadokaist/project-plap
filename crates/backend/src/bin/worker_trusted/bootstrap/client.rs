@@ -11,8 +11,8 @@ use backend::{
         ports::clients::{
             compute_agent::ComputeAgent,
             container::{
-                HasCivitai, HasComputeAgent, HasDiffusion, HasEngines, HasModelStorage,
-                HasNotification, HasOutputStorage,
+                HasCivitai, HasComputeAgent, HasDiffusion, HasModelStorage, HasNotification,
+                HasOutputStorage,
             },
             diffusions::DiffusionClient,
             inference_model_provider::InferenceModelProvider,
@@ -20,12 +20,8 @@ use backend::{
         usecases::translations::traits::ClientCtx,
     },
     infras::{
-        civitai::client::CivitaiAPI,
-        compute::ec2::EC2MultiRegion,
-        compute_agent::{ec2::EC2Agent, localhost::LocalhostAgent},
-        diffusions::comfyui::ComfyUI,
-        http::internal_builder,
-        notifications::discord::Discord,
+        civitai::client::CivitaiAPI, compute_agent::localhost::LocalhostAgent,
+        diffusions::comfyui::ComfyUI, http::internal_builder, notifications::discord::Discord,
         storage::s3::S3Storage,
     },
 };
@@ -34,7 +30,6 @@ use backend::{
 struct StaticClients {
     output_storage: S3Storage,
     model_storage: S3Storage,
-    engines: EC2MultiRegion,
 }
 
 impl StaticClients {
@@ -64,7 +59,6 @@ impl StaticClients {
                 env.max_data_transfer,
                 None,
             ),
-            engines: EC2MultiRegion::new(config.clone()),
         }
     }
 }
@@ -96,21 +90,6 @@ impl<'a> EC2DiffusionClients<'a, ()> {
     }
 }
 
-fn agent(env: &DiffusionEnv, config: &SdkConfig) -> Box<dyn ComputeAgent> {
-    if env.localhost {
-        Box::new(LocalhostAgent::new())
-    } else {
-        Box::new(EC2Agent::new(config))
-    }
-}
-
-impl<C: ClientCtx> HasEngines for EC2DiffusionClients<'_, C> {
-    type Engines = EC2MultiRegion;
-    fn engines(&self) -> &Self::Engines {
-        &self.static_clients.engines
-    }
-}
-
 impl<C: ClientCtx> HasModelStorage for EC2DiffusionClients<'_, C> {
     type ModelStorage = S3Storage;
     fn model_storage(&self) -> &Self::ModelStorage {
@@ -127,7 +106,7 @@ impl<C: ClientCtx> HasOutputStorage for EC2DiffusionClients<'_, C> {
 
 impl<C: ClientCtx> HasComputeAgent for EC2DiffusionClients<'_, C> {
     fn agent(&self) -> Box<dyn ComputeAgent> {
-        agent(self.env, self.config)
+        Box::new(LocalhostAgent::new())
     }
 }
 

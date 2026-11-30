@@ -5,14 +5,13 @@ use aws_config::SdkConfig;
 use backend::{
     application::{
         ports::clients::container::{
-            HasAuthValidator, HasEngines, HasModelStorage, HasNotification, HasOutputStorage,
-            HasRefiner,
+            HasAuthValidator, HasModelStorage, HasNotification, HasOutputStorage, HasRefiner,
         },
         usecases::translations::traits::ClientCtx,
     },
     infras::{
-        authorizer::client::EthAuth, compute::DefaultEngines, http::internal_builder,
-        notifications::discord::Discord, refiners::ollama::OllamaRefiner, storage::s3::S3Storage,
+        authorizer::client::EthAuth, http::internal_builder, notifications::discord::Discord,
+        refiners::ollama::OllamaRefiner, storage::s3::S3Storage,
     },
 };
 use domain::ctx;
@@ -20,7 +19,6 @@ use reqwest::header::HeaderMap;
 
 #[derive(Debug)]
 struct StaticClients {
-    engines: DefaultEngines,
     output_storage: S3Storage,
     model_storage: S3Storage,
     authorizer: EthAuth,
@@ -44,9 +42,7 @@ impl StaticClients {
     }
 
     pub fn new(env: &ApiEnv, config: &SdkConfig) -> Self {
-        let engines = DefaultEngines::new(config.clone());
         Self {
-            engines,
             output_storage: S3Storage::new(
                 config.clone(),
                 env.output_region
@@ -129,13 +125,6 @@ impl<'a> HasNotification for ApiClients<'a, ctx::Context> {
             self.env.discord_username.clone(),
             self.env.discord_webhook_url.clone(),
         )
-    }
-}
-
-impl<A: ClientCtx> HasEngines for ApiClients<'_, A> {
-    type Engines = DefaultEngines;
-    fn engines(&self) -> &Self::Engines {
-        &self.statics.engines
     }
 }
 

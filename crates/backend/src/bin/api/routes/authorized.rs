@@ -7,10 +7,6 @@ use backend::application::{
             commands::{
                 cp_model::CPModelSvc, delete_command::DeleteCommand, list_command::ListCommand,
             },
-            controls::{
-                launch_compute::LaunchCompute, list_compute::ListCompute,
-                manage_compute::ManageCompute,
-            },
             models::{list::GetListSvc, preview::PreviewSvc},
             uploads::presign::PresignUploadSvc,
         },
@@ -37,9 +33,6 @@ pub fn router() -> Router<AppState> {
         .route(&R::TemplateWrite.to_string(), post(template_write))
         .route(&R::TemplateDelete.to_string(), post(template_delete))
         .route(&R::TemplateRead.to_string(), post(template_read))
-        .route(&R::HQInstanceLaunch.to_string(), post(instance_launch))
-        .route(&R::HQInstanceControl.to_string(), post(instance_control))
-        .route(&R::HQInstanceList.to_string(), post(instance_list))
         .route(&R::HQUploadPresign.to_string(), post(upload_presign))
         .route(&R::Refine.to_string(), post(refine))
 }
@@ -104,29 +97,6 @@ async fn template_read(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): P
             .exec()
             .await,
     )
-}
-
-async fn instance_launch(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
-    let clients = app.clients.start(&ctx);
-    reply(
-        LaunchCompute::new(&clients, app.repos.as_ref(), &ctx, p.try_into()?)
-            .exec()
-            .await,
-    )
-}
-
-async fn instance_control(
-    State(app): State<AppState>,
-    Ctx(ctx): Ctx,
-    Payload(p): Payload,
-) -> Reply {
-    let clients = app.clients.start(&ctx);
-    reply(ManageCompute::new(&clients, p.try_into()?).exec().await)
-}
-
-async fn instance_list(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
-    let clients = app.clients.start(&ctx);
-    reply(ListCompute::new(&clients, p.try_into()?).exec().await)
 }
 
 async fn upload_presign(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {

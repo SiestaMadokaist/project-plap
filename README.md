@@ -22,7 +22,7 @@ A personal playground repository where I tinker with Rust, practice writing clea
 | `api` | Lambda | HTTP API Gateway v2 (catch-all) | 10s |
 | `ws` | Lambda | WebSocket API Gateway v2 | 10s |
 | `cron` | Lambda | EventBridge schedules | 900s |
-| `worker-trusted` | EC2 (persistent spot instance) | long-running process, not event-triggered | n/a |
+| `worker-trusted` | your own PC | long-running process, not event-triggered | n/a |
 
 Lambda runtime: `provided.al2023`, architecture: `arm64` (Graviton), memory: `512MB`.
 
@@ -58,7 +58,6 @@ make build        # cross-compile api/ws/cron to arm64 Linux (target/lambda/<fn>
 make package      # build + zip into dist/
 make plan         # package + terraform plan
 make deploy       # package + terraform apply
-make deploy-bin   # build worker-trusted, ship binary + .env.diffusion to S3 (see below)
 
 make build-api    # build/package/deploy just api, skipping ws/cron (still WIP path)
 make package-api
@@ -76,33 +75,13 @@ make clean        # remove build artifacts and dist/
 
 ## The `datatransfer` feature
 
-Model/output file transfer (upload, download, `abs_path`) is gated behind a Cargo feature flag, `datatransfer`, and is required by (and only by) the `worker-trusted` binary — `Cargo.toml` sets `required-features = ["datatransfer", "remote-ec2"]` on it (see the next section for the second feature). The 3 Lambda binaries never compile that code path at all.
+Model/output file transfer (upload, download, `abs_path`) is gated behind a Cargo feature flag, `datatransfer`, and is required by (and only by) the `worker-trusted` binary — `Cargo.toml` sets `required-features = ["datatransfer"]` on it. The 3 Lambda binaries never compile that code path at all.
 
 Why it's split out:
-- **Cost.** Data transfer between EC2 and S3 is where this project wants that traffic to happen, not through Lambda — hence `worker-trusted`, not `api`/`cron`, does the heavy model/output transfers.
+- **Cost.** This project doesn't want that traffic going through Lambda — hence `worker-trusted`, not `api`/`cron`, does the heavy model/output transfers.
 - **Speed.** For large files (model weights, generated images), `S3Storage::upload`/`download` shell out to `aws s3 cp`, which parallelizes over multiple connections and is significantly faster than the single-connection S3 SDK client. For small payloads (JSON metadata, translated text), `S3Storage::read`/`write` use the SDK directly instead — spawning a subprocess isn't worth it at that size.
 
 `make lint`/`make test`/`make coverage` all pass `--features datatransfer` so that code path stays covered; `make check`/`make build` (for the Lambda binaries) intentionally don't.
-
-## The `remote-ec2` feature
-
-Everything that talks to EC2 is gated behind a second Cargo feature, `remote-ec2`, which is off by default:
-
-- `infras::compute::ec2` (`EC2MultiRegion`, used by the API to launch / control / list instances)
-- `infras::compute_agent::ec2` (`EC2Agent`, used by `worker-trusted` to read its own tags on the instance)
-- the `aws-sdk-ec2` dependency itself (`optional = true`, enabled via `remote-ec2 = ["dep:aws-sdk-ec2"]`)
-
-Why it's split out: **`aws-sdk-ec2` is the biggest compile-time cost in the workspace.** The crate is huge, and building it dominates a cold build and is a large part of an incremental check after the cache is cleared. Hiding it behind a feature means a plain `cargo check` / `cargo build` / `cargo run` doesn't compile it at all, so the normal edit-compile loop stays fast. You only pay for it when you build with `--features remote-ec2`.
-
-What happens without the feature:
-- `infras::compute::DefaultEngines` resolves to `NoEngines` (`infras/compute/none.rs`) instead of `EC2MultiRegion`. It never returns an engine, so the compute usecases (launch, control, list) behave as if the region isn't configured. Everything else in the API works as normal.
-- `aws-sdk-ec2` isn't in the dependency graph (`cargo tree -i aws-sdk-ec2` finds nothing).
-
-Where it is turned on:
-- `worker-trusted` has `required-features = ["datatransfer", "remote-ec2"]`, so it is skipped unless both are on. `make deploy-bin` builds it with `--features datatransfer,remote-ec2`.
-- Only the deploy path builds with `--features remote-ec2`: `make plan`, `make deploy` and `make deploy-api` set it through the Makefile's `FEATURES` variable, so the deployed `api` can really launch, control and list instances (without it, it would silently use `NoEngines`). Plain `make build` / `make build-api` / `make package` leave it off to keep local builds fast; pass it yourself with `make build FEATURES='--features remote-ec2'`.
-- CI clippy and test run with `--features datatransfer,remote-ec2`, so the EC2 code is always checked before merge.
-- The local `make lint`, `make test`, `make coverage` and `make fix` only pass `datatransfer`. They skip the EC2 code on purpose to stay fast. To check it locally: `cargo clippy -p backend --features datatransfer,remote-ec2`.
 
 ## Infrastructure
 
@@ -127,11 +106,11 @@ terraform/
 
 ## Trusted worker
 
-`worker-trusted` is a plain Rust binary (not a Lambda) meant to run on a persistent EC2 spot instance:
+`worker-trusted` is a plain Rust binary (not a Lambda) that runs on your own PC, with AWS access keys:
 
 - Polls the `agent_commands` DynamoDB table for queued work and drives image generation against a local A1111/ComfyUI instance.
 - Downloads models from / uploads outputs to S3 using the `datatransfer` feature described above.
-- Deployed with `make deploy-bin`: builds the release binary, runs a `SANITY_RUN` smoke check, then pushes both the binary (stored as `diffusion-agent`) and `.env.diffusion` to `s3://virginia-ramadoka/bin/` for the instance to pull down — no `cargo-lambda`/Lambda packaging involved.
+- Reads `envs/.env.trusted`. `make watch-trusted` (also part of `make pm2`) rebuilds and restarts it on source changes.
 
 ## Trying the API with Bruno
 
@@ -142,7 +121,7 @@ terraform/
 | `public/` | `challenge`, `login`, `health` (no auth) |
 | `models/` | `list`, `preview` |
 | `agents/` | `cp-model`, `list`, `delete` |
-| `hq/` | `launch`, `control`, `list` |
+| `hq/` | `presign` |
 | `story/` | `list`, `create`, `read`, `delete` |
 
 Bodies are examples built from the payload types in `crates/dto`; edit them to taste.
@@ -200,7 +179,7 @@ ws_endpoint  = "wss://<id>.execute-api.ap-southeast-1.amazonaws.com/prod"
 
 ## Environment
 
-Each Lambda receives `ENV_PATH=".env.prod"` and `RUST_LOG="info"`. Place secrets in `.env.prod` (gitignored). `worker-trusted` reads `.env.diffusion` instead (see `make deploy-bin`).
+Each Lambda receives `ENV_PATH=".env.prod"` and `RUST_LOG="info"`. Place secrets in `.env.prod` (gitignored). `worker-trusted` reads `envs/.env.trusted`.
 
 To deploy a different stage:
 
