@@ -22,5 +22,5 @@ pub struct T2I {
 pub struct I2V {
     pub duration: Second,
     pub fps: unit::Counter,
-    pub image_ref: Option<URL>,
+    pub image_ref: URL,
 }

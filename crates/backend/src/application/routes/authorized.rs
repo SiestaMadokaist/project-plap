@@ -23,6 +23,8 @@ pub enum AuthorizedRoute {
     HQInstanceControl,
     #[serde(rename = "/hq/instance/list")]
     HQInstanceList,
+    #[serde(rename = "/hq/upload/presign")]
+    HQUploadPresign,
     #[serde(rename = "/story/templates")]
     TemplateList,
     #[serde(rename = "/story/templates/create")]

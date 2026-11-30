@@ -369,6 +369,28 @@ impl StorageClient for S3Storage {
         Ok(req.uri().to_string())
     }
 
+    async fn presigned_put(
+        &self,
+        path: &StoragePath,
+        size: u64,
+        ttl: std::time::Duration,
+    ) -> Result<String, DomainError> {
+        let config = aws_sdk_s3::presigning::PresigningConfig::expires_in(ttl)
+            .map_err(|e| DomainError::Serialize(e.to_string()))?;
+        let length = i64::try_from(size).map_err(|e| DomainError::Serialize(e.to_string()))?;
+        let req = self
+            .client
+            .put_object()
+            .bucket(&self.bucket)
+            .key(self.key(path))
+            // signed into the url, so S3 refuses any other body size
+            .content_length(length)
+            .presigned(config)
+            .await
+            .map_err(|e| DomainError::Disconnected(e.to_string()))?;
+        Ok(req.uri().to_string())
+    }
+
     fn public_url(&self, path: &StoragePath) -> String {
         // if the bucket has '.', we cannot use <bucket>.<region> public url because the . is subdomain.
         if self.is_legacy() {
@@ -545,6 +567,37 @@ mod tests {
             "s3 cp models/checkpoints/x.safetensors s3://test-bucket/models/checkpoints/1322/x.safetensors --recursive";
         let actual = args.join(" ");
         assert_eq!(&actual, expected);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn presigned_put_signs_the_content_length() -> Result<(), DomainError> {
+        let config = SdkConfig::builder()
+            .behavior_version(aws_config::BehaviorVersion::latest())
+            .credentials_provider(aws_sdk_s3::config::SharedCredentialsProvider::new(
+                aws_sdk_s3::config::Credentials::new("key", "secret", None, None, "test"),
+            ))
+            .build();
+        let storage = S3Storage::new(
+            config,
+            ComputeRegion::AWSUsEast1,
+            "test-bucket".into(),
+            "models/".into(),
+            "models/".into(),
+            100,
+            None,
+        );
+        let url = storage
+            .presigned_put(
+                &StoragePath("uploads/x".into()),
+                42,
+                std::time::Duration::from_secs(60),
+            )
+            .await?;
+        println!("{url}");
+        assert!(url.contains("X-Amz-SignedHeaders=content-length%3Bhost"));
+        // a checksum computed over the (empty) presign-time body would break every upload
+        assert!(!url.to_lowercase().contains("checksum"));
         Ok(())
     }
 

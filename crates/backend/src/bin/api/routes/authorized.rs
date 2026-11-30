@@ -12,6 +12,7 @@ use backend::application::{
                 manage_compute::ManageCompute,
             },
             models::{list::GetListSvc, preview::PreviewSvc},
+            uploads::presign::PresignUploadSvc,
         },
         refiner::refine::RefineSvc,
         template::{
@@ -20,6 +21,7 @@ use backend::application::{
         },
     },
 };
+use pkg::types::time::TimestampMS;
 
 use crate::http::app::{reply, AppState, Ctx, Payload, Reply};
 
@@ -38,6 +40,7 @@ pub fn router() -> Router<AppState> {
         .route(&R::HQInstanceLaunch.to_string(), post(instance_launch))
         .route(&R::HQInstanceControl.to_string(), post(instance_control))
         .route(&R::HQInstanceList.to_string(), post(instance_list))
+        .route(&R::HQUploadPresign.to_string(), post(upload_presign))
         .route(&R::Refine.to_string(), post(refine))
 }
 
@@ -124,6 +127,15 @@ async fn instance_control(
 async fn instance_list(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
     let clients = app.clients.start(&ctx);
     reply(ListCompute::new(&clients, p.try_into()?).exec().await)
+}
+
+async fn upload_presign(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(
+        PresignUploadSvc::new(&clients, &ctx, p.try_into()?, TimestampMS::now())
+            .exec()
+            .await,
+    )
 }
 
 async fn refine(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {

@@ -1,7 +1,7 @@
-// use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
+use crate::storyboard::prepared::Prepared;
 
-pub struct InferenceConfig<T> {
-    pub todo: T,
+pub struct InferenceConfig {
+    pub tasks: Vec<Prepared>,
 }
 // use crate::storage::StoragePath;
 // use pkg::{

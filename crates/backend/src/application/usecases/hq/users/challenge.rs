@@ -34,8 +34,6 @@ impl<C: IChallengeClients, R: IChallengeRepos> UsecaseAPI<ServerChallenge>
 {
     async fn exec(&self) -> Result<ServerChallenge, DomainError> {
         let user_repo = self.repos.user();
-        let names = user_repo.usernames().await?;
-        dbg!(&names);
         user_repo
             .find(self.payload.address())
             .await
