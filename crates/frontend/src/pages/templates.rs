@@ -14,7 +14,8 @@ use domain::{
     storage::StoragePath,
     storyboard::{
         draft::Draft,
-        storyline::{Storyline, StorylineId},
+        inference::{InferenceArgs, I2V, T2I},
+        storyline::{Storyline, StorylineId, StorylineType},
     },
 };
 use leptos::prelude::*;
@@ -23,21 +24,28 @@ use pkg::{
     prompt::{
         base::{Compiled, Params, VarName, VarValue},
         error::PromptError,
+        raw::Raw,
         template::Template,
     },
-    types::strings::URL,
+    types::{
+        strings::URL,
+        time::Second,
+        unit::{Counter, Px},
+    },
 };
-use serde_json::{json, Value};
+use serde_json::Value;
 use wasm_bindgen_futures::spawn_local;
 
 use self::library::Library;
 use crate::{
     api::{template::TemplateApi, worker::WorkerApi},
     clipboard,
-    components::size_input::{Size, SizeInput},
+    components::{
+        account::Account,
+        size_input::{Size, SizeInput},
+    },
     debounce::debounced,
     env::ENV,
-    session,
 };
 
 /// How long typing has to pause before a scene is re-evaluated.
@@ -45,27 +53,48 @@ const EDIT_DEBOUNCE: Duration = Duration::from_secs(1);
 /// How long the "copied" note stays up.
 const COPIED_NOTE: Duration = Duration::from_secs(2);
 
-/// Workflows a storyline can pick from, as `(label, path)`. The first is the
-/// default for new storylines.
-const WORKFLOWS: [(&str, &str); 2] = [
-    ("T2I-ANIMA", "workflows/t2i-anima"),
-    ("I2V-LTX", "workflows/i2v-ltx"),
-];
+/// The `(label, path)` of the workflow a new storyline of type `tipe` uses.
+fn workflow_for(tipe: StorylineType) -> (&'static str, &'static str) {
+    match tipe {
+        StorylineType::T2I => ("T2I-ANIMA", "workflows/t2i-anima"),
+        StorylineType::I2V => ("I2V-LTX", "workflows/i2v-ltx"),
+    }
+}
 
-/// An empty scene. Built as JSON, which is shorter than spelling out the args.
-fn blank_draft() -> Result<Draft, serde_json::Error> {
-    serde_json::from_value(json!({
-        "raw": { "content": "", "params": {} },
-        "evaluated": null,
-        "args": {
-            "tipe": "anima",
-            "height": 1008,
-            "width": 800,
-            "step": 20,
-            "checkpoint": "anima.safetensors",
-            "n": 1,
-        },
-    }))
+/// How a stored workflow is shown: its label if it's a known one, else the path.
+fn workflow_label(path: Option<&StoragePath>) -> String {
+    let Some(path) = path else {
+        return "(none)".to_string();
+    };
+    [StorylineType::T2I, StorylineType::I2V]
+        .map(workflow_for)
+        .into_iter()
+        .find(|(_, known)| *known == path.0)
+        .map_or_else(|| path.0.clone(), |(label, _)| label.to_string())
+}
+
+/// An empty scene with the default args for `tipe`.
+fn blank_draft(tipe: StorylineType) -> Draft {
+    let args = match tipe {
+        StorylineType::T2I => InferenceArgs::Anima(T2I {
+            width: Px(800),
+            height: Px(1008),
+            n: Counter(1),
+            step: Counter(8),
+            image_ref: None,
+        }),
+        StorylineType::I2V => InferenceArgs::LTX(I2V {
+            duration: Second(10),
+            fps: Counter(20),
+            // required by the type, and there's nothing to pick it with yet
+            image_ref: URL(String::new()),
+        }),
+    };
+    Draft {
+        raw: Raw::new(Template(String::new())),
+        evaluated: None,
+        args,
+    }
 }
 
 /// A storyline plus a stable key for each scene. `Draft` has no id, and
@@ -403,7 +432,7 @@ fn ParamEditor(
     }
 }
 
-/// Storyline-wide settings: the workflow on the left, the params shared by every
+/// Storyline-wide settings: the workflow (fixed at creation) on the left, the params shared by every
 /// scene on the right.
 #[component]
 fn StorylineSettings(doc: RwSignal<Doc>, api: StoredValue<WorkerApi>) -> impl IntoView {
@@ -411,49 +440,13 @@ fn StorylineSettings(doc: RwSignal<Doc>, api: StoredValue<WorkerApi>) -> impl In
     let rows = RwSignal::new(doc.with_untracked(|d| to_rows(&d.storyline.params)));
     let on_change = Callback::new(move |params| doc.update(|d| d.storyline.params = params));
 
-    let workflow =
-        Memo::new(move |_| doc.with(|d| d.storyline.wf_path.as_ref().map(|path| path.0.clone())));
-    // a saved storyline may have no workflow, or one that isn't offered here
-    let unlisted = move || {
-        let current = workflow.get();
-        let listed = WORKFLOWS
-            .iter()
-            .any(|(_, path)| current.as_deref() == Some(*path));
-        (!listed).then(|| current.unwrap_or_else(|| "(none)".to_string()))
-    };
-    let on_workflow = move |ev: leptos::ev::Event| {
-        let path = StoragePath(event_target_value(&ev));
-        doc.update(|d| d.storyline.wf_path = Some(path));
-    };
+    let workflow = doc.with_untracked(|d| workflow_label(d.storyline.wf_path.as_ref()));
 
     view! {
         <div class="scene-columns">
             <div class="scene-column">
                 <label class="field-label">"Workflow"</label>
-                <select class="panel-input" on:change=on_workflow>
-                    {move || {
-                        unlisted()
-                            .map(|current| {
-                                view! {
-                                    <option disabled=true prop:selected=true>
-                                        {current}
-                                    </option>
-                                }
-                            })
-                    }}
-                    {WORKFLOWS
-                        .map(|(label, path)| {
-                            view! {
-                                <option
-                                    value=path
-                                    prop:selected=move || workflow.get().as_deref() == Some(path)
-                                >
-                                    {label}
-                                </option>
-                            }
-                        })
-                        .collect_view()}
-                </select>
+                <input class="panel-input" readonly=true value=workflow />
             </div>
 
             <div class="scene-column">
@@ -745,7 +738,7 @@ fn StorylineView(
     api: StoredValue<WorkerApi>,
     library: Library,
 ) -> impl IntoView {
-    let (error, set_error) = signal(String::new());
+    let tipe = doc.with_untracked(|d| d.storyline.tipe);
     let id = doc.with_untracked(|d| d.storyline.id.to_string());
     let dragging = RwSignal::new(None::<usize>);
     let unsaved = Memo::new(move |_| doc.with(Doc::is_unsaved));
@@ -763,10 +756,7 @@ fn StorylineView(
         }
     };
 
-    let on_add = move |_| match blank_draft() {
-        Ok(draft) => doc.update(|d| d.push(draft)),
-        Err(e) => set_error.set(format!("Failed to add a scene: {e}")),
-    };
+    let on_add = move |_| doc.update(|d| d.push(blank_draft(tipe)));
 
     view! {
         <section class="panel template-panel">
@@ -805,10 +795,6 @@ fn StorylineView(
                             "+ Add scene"
                         </button>
                     </div>
-                    {move || {
-                        let e = error.get();
-                        (!e.is_empty()).then(|| view! { <p class="auth-error">{e}</p> })
-                    }}
                     <ul class="item-list tpl-inference-list">
                         <For
                             each=move || doc.with(|d| d.keys.clone())
@@ -826,6 +812,7 @@ fn StorylineView(
 
 #[component]
 pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView {
+    let account = jwt.clone();
     let host = URL(ENV.api_base.into());
     let api = StoredValue::new(WorkerApi::new(jwt.clone(), host.clone()));
     let library = Library::new(TemplateApi::new(jwt, host));
@@ -838,15 +825,10 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
         library.open((!value.is_empty()).then_some(StorylineId(value)));
     };
 
-    let on_new = move |_| {
-        if library.create(&new_name.get_untracked()) {
+    let on_new = move |tipe: StorylineType| {
+        if library.create(&new_name.get_untracked(), tipe) {
             new_name.set(String::new());
         }
-    };
-
-    let logout = move |_| {
-        session::clear();
-        set_session.set(None);
     };
 
     view! {
@@ -864,9 +846,7 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
                         "Templates"
                     </a>
                 </nav>
-                <button class="ghost-btn" on:click=logout>
-                    "Log out"
-                </button>
+                <Account jwt=account set_session />
             </header>
 
             <section class="dash-body wide">
@@ -904,8 +884,11 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
                         prop:value=move || new_name.get()
                         on:input=move |ev| new_name.set(event_target_value(&ev))
                     />
-                    <button class="ghost-btn" on:click=on_new>
-                        "+ New storyline"
+                    <button class="ghost-btn" on:click=move |_| on_new(StorylineType::T2I)>
+                        "+ New T2I"
+                    </button>
+                    <button class="ghost-btn" on:click=move |_| on_new(StorylineType::I2V)>
+                        "+ New I2V"
                     </button>
                 </div>
 

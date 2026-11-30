@@ -15,9 +15,23 @@ use crate::{
 
 id_type!(StorylineId);
 
+/// What a storyline generates. Chosen when it's created and never changed.
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum StorylineType {
+    #[default]
+    T2I,
+    I2V,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Storyline {
     pub id: StorylineId,
+    /// storylines saved before this field existed are text-to-image
+    #[serde(default)]
+    pub tipe: StorylineType,
+    /// default: ""
+    pub checkpoint: String,
     pub wf_path: Option<StoragePath>,
     pub scenes: Vec<Draft>,
     pub params: Params,
@@ -59,7 +73,7 @@ mod tests {
     use crate::storyboard::{
         draft::Draft,
         preset::{Preset, PresetId},
-        storyline::{Storyline, StorylineId},
+        storyline::{Storyline, StorylineId, StorylineType},
     };
 
     const SCENES: usize = 10;
@@ -81,6 +95,8 @@ mod tests {
         .expect("invalid draft fixture");
 
         Storyline {
+            tipe: StorylineType::T2I,
+            checkpoint: String::new(),
             wf_path: None,
             id: StorylineId("story".to_string()),
             scenes: vec![scene; SCENES],

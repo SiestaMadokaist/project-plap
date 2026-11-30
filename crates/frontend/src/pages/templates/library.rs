@@ -5,12 +5,12 @@ use std::collections::BTreeSet;
 
 use domain::{
     storage::StoragePath,
-    storyboard::storyline::{Storyline, StorylineId},
+    storyboard::storyline::{Storyline, StorylineId, StorylineType},
 };
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
-use super::{blank_draft, Doc, WORKFLOWS};
+use super::{blank_draft, workflow_for, Doc};
 use crate::api::template::TemplateApi;
 
 #[derive(Clone, Copy)]
@@ -110,7 +110,7 @@ impl Library {
     }
 
     /// Starts an unsaved storyline called `name`. Returns whether it was created.
-    pub fn create(self, name: &str) -> bool {
+    pub fn create(self, name: &str, tipe: StorylineType) -> bool {
         let id = StorylineId(name.trim().to_string());
         // the id is the last segment of the storage key, and saving overwrites
         let problem = if id.0.is_empty() || id.0.contains('/') {
@@ -124,24 +124,19 @@ impl Library {
             self.error.set(problem);
             return false;
         }
-        match blank_draft() {
-            Ok(draft) => {
-                let storyline = Storyline {
-                    wf_path: Some(StoragePath(WORKFLOWS[0].1.to_string())),
-                    id: id.clone(),
-                    scenes: vec![draft],
-                    params: Default::default(),
-                };
-                self.error.set(None);
-                self.insert(id.clone(), storyline, None);
-                self.selected.set(Some(id));
-                true
-            }
-            Err(e) => {
-                self.error.set(Some(format!("Failed to create: {e}")));
-                false
-            }
-        }
+        let (_, workflow) = workflow_for(tipe);
+        let storyline = Storyline {
+            id: id.clone(),
+            tipe,
+            checkpoint: String::new(),
+            wf_path: Some(StoragePath(workflow.to_string())),
+            scenes: vec![blank_draft(tipe)],
+            params: Default::default(),
+        };
+        self.error.set(None);
+        self.insert(id.clone(), storyline, None);
+        self.selected.set(Some(id));
+        true
     }
 
     /// Writes the storyline as it is now. Edits made while the request is in

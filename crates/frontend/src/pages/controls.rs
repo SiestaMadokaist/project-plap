@@ -10,7 +10,7 @@ use pkg::{auth::claims::JWT, types::strings::URL};
 use wasm_bindgen::JsValue;
 use wasm_bindgen_futures::spawn_local;
 
-use crate::{api::plap::PlapApi, env::ENV, session};
+use crate::{api::plap::PlapApi, components::account::Account, env::ENV, session};
 
 /// Every region an EC2 engine may be configured for — see
 /// `domain::commands::compute::ComputeRegion`. No enumeration helper exists on
@@ -963,6 +963,7 @@ fn ComputePanel(api: PlapApi, set_session: WriteSignal<Option<JWT>>) -> impl Int
 
 #[component]
 pub fn Controls(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView {
+    let account = jwt.clone();
     let api = PlapApi::new(
         jwt,
         URL(ENV.api_base.to_string()),
@@ -973,11 +974,6 @@ pub fn Controls(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVie
     // shared refetch trigger for the agent-queue panel: queue actions in the model
     // panels and deletes in the queue panel all bump it.
     let (queue_reload, set_queue_reload) = signal(0u32);
-
-    let logout = move |_| {
-        session::clear();
-        set_session.set(None);
-    };
 
     view! {
         <main class="dash">
@@ -994,9 +990,7 @@ pub fn Controls(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVie
                         "Templates"
                     </a>
                 </nav>
-                <button class="ghost-btn" on:click=logout>
-                    "Log out"
-                </button>
+                <Account jwt=account set_session />
             </header>
 
             <section class="dash-body wide">
