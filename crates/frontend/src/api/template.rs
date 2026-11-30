@@ -4,7 +4,8 @@ use domain::{
 };
 use dto::{
     resources::templates::{
-        ListStoryTemplate, ReadTemplatePayload, ReadTemplateResponse, WriteTemplatePayload,
+        DeleteTemplatePayload, ListStoryTemplate, ReadTemplatePayload, ReadTemplateResponse,
+        WriteTemplatePayload,
     },
     response::{Placeholder, Response},
 };
@@ -52,6 +53,17 @@ impl TemplateApi {
             .json(&payload)
             .map_err(|x| DomainError::Serialize(x.to_string()))?;
         self.send::<Placeholder>(builder).await?.get()?;
+        Ok(())
+    }
+
+    /// Delete one template.
+    pub async fn delete(&self, id: StorylineId) -> Result<(), DomainError> {
+        let payload = DeleteTemplatePayload(id);
+        let url = self.host.e("/story/templates/delete");
+        let builder = Request::post(&url.0)
+            .json(&payload)
+            .map_err(|x| DomainError::Serialize(x.to_string()))?;
+        self.send::<ListStoryTemplate>(builder).await?.get()?;
         Ok(())
     }
 

@@ -229,6 +229,16 @@ body {
   color: var(--text);
 }
 
+.ghost-btn.danger {
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+  color: var(--danger-text);
+}
+
+.ghost-btn.danger:hover {
+  border-color: var(--danger-text);
+}
+
 .ghost-btn:disabled {
   border-color: var(--border);
   color: var(--text-mute);
@@ -283,6 +293,13 @@ body {
   padding: 14px 16px;
   background: var(--surface-2);
   border-bottom: 1px solid var(--border);
+}
+
+.panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
 }
 
 .panel-title {

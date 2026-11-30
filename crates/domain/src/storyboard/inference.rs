@@ -1,6 +1,6 @@
 use pkg::{
     comfy::workflow::info::WorkflowId,
-    types::{strings::URL, unit},
+    types::{strings::URL, time::Second, unit},
 };
 use serde::{Deserialize, Serialize};
 
@@ -16,13 +16,16 @@ pub struct T2I {
     pub workflow_id: WorkflowId,
     pub height: unit::Px,
     pub width: unit::Px,
-    pub step: unit::Index1,
     pub checkpoint: String,
-    pub n: u32,
+    pub n: unit::Counter,
+    pub step: unit::Counter,
+    pub image_ref: Option<URL>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct I2V {
     pub workflow_id: WorkflowId,
-    pub frame0: URL,
+    pub duration: Second,
+    pub fps: unit::Counter,
+    pub image_ref: Option<URL>,
 }

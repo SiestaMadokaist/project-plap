@@ -2,7 +2,7 @@ use leptos::prelude::*;
 use web_sys::HtmlInputElement;
 
 /// Both sides of a size are multiples of this.
-const SIZE_STEP: u32 = 64;
+const SIZE_STEP: u32 = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Size {
@@ -86,25 +86,26 @@ mod tests {
 
     #[test]
     fn rounds_up_to_the_next_step() {
-        assert_eq!(snap("800"), Some(832));
-        assert_eq!(snap("1008"), Some(1024));
-        assert_eq!(snap("65"), Some(128));
+        assert_eq!(snap("1000"), Some(1008));
+        assert_eq!(snap("1009"), Some(1024));
+        assert_eq!(snap("17"), Some(32));
     }
 
     #[test]
     fn keeps_exact_multiples() {
-        assert_eq!(snap("64"), Some(64));
-        assert_eq!(snap(" 1216 "), Some(1216));
+        assert_eq!(snap("16"), Some(16));
+        assert_eq!(snap("800"), Some(800));
+        assert_eq!(snap(" 1008 "), Some(1008));
     }
 
     #[test]
     fn zero_becomes_one_step() {
-        assert_eq!(snap("0"), Some(64));
+        assert_eq!(snap("0"), Some(16));
     }
 
     #[test]
     fn rejects_what_is_not_a_size() {
-        for text in ["", "abc", "-64", "12.5", "4294967295"] {
+        for text in ["", "abc", "-16", "12.5", "4294967295"] {
             assert_eq!(snap(text), None, "{text:?}");
         }
     }

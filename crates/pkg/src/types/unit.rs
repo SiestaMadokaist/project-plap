@@ -3,6 +3,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Serialize, Deserialize, Clone, Copy)]
 pub struct Px(pub i32);
 
+#[derive(Debug, Serialize, Deserialize, Clone, Copy)]
+pub struct Counter(pub i32);
+
 /** 0-based-index eg array */
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Index0(pub i32);

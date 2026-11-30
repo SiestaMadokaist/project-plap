@@ -41,7 +41,8 @@ impl StoryTemplateRepository for S3StoryRepository {
         owner: &Username,
         recursive: bool,
     ) -> Result<Vec<StorylineId>, DomainError> {
-        let prefix = StoragePrefix(owner.0.clone());
+        // the trailing slash makes S3 list what is inside the folder, not the folder
+        let prefix = StoragePrefix(format!("{}/", owner.0));
         let items = self.storage.ls(&prefix, recursive).await?;
         // `ls` yields prefix-relative keys (`<username>/<story_id>`);
         // the story id is just the last path segment.

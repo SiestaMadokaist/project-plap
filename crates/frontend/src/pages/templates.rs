@@ -1,13 +1,19 @@
-//! MVP storyline viewer. Storylines live in memory, so a page reload throws
-//! away all edits. The only backend call is refining a scene.
+//! MVP storyline editor. Edits live in memory until the storyline is saved
+//! through the template API.
+
+mod library;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
 
-use domain::storyboard::{draft::Draft, storyline::Storyline};
+use domain::errors::DomainError;
+use domain::storyboard::{
+    draft::Draft,
+    storyline::{Storyline, StorylineId},
+};
 use leptos::prelude::*;
 use pkg::{
     auth::claims::JWT,
@@ -21,8 +27,9 @@ use pkg::{
 use serde_json::{json, Value};
 use wasm_bindgen_futures::spawn_local;
 
+use self::library::Library;
 use crate::{
-    api::worker::WorkerApi,
+    api::{template::TemplateApi, worker::WorkerApi},
     clipboard,
     components::size_input::{Size, SizeInput},
     debounce::debounced,
@@ -53,22 +60,6 @@ fn scene_json(content: &str, params: Value) -> Value {
     })
 }
 
-fn sample_storyline() -> Result<Storyline, serde_json::Error> {
-    serde_json::from_value(json!({
-        "id": "sample-beach",
-        "params": {
-            "mc": "lumine, genshin impact",
-            "place": "beach, parasol, horizon",
-        },
-        "scenes": [
-            scene_json("# opening\n%(mc), %(place), standing", json!({})),
-            scene_json("%(mc), %(place), %(pose)", json!({ "pose": "sitting, smile" })),
-            // `weather` is not defined anywhere, to show an evaluation error
-            scene_json("%(mc), %(weather)", json!({})),
-        ],
-    }))
-}
-
 fn blank_draft() -> Result<Draft, serde_json::Error> {
     serde_json::from_value(scene_json("", json!({})))
 }
@@ -82,17 +73,38 @@ struct Doc {
     next_key: usize,
     /// last evaluation or refine error, by scene key
     errors: HashMap<usize, String>,
+    /// the storyline as the server has it, `None` if it was never saved
+    saved: Option<Value>,
+    saving: bool,
+    deleting: bool,
+    /// last save or delete error
+    sync_error: Option<String>,
+    /// keys of the scenes waiting on the refiner
+    refining: HashSet<usize>,
+    /// `(done, total)` while every scene is being refined
+    refine_progress: Option<(usize, usize)>,
 }
 
 impl Doc {
-    fn new(storyline: Storyline) -> Self {
+    fn new(storyline: Storyline, saved: Option<Value>) -> Self {
         let count = storyline.scenes.len();
         Self {
             storyline,
             keys: (0..count).collect(),
             next_key: count,
             errors: HashMap::new(),
+            saved,
+            saving: false,
+            deleting: false,
+            sync_error: None,
+            refining: HashSet::new(),
+            refine_progress: None,
         }
+    }
+
+    /// Compared as JSON values, which ignore the order of params.
+    fn is_unsaved(&self) -> bool {
+        self.saved.is_none() || serde_json::to_value(&self.storyline).ok() != self.saved
     }
 
     fn position(&self, key: usize) -> Option<usize> {
@@ -156,6 +168,67 @@ impl Doc {
         }
     }
 
+    /// Drops every scene, which turns pending work on them into a no-op.
+    fn clear(&mut self) {
+        self.storyline.scenes.clear();
+        self.keys.clear();
+        self.errors.clear();
+    }
+
+    /// Marks scene `key` as refining and returns the prompt to send. `None` if
+    /// there is nothing to send or it's already being refined.
+    fn start_refine(&mut self, key: usize) -> Option<Compiled> {
+        let original = self.scene(key)?.evaluated.as_ref()?.original.clone();
+        if original.0.trim().is_empty() || !self.refining.insert(key) {
+            return None;
+        }
+        self.errors.remove(&key);
+        Some(original)
+    }
+
+    fn finish_refine(
+        &mut self,
+        key: usize,
+        original: &Compiled,
+        reply: Result<Compiled, DomainError>,
+    ) {
+        self.refining.remove(&key);
+        match reply {
+            Ok(prompt) => {
+                let current = self
+                    .scene_mut(key)
+                    .and_then(|draft| draft.evaluated.as_mut())
+                    // dropped if the prompt changed meanwhile
+                    .filter(|e| e.original == *original);
+                if let Some(e) = current {
+                    *e = e.refined(prompt);
+                }
+            }
+            Err(e) => {
+                if self.scene(key).is_some() {
+                    self.errors.insert(key, format!("Failed to refine: {e}"));
+                }
+            }
+        }
+    }
+
+    /// Re-evaluates every scene and returns the ones that can be refined. `None`
+    /// if a run is already going.
+    fn start_refine_all(&mut self) -> Option<Vec<usize>> {
+        if self.refine_progress.is_some() {
+            return None;
+        }
+        self.evaluate_all();
+        let keys: Vec<usize> = self
+            .keys
+            .iter()
+            .copied()
+            .filter(|key| !self.errors.contains_key(key))
+            .collect();
+        self.refine_progress = Some((0, keys.len()));
+        Some(keys)
+    }
+
     /// Moves scene `key` to where scene `target` currently is.
     fn move_to(&mut self, key: usize, target: usize) {
         if let (Some(from), Some(to)) = (self.position(key), self.position(target)) {
@@ -165,6 +238,37 @@ impl Doc {
             self.keys.insert(to, key);
         }
     }
+}
+
+/// Sends scene `key`'s evaluated prompt to the refiner and stores the reply as
+/// `refined`. Safe to outlive the page.
+async fn refine_scene(doc: RwSignal<Doc>, api: WorkerApi, key: usize) {
+    let Some(original) = doc.try_update(|d| d.start_refine(key)).flatten() else {
+        return;
+    };
+    let reply = api.refine(original.clone()).await.map(|r| r.prompt);
+    doc.try_update(|d| d.finish_refine(key, &original, reply));
+}
+
+/// Re-evaluates every scene, then refines them one at a time.
+async fn refine_all(doc: RwSignal<Doc>, api: WorkerApi) {
+    let Some(keys) = doc.try_update(Doc::start_refine_all).flatten() else {
+        return;
+    };
+    let total = keys.len();
+    for (done, key) in keys.into_iter().enumerate() {
+        let progress = doc.try_update(|d| {
+            d.refine_progress = Some((done, total));
+            // an edit since the start may have broken it, leaving an old prompt
+            !d.errors.contains_key(&key)
+        });
+        match progress {
+            Some(true) => refine_scene(doc, api.clone(), key).await,
+            Some(false) => {}
+            None => return,
+        }
+    }
+    doc.try_update(|d| d.refine_progress = None);
 }
 
 fn describe(error: PromptError) -> String {
@@ -298,7 +402,8 @@ fn ParamEditor(
 /// Storyline-wide settings: the pipeline on the left, the params shared by every
 /// scene on the right.
 #[component]
-fn StorylineSettings(doc: RwSignal<Doc>) -> impl IntoView {
+fn StorylineSettings(doc: RwSignal<Doc>, api: StoredValue<WorkerApi>) -> impl IntoView {
+    let progress = Memo::new(move |_| doc.with(|d| d.refine_progress));
     let rows = RwSignal::new(doc.with_untracked(|d| to_rows(&d.storyline.params)));
     let on_change = Callback::new(move |params| doc.update(|d| d.storyline.params = params));
 
@@ -318,6 +423,16 @@ fn StorylineSettings(doc: RwSignal<Doc>) -> impl IntoView {
                 <button class="ghost-btn" on:click=move |_| doc.update(Doc::evaluate_all)>
                     "Re-evaluate all scenes"
                 </button>
+                <button
+                    class="ghost-btn"
+                    disabled=move || progress.get().is_some()
+                    on:click=move |_| spawn_local(refine_all(doc, api.get_value()))
+                >
+                    {move || match progress.get() {
+                        Some((done, total)) => format!("Refining {}/{total}…", total.min(done + 1)),
+                        None => "Re-refine all scenes".to_string(),
+                    }}
+                </button>
             </div>
         </div>
     }
@@ -334,12 +449,13 @@ fn SceneRow(
     scene: usize,
     dragging: RwSignal<Option<usize>>,
     api: StoredValue<WorkerApi>,
+    library: Library,
 ) -> impl IntoView {
-    let (refining, set_refining) = signal(false);
+    let refining = Memo::new(move |_| doc.with(|d| d.refining.contains(&scene)));
     // placeholder: not stored in the draft or used yet
     let size = RwSignal::new(Size {
-        width: 832,
-        height: 1216,
+        width: 800,
+        height: 1008,
     });
     let rows = RwSignal::new(doc.with_untracked(|d| {
         d.scene(scene)
@@ -398,6 +514,11 @@ fn SceneRow(
         evaluate();
     };
 
+    // a scene that was never evaluated has no edit to wait for
+    if doc.with_untracked(|d| d.scene(scene).is_some_and(|x| x.evaluated.is_none())) {
+        evaluate();
+    }
+
     let on_content_settled = debounced(EDIT_DEBOUNCE, sync_and_evaluate);
     // params never add or remove rows, so a deleted row stays deleted
     let on_params_settled = debounced(EDIT_DEBOUNCE, evaluate);
@@ -417,42 +538,28 @@ fn SceneRow(
         on_params_settled();
     });
 
-    // sends the evaluated prompt to the refiner and stores the reply as `refined`
-    let on_refine = move |_| {
-        let original = doc.with_untracked(|d| {
-            d.scene(scene)
-                .and_then(|draft| draft.evaluated.as_ref())
-                .map(|e| e.original.clone())
-        });
-        let Some(original) = original else { return };
-        let api = api.get_value();
-        doc.update(|d| {
-            d.errors.remove(&scene);
-        });
-        set_refining.set(true);
+    // catches up with edits still waiting on the debounce, then refines
+    let refine = move || {
+        sync_and_evaluate();
+        if doc.with_untracked(|d| !d.errors.contains_key(&scene)) {
+            spawn_local(refine_scene(doc, api.get_value(), scene));
+        }
+    };
 
-        // the row may be gone by the time the reply arrives, hence the `try_`s
-        spawn_local(async move {
-            let reply = api.refine(original.clone()).await;
-            doc.try_update(|d| match reply {
-                Ok(response) => {
-                    let current = d
-                        .scene_mut(scene)
-                        .and_then(|draft| draft.evaluated.as_mut())
-                        // dropped if the prompt changed meanwhile
-                        .filter(|e| e.original == original);
-                    if let Some(e) = current {
-                        *e = e.refined(response.prompt);
-                    }
-                }
-                Err(e) => {
-                    if d.scene(scene).is_some() {
-                        d.errors.insert(scene, format!("Failed to refine: {e}"));
-                    }
-                }
-            });
-            set_refining.try_set(false);
-        });
+    // Ctrl+S saves the storyline, Ctrl+Space refines this scene
+    let on_shortcut = move |ev: leptos::ev::KeyboardEvent| {
+        if !ev.ctrl_key() || ev.alt_key() {
+            return;
+        }
+        if ev.key().eq_ignore_ascii_case("s") {
+            // instead of the browser's "save page"
+            ev.prevent_default();
+            sync_and_evaluate();
+            library.save(doc);
+        } else if ev.code() == "Space" {
+            ev.prevent_default();
+            refine();
+        }
     };
 
     let on_refined_input = move |ev: leptos::ev::Event| {
@@ -541,13 +648,10 @@ fn SceneRow(
                     </span>
                 </div>
                 <div class="scene-title">
-                    <button class="ghost-btn" on:click=move |_| evaluate()>
-                        "Evaluate"
-                    </button>
                     <button
                         class="ghost-btn"
                         disabled=move || refining.get() || evaluated.get().is_none()
-                        on:click=on_refine
+                        on:click=move |_| refine()
                     >
                         {move || if refining.get() { "Refining…" } else { "Refine" }}
                     </button>
@@ -564,6 +668,7 @@ fn SceneRow(
                         class="panel-input tpl-textarea"
                         prop:value=content
                         on:input=on_content
+                        on:keydown=on_shortcut
                     ></textarea>
 
                     {move || error().map(|e| view! { <p class="auth-error">{e}</p> })}
@@ -597,10 +702,28 @@ fn SceneRow(
 
 /// The selected storyline as a list of its drafts.
 #[component]
-fn StorylineView(doc: RwSignal<Doc>, api: StoredValue<WorkerApi>) -> impl IntoView {
+fn StorylineView(
+    doc: RwSignal<Doc>,
+    api: StoredValue<WorkerApi>,
+    library: Library,
+) -> impl IntoView {
     let (error, set_error) = signal(String::new());
     let id = doc.with_untracked(|d| d.storyline.id.to_string());
     let dragging = RwSignal::new(None::<usize>);
+    let unsaved = Memo::new(move |_| doc.with(Doc::is_unsaved));
+    let saving = Memo::new(move |_| doc.with(|d| d.saving));
+    let deleting = Memo::new(move |_| doc.with(|d| d.deleting));
+    let sync_error = move || doc.with(|d| d.sync_error.clone());
+
+    let confirmation = format!("Delete {id}? This can't be undone.");
+    let on_delete = move |_| {
+        if window()
+            .confirm_with_message(&confirmation)
+            .unwrap_or(false)
+        {
+            library.delete(doc);
+        }
+    };
 
     let on_add = move |_| match blank_draft() {
         Ok(draft) => doc.update(|d| d.push(draft)),
@@ -611,11 +734,31 @@ fn StorylineView(doc: RwSignal<Doc>, api: StoredValue<WorkerApi>) -> impl IntoVi
         <section class="panel template-panel">
             <header class="panel-head">
                 <h2 class="panel-title">{id}</h2>
-                <span class="tag">"in memory"</span>
+                <div class="panel-actions">
+                    <span class="tag">
+                        {move || if unsaved.get() { "unsaved changes" } else { "saved" }}
+                    </span>
+                    <button
+                        class="ghost-btn danger"
+                        disabled=move || saving.get() || deleting.get()
+                        on:click=on_delete
+                    >
+                        {move || if deleting.get() { "Deleting…" } else { "Delete" }}
+                    </button>
+                    <button
+                        class="ghost-btn"
+                        disabled=move || saving.get() || deleting.get() || !unsaved.get()
+                        on:click=move |_| library.save(doc)
+                    >
+                        {move || if saving.get() { "Saving…" } else { "Save" }}
+                    </button>
+                </div>
             </header>
 
             <div class="tpl-body">
-                <StorylineSettings doc />
+                {move || sync_error().map(|e| view! { <p class="auth-error">{e}</p> })}
+
+                <StorylineSettings doc api />
 
                 <div class="tpl-inferences">
                     <div class="tpl-inferences-head">
@@ -633,7 +776,7 @@ fn StorylineView(doc: RwSignal<Doc>, api: StoredValue<WorkerApi>) -> impl IntoVi
                             each=move || doc.with(|d| d.keys.clone())
                             key=|scene| *scene
                             children=move |scene| {
-                                view! { <SceneRow doc scene dragging api /> }
+                                view! { <SceneRow doc scene dragging api library /> }
                             }
                         />
                     </ul>
@@ -645,40 +788,21 @@ fn StorylineView(doc: RwSignal<Doc>, api: StoredValue<WorkerApi>) -> impl IntoVi
 
 #[component]
 pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView {
-    let api = StoredValue::new(WorkerApi::new(jwt, URL(ENV.api_base.into())));
+    let host = URL(ENV.api_base.into());
+    let api = StoredValue::new(WorkerApi::new(jwt.clone(), host.clone()));
+    let library = Library::new(TemplateApi::new(jwt, host));
+    library.refresh();
 
-    // storyline signals belong to this page, including the ones made in handlers
-    let owner = Owner::current();
-    let new_doc = move |storyline| {
-        let create = || RwSignal::new(Doc::new(storyline));
-        match &owner {
-            Some(owner) => owner.with(create),
-            None => create(),
-        }
-    };
-
-    let (initial, load_error) = match sample_storyline() {
-        Ok(sample) => (vec![new_doc(sample)], None),
-        Err(e) => (Vec::new(), Some(format!("Failed to build the sample: {e}"))),
-    };
-    let docs = RwSignal::new(initial);
-    let selected = RwSignal::new(None::<usize>);
+    let new_name = RwSignal::new(String::new());
 
     let on_select = move |ev: leptos::ev::Event| {
-        selected.set(event_target_value(&ev).parse().ok());
+        let value = event_target_value(&ev);
+        library.open((!value.is_empty()).then_some(StorylineId(value)));
     };
 
     let on_new = move |_| {
-        let index = docs.with_untracked(Vec::len);
-        let storyline = blank_draft().map(|draft| Storyline {
-            id: format!("untitled-{index}").into(),
-            scenes: vec![draft],
-            params: Params::new(),
-        });
-        if let Ok(storyline) = storyline {
-            let doc = new_doc(storyline);
-            docs.update(|d| d.push(doc));
-            selected.set(Some(index));
+        if library.create(&new_name.get_untracked()) {
+            new_name.set(String::new());
         }
     };
 
@@ -710,50 +834,54 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
             <section class="dash-body wide">
                 <h1>"Templates"</h1>
 
-                {load_error.map(|e| view! { <p class="auth-error">{e}</p> })}
+                {move || library.error.get().map(|e| view! { <p class="auth-error">{e}</p> })}
 
                 <div class="tpl-picker">
                     <select class="panel-input tpl-select" on:change=on_select>
-                        <option value="" selected=move || selected.get().is_none()>
+                        <option value="" prop:selected=move || library.selected.get().is_none()>
                             "— choose a storyline —"
                         </option>
-                        {move || {
-                            docs
-                                .with(|d| {
-                                    d.iter()
-                                        // ids never change, so edits don't need tracking
-                                        .map(|doc| doc.with_untracked(|x| x.storyline.id.to_string()))
-                                        .collect::<Vec<_>>()
-                                })
-                                .into_iter()
-                                .enumerate()
-                                .map(|(i, id)| {
-                                    view! {
-                                        <option
-                                            value=i.to_string()
-                                            selected=move || selected.get() == Some(i)
-                                        >
-                                            {id}
-                                        </option>
-                                    }
-                                })
-                                .collect_view()
-                        }}
+                        <For
+                            each=move || library.ids()
+                            key=|id| id.clone()
+                            children=move |id| {
+                                let value = id.0.clone();
+                                let label = id.0.clone();
+                                view! {
+                                    <option
+                                        value=value
+                                        prop:selected=move || {
+                                            library.selected.get().as_ref() == Some(&id)
+                                        }
+                                    >
+                                        {label}
+                                    </option>
+                                }
+                            }
+                        />
                     </select>
+                    <input
+                        class="panel-input tpl-select"
+                        placeholder="new storyline name"
+                        prop:value=move || new_name.get()
+                        on:input=move |ev| new_name.set(event_target_value(&ev))
+                    />
                     <button class="ghost-btn" on:click=on_new>
                         "+ New storyline"
                     </button>
                 </div>
 
+                {move || {
+                    (library.selected.get().is_some() && library.current().is_none())
+                        .then(|| view! { <p class="muted">"Loading…"</p> })
+                }}
+
                 // keyed so switching storylines remounts the view. A plain closure
                 // would reuse rows whose keys match, leaving stale state behind.
                 <For
-                    each=move || selected.get()
-                    key=|story| *story
-                    children=move |story| {
-                        docs.with_untracked(|d| d.get(story).copied())
-                            .map(|doc| view! { <StorylineView doc api /> })
-                    }
+                    each=move || library.current()
+                    key=|(id, _)| id.clone()
+                    children=move |(_, doc)| view! { <StorylineView doc api library /> }
                 />
             </section>
         </main>
