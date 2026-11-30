@@ -16,8 +16,8 @@ name = "cron"
 path = "src/bin/cron/main.rs"
 
 [[bin]]
-name = "diffusion-agent"
-path = "src/bin/diffusions/main.rs"
+name = "worker-trusted"
+path = "src/bin/worker_trusted/main.rs"
 required-features = ["datatransfer", "remote-ec2"]
 
 [features]

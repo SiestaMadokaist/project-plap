@@ -61,7 +61,7 @@ impl DiffusionEnv {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(DEFAULT_MAX_DATA_TRANSFER_BYTES),
             // aws_region: var_or("AWS_REGION", "us-east-1"),
-            discord_username: var_or("DISCORD_USERNAME", "diffusion-agent"),
+            discord_username: var_or("DISCORD_USERNAME", "worker-trusted"),
             discord_webhook_url: env::var("DISCORD_WEBHOOK_URL")
                 .map(URL)
                 .expect("DISCORD_WEBHOOK_URL must be set"),

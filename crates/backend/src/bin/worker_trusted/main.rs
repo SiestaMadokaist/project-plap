@@ -3,7 +3,10 @@ use std::{cell::Cell, rc::Rc};
 use backend::trigger::{
     commandq::CommandQ, idle_terminator::IdleTerminator, output_listener::NewOutputListener,
 };
-use pkg::types::{peek::Peek, time::Timestamp};
+use pkg::{
+    id::TraceId,
+    types::{peek::Peek, time::Timestamp},
+};
 
 mod bootstrap;
 mod env;
@@ -27,7 +30,9 @@ async fn main() -> anyhow::Result<()> {
     let watch_dir = env.watch_dir.clone();
     let repos = EC2DiffusionRepo::arc(&dynamo, env.stage());
     let base_clients = EC2DiffusionClients::new(&env, &config);
-    let context = domain::ctx::Context::guest(None);
+    let uid = uuid::Uuid::new_v4();
+    let trace_id = TraceId::new(pkg::id::TraceFlag::ServerGenerated, uid);
+    let context = domain::ctx::Context::guest(trace_id);
     let clients = Rc::new(base_clients.start(&context));
     let start_at = Timestamp::now();
     let rc_start_at = Rc::new(Cell::new(start_at));
