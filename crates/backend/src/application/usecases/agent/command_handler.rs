@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use crate::application::{
     ports::{
-        clients::{self, diffusions::PromptId, notification::NotificationClient},
+        clients::{self, diffusions::PromptId},
         repository::{self, agent_command::AgentCommandRepository, error::RepositoryError},
     },
     usecases::agent::{h_inference::HandleInference, h_network::HandleNetwork},
@@ -23,8 +23,7 @@ trait_clients!(
     CommandHandlerClients,
     clients::container::HasDiffusion,
     clients::container::HasModelStorage,
-    clients::container::HasCivitai,
-    clients::container::HasNotification
+    clients::container::HasCivitai
 );
 trait_repos!(CommandHandlerRepos, repository::container::HasAgentCommand);
 
@@ -65,24 +64,13 @@ impl<'a, R: CommandHandlerRepos, C: CommandHandlerClients> CommandHandler<'a, R,
         }
     }
 
-    /// best effort: the outcome is recorded by now, so a failure is only logged.
-    async fn notify(&self, message: &str) {
-        if let Err(e) = self.clients.notification().notify(message).await {
-            tracing::warn!("notification failed: {}", e);
-        }
-    }
-
     async fn handle_network(&self, args: &NetworkArgs) -> Result<CommandStage, DomainError> {
         let progress = self.params.progress.clone();
         let handler = HandleNetwork::new(self.clients, args, progress);
         let updated = handler.exec().await;
         let updated_json = serde_json::to_string_pretty(&updated)?;
         tracing::info!("recording updated progress: ```\n{}\n```", &updated_json);
-        let command_stage = self.record_progress(&updated).await?;
-        let json = serde_json::to_string_pretty(args)?;
-        let message = format!("network request is {}.\n```{}```", command_stage, json);
-        self.notify(&message).await;
-        Ok(command_stage)
+        self.record_progress(&updated).await
     }
 
     /// stable across restarts, different for a command queued again later.
@@ -113,23 +101,15 @@ impl<'a, R: CommandHandlerRepos, C: CommandHandlerClients> CommandHandler<'a, R,
                 "there is no task at index {index}"
             ))),
         };
-        let mut failure = String::new();
         match result {
             Ok(()) => progress.increment(),
             Err(e) if is_retryable(&e) => return Err(e),
             Err(e) => {
                 tracing::error!("task {}/{} failed: {}", index + 1, total, e);
-                failure = format!("\ntask {}/{}: {}", index + 1, total, e);
                 progress.fail(&e);
             }
         }
-        let stage = self.record_progress(&progress).await?;
-        if matches!(stage, CommandStage::Completed | CommandStage::Failed) {
-            let id = &self.params.action_id;
-            self.notify(&format!("inference {id} is {stage}.{failure}"))
-                .await;
-        }
-        Ok(stage)
+        self.record_progress(&progress).await
     }
 
     /// recorded as failed, otherwise it would stay at the top of the queue.

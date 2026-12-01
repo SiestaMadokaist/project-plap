@@ -695,6 +695,15 @@ body {
   user-select: none;
 }
 
+/* the scene that Ctrl+Enter acts on */
+.inference-row:focus-within {
+  border-color: var(--accent);
+}
+
+.inference-row:focus {
+  outline: none;
+}
+
 .inference-row.dragging {
   opacity: 0.5;
 }

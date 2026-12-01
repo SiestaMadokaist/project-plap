@@ -34,6 +34,7 @@ impl<'a, R: CommandHandlerRepos, C: CommandHandlerClients> CommandQ<'a, R, C> {
         let Some(listed) = listed.into_iter().next() else {
             return Ok(());
         };
+        tracing::debug!("listed: {}", &listed.action_id);
         // the index behind `by_stage` lags behind writes: read the command itself
         // so that a finished task is never run again.
         let command = match loader.get(&listed.action_id).await {

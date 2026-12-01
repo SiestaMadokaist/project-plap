@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use crate::application::ports::clients::diffusions::{DiffusionClient, PromptId, PromptStatus};
 
 /// used by tasks without a `wf_path`
-const DEFAULT_WORKFLOW: &str = include_str!("../../../../../workflows/anima.json");
+const DEFAULT_WORKFLOW: &str = include_str!("../../../../../workflows/t2i-anima.json");
 const CLIENT_ID: &str = "worker-trusted";
 
 pub struct ComfyUI {

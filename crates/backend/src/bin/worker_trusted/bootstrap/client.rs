@@ -8,7 +8,7 @@ use crate::env::DiffusionEnv;
 use backend::{
     application::{
         ports::clients::{
-            container::{HasCivitai, HasDiffusion, HasModelStorage, HasNotification},
+            container::{HasCivitai, HasDiffusion, HasModelStorage},
             diffusions::DiffusionClient,
             inference_model_provider::InferenceModelProvider,
         },
@@ -16,7 +16,7 @@ use backend::{
     },
     infras::{
         civitai::client::CivitaiAPI, diffusions::comfyui::ComfyUI, http::internal_builder,
-        notifications::discord::Discord, storage::s3::S3Storage,
+        storage::s3::S3Storage,
     },
 };
 
@@ -86,21 +86,6 @@ impl HasDiffusion for EC2DiffusionClients<'_, ctx::Context> {
         let client = builder.build().expect("client build must not fail");
         let comfyui = ComfyUI::new(client, self.env.inference_host.clone());
         Box::new(comfyui)
-    }
-}
-
-impl HasNotification for EC2DiffusionClients<'_, ctx::Context> {
-    type Notification = Discord;
-    fn notification(&self) -> Self::Notification {
-        let additional = HeaderMap::new();
-        // the queue waits for the notification, so it may not hang
-        let builder = internal_builder(self.ctx, additional).timeout(Duration::from_secs(10));
-        let client = builder.build().expect("client build must not fail");
-        Discord::new(
-            client,
-            self.env.discord_username.clone(),
-            self.env.discord_webhook_url.clone(),
-        )
     }
 }
 

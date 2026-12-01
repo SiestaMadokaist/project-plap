@@ -84,7 +84,7 @@
       "inputs": {
         "seed": 639312784018115,
         "steps": 8,
-        "cfg": 3,
+        "cfg": 1,
         "sampler_name": "res_multistep",
         "scheduler": "simple",
         "denoise": 1,

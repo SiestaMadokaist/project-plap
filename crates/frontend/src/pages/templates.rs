@@ -2,6 +2,7 @@
 //! through the template API.
 
 mod args;
+mod generate;
 mod image;
 mod library;
 
@@ -13,7 +14,7 @@ use std::{
 
 use domain::{
     errors::DomainError,
-    storage::StoragePath,
+    storage::{StorageBucket, StoragePath},
     storyboard::{
         draft::Draft,
         inference::{InferenceArgs, I2V, T2I},
@@ -37,10 +38,17 @@ use pkg::{
 };
 use serde_json::Value;
 use wasm_bindgen_futures::spawn_local;
+use web_sys::HtmlElement;
 
-use self::{args::ArgsInput, image::ImageState, image::SceneImage, library::Library};
+use self::{
+    args::ArgsInput,
+    generate::{generate_scene, GenerateButton, Generation},
+    image::ImageState,
+    image::SceneImage,
+    library::Library,
+};
 use crate::{
-    api::{template::TemplateApi, upload::UploadApi, worker::WorkerApi},
+    api::{plap::PlapApi, template::TemplateApi, upload::UploadApi, worker::WorkerApi},
     clipboard,
     components::account::Account,
     debounce::debounced,
@@ -55,8 +63,17 @@ const COPIED_NOTE: Duration = Duration::from_secs(2);
 /// The `(label, path)` of the workflow a new storyline of type `tipe` uses.
 fn workflow_for(tipe: StorylineType) -> (&'static str, &'static str) {
     match tipe {
-        StorylineType::T2I => ("T2I-ANIMA", "workflows/t2i-anima"),
-        StorylineType::I2V => ("I2V-LTX", "workflows/i2v-ltx"),
+        StorylineType::T2I => ("T2I-ANIMA", "workflows/t2i-anima.json"),
+        StorylineType::I2V => ("I2V-LTX", "workflows/i2v-ltx.json"),
+    }
+}
+
+/// The checkpoint a new storyline of type `tipe` uses. Empty leaves the one the
+/// workflow names.
+fn checkpoint_for(tipe: StorylineType) -> &'static str {
+    match tipe {
+        StorylineType::T2I => "Diving-Anima_v9.0.safetensors",
+        StorylineType::I2V => "",
     }
 }
 
@@ -116,6 +133,8 @@ struct Doc {
     refine_progress: Option<(usize, usize)>,
     /// this session's image uploads, by scene key
     images: HashMap<usize, ImageState>,
+    /// the last request to generate each scene, by scene key
+    generations: HashMap<usize, Generation>,
 }
 
 impl Doc {
@@ -133,6 +152,7 @@ impl Doc {
             refining: HashSet::new(),
             refine_progress: None,
             images: HashMap::new(),
+            generations: HashMap::new(),
         }
     }
 
@@ -166,6 +186,7 @@ impl Doc {
             self.storyline.scenes.remove(position);
             self.keys.remove(position);
             self.errors.remove(&key);
+            self.generations.remove(&key);
             self.forget_image(key);
         }
     }
@@ -211,6 +232,7 @@ impl Doc {
         self.storyline.scenes.clear();
         self.keys.clear();
         self.errors.clear();
+        self.generations.clear();
     }
 
     /// Marks scene `key` as refining and returns the prompt to send. `None` if
@@ -486,6 +508,7 @@ fn SceneRow(
     dragging: RwSignal<Option<usize>>,
     api: StoredValue<WorkerApi>,
     uploads: StoredValue<UploadApi>,
+    plap: StoredValue<PlapApi>,
     library: Library,
 ) -> impl IntoView {
     // only image-to-video scenes have a source image
@@ -583,6 +606,28 @@ fn SceneRow(
         }
     };
 
+    // same as refining: evaluate first, and stop if that fails
+    let generate = move || {
+        sync_and_evaluate();
+        if doc.with_untracked(|d| !d.errors.contains_key(&scene)) {
+            spawn_local(generate_scene(doc, plap.get_value(), scene));
+        }
+    };
+
+    // Ctrl+Enter generates from anywhere in the scene
+    let on_scene_key = move |ev: leptos::ev::KeyboardEvent| {
+        if !ev.ctrl_key() || ev.alt_key() || ev.key() != "Enter" {
+            return;
+        }
+        ev.prevent_default();
+        // a number box only commits when it loses focus
+        let focused: HtmlElement = event_target(&ev);
+        // neither call fails for an element that has focus
+        let _ = focused.blur();
+        let _ = focused.focus();
+        generate();
+    };
+
     // Ctrl+S saves the storyline, Ctrl+Space refines this scene
     let on_shortcut = move |ev: leptos::ev::KeyboardEvent| {
         if !ev.ctrl_key() || ev.alt_key() {
@@ -663,8 +708,11 @@ fn SceneRow(
     };
 
     view! {
+        // focusable, so the shortcut also works after clicking an empty spot
         <li
             class="inference-row"
+            tabindex="-1"
+            on:keydown=on_scene_key
             class:dragging=move || dragging.get() == Some(scene)
             on:dragover=on_drag_over
             on:drop=on_drop
@@ -728,6 +776,8 @@ fn SceneRow(
                         on:input=on_refined_input
                         on:click=on_refined_click
                     ></textarea>
+
+                    <GenerateButton doc scene on_generate=Callback::new(move |()| generate()) />
                 </div>
 
                 <div class="scene-column">
@@ -745,6 +795,7 @@ fn StorylineView(
     doc: RwSignal<Doc>,
     api: StoredValue<WorkerApi>,
     uploads: StoredValue<UploadApi>,
+    plap: StoredValue<PlapApi>,
     library: Library,
 ) -> impl IntoView {
     let tipe = doc.with_untracked(|d| d.storyline.tipe);
@@ -809,7 +860,7 @@ fn StorylineView(
                             each=move || doc.with(|d| d.keys.clone())
                             key=|scene| *scene
                             children=move |scene| {
-                                view! { <SceneRow doc scene dragging api uploads library /> }
+                                view! { <SceneRow doc scene dragging api uploads plap library /> }
                             }
                         />
                     </ul>
@@ -825,6 +876,12 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
     let host = URL(ENV.api_base.into());
     let api = StoredValue::new(WorkerApi::new(jwt.clone(), host.clone()));
     let uploads = StoredValue::new(UploadApi::new(jwt.clone(), host.clone()));
+    let plap = StoredValue::new(PlapApi::new(
+        jwt.clone(),
+        host.clone(),
+        StorageBucket(ENV.model_bucket.to_string()),
+        StorageBucket(ENV.io_bucket.to_string()),
+    ));
     let library = Library::new(TemplateApi::new(jwt, host));
     library.refresh();
 
@@ -920,7 +977,7 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
                 <For
                     each=move || library.current()
                     key=|(id, _)| id.clone()
-                    children=move |(_, doc)| view! { <StorylineView doc api uploads library /> }
+                    children=move |(_, doc)| view! { <StorylineView doc api uploads plap library /> }
                 />
             </section>
         </main>

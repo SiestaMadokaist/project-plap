@@ -110,7 +110,7 @@ terraform/
 
 - Polls the `agent_commands` DynamoDB table and works on the unfinished command with the lowest `priority`.
 - An inference command is a batch: one task is sent to ComfyUI (`INFERENCE_HOST`) at a time, and the queue is read again after each one.
-- A task without `wf_path` uses [`workflows/anima.json`](workflows/anima.json). Only Anima (text to image) is supported so far.
+- A task without `wf_path` uses [`workflows/t2i-anima.json`](workflows/t2i-anima.json). Only Anima (text to image) is supported so far.
 - A rejected, failed or interrupted prompt fails its command. If ComfyUI or DynamoDB is unreachable, the command stays queued.
 - Generated files stay in ComfyUI's output folder; the worker doesn't upload them.
 - Copies models from / to S3 using the `datatransfer` feature described above.

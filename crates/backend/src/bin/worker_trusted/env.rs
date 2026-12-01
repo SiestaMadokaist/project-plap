@@ -12,9 +12,6 @@ pub struct DiffusionEnv {
 
     pub max_data_transfer: i64,
     // pub aws_region: String,
-    pub discord_username: String,
-    pub discord_webhook_url: URL,
-
     pub civitai_apikey: String,
     pub workdir: StoragePrefix,
 
@@ -46,11 +43,6 @@ impl DiffusionEnv {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(DEFAULT_MAX_DATA_TRANSFER_BYTES),
             // aws_region: var_or("AWS_REGION", "us-east-1"),
-            discord_username: var_or("DISCORD_USERNAME", "worker-trusted"),
-            discord_webhook_url: env::var("DISCORD_WEBHOOK_URL")
-                .map(URL)
-                .expect("DISCORD_WEBHOOK_URL must be set"),
-
             model_region: env::var("MODEL_REGION").expect("MODEL REGION must not be empty"),
             model_bucket: env::var("MODEL_BUCKET").expect("MODEL BUCKET must not be empty"),
             model_rootdir: env::var("MODEL_ROOTDIR")

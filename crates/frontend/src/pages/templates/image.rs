@@ -81,6 +81,10 @@ impl Doc {
         }
     }
 
+    pub(super) fn is_uploading(&self, key: usize) -> bool {
+        self.images.get(&key).is_some_and(|x| x.uploading)
+    }
+
     fn image_error(&mut self, key: usize, error: String) {
         self.images.entry(key).or_default().error = Some(error);
     }

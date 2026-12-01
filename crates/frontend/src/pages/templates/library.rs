@@ -10,7 +10,7 @@ use domain::{
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
-use super::{blank_draft, workflow_for, Doc};
+use super::{blank_draft, checkpoint_for, workflow_for, Doc};
 use crate::api::template::TemplateApi;
 
 #[derive(Clone, Copy)]
@@ -109,11 +109,13 @@ impl Library {
         });
     }
 
-    /// Starts an unsaved storyline called `name`. Returns whether it was created.
+    /// Starts an unsaved storyline called `name`, prefixed with its type. Returns
+    /// whether it was created.
     pub fn create(self, name: &str, tipe: StorylineType) -> bool {
-        let id = StorylineId(name.trim().to_string());
+        let named = prefixed_name(name, tipe);
+        let id = StorylineId(named.clone().unwrap_or_default());
         // the id is the last segment of the storage key, and saving overwrites
-        let problem = if id.0.is_empty() || id.0.contains('/') {
+        let problem = if named.is_none() || id.0.contains('/') {
             Some("A name is required and can't contain `/`".to_string())
         } else if untrack(|| self.ids()).contains(&id) {
             Some(format!("{id} already exists"))
@@ -128,7 +130,7 @@ impl Library {
         let storyline = Storyline {
             id: id.clone(),
             tipe,
-            checkpoint: String::new(),
+            checkpoint: checkpoint_for(tipe).to_string(),
             wf_path: Some(StoragePath(workflow.to_string())),
             scenes: vec![blank_draft(tipe)],
             params: Default::default(),
@@ -220,5 +222,57 @@ impl Library {
             None => create(),
         });
         self.opened.update(|o| o.push((id, doc)));
+    }
+}
+
+/// `name` behind its type's prefix, e.g. `t2i-forest`. A prefix that was typed
+/// in isn't repeated. `None` if there's no name besides the prefix.
+fn prefixed_name(name: &str, tipe: StorylineType) -> Option<String> {
+    let prefix = match tipe {
+        StorylineType::T2I => "t2i-",
+        StorylineType::I2V => "i2v-",
+    };
+    let mut rest = name.trim();
+    while let Some((head, tail)) = rest.split_at_checked(prefix.len()) {
+        if !head.eq_ignore_ascii_case(prefix) {
+            break;
+        }
+        rest = tail.trim_start();
+    }
+    (!rest.is_empty()).then(|| format!("{prefix}{rest}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use domain::storyboard::storyline::StorylineType;
+
+    use super::prefixed_name;
+
+    fn t2i(name: &str) -> Option<String> {
+        prefixed_name(name, StorylineType::T2I)
+    }
+
+    #[test]
+    fn names_get_the_type_prefix() {
+        assert_eq!(t2i(" forest ").as_deref(), Some("t2i-forest"));
+        assert_eq!(
+            prefixed_name("forest", StorylineType::I2V).as_deref(),
+            Some("i2v-forest")
+        );
+        assert_eq!(t2i("é").as_deref(), Some("t2i-é"));
+    }
+
+    #[test]
+    fn a_typed_prefix_is_not_repeated() {
+        for name in ["t2i-forest", "T2I-forest", "t2i-t2i-forest"] {
+            assert_eq!(t2i(name).as_deref(), Some("t2i-forest"), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_name_is_required() {
+        for name in ["", "  ", "t2i-", "t2i- "] {
+            assert_eq!(t2i(name), None, "{name:?}");
+        }
     }
 }

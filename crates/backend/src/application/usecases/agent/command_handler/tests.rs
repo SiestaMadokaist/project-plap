@@ -1,4 +1,4 @@
-use std::{cell::RefCell, collections::VecDeque, rc::Rc};
+use std::{collections::VecDeque, rc::Rc};
 
 use domain::{
     commands::command::ActionId,
@@ -18,7 +18,7 @@ use pkg::{
 use super::*;
 use crate::application::ports::{
     clients::{
-        container::{HasCivitai, HasDiffusion, HasModelStorage, HasNotification},
+        container::{HasCivitai, HasDiffusion, HasModelStorage},
         diffusions::{DiffusionClient, MockDiffusionClient, PromptStatus},
         inference_model_provider::InferenceModelProvider,
         storage::MockStorageClient,
@@ -35,20 +35,9 @@ impl HasAgentCommand for Repos {
     }
 }
 
-#[derive(Clone, Default)]
-struct Notified(Rc<RefCell<Vec<String>>>);
-
-impl NotificationClient for Notified {
-    async fn notify(&self, message: &str) -> Result<(), DomainError> {
-        self.0.borrow_mut().push(message.into());
-        Ok(())
-    }
-}
-
 struct Clients {
     diffusion: Rc<MockDiffusionClient>,
     storage: MockStorageClient,
-    notified: Notified,
 }
 
 impl HasDiffusion for Clients {
@@ -60,12 +49,6 @@ impl HasModelStorage for Clients {
     type ModelStorage = MockStorageClient;
     fn model_storage(&self) -> &Self::ModelStorage {
         &self.storage
-    }
-}
-impl HasNotification for Clients {
-    type Notification = Notified;
-    fn notification(&self) -> Self::Notification {
-        self.notified.clone()
     }
 }
 impl HasCivitai for Clients {
@@ -94,7 +77,6 @@ fn clients(diffusion: MockDiffusionClient) -> Clients {
     Clients {
         diffusion: Rc::new(diffusion),
         storage: MockStorageClient::new(),
-        notified: Notified::default(),
     }
 }
 
@@ -147,7 +129,6 @@ async fn runs_a_single_task_of_the_batch() -> Result<(), DomainError> {
     });
     let clients = clients(diffusion(vec![Unknown, Queued, Queued, Succeeded], 1));
     exec(&repos, &clients).await?;
-    assert!(clients.notified.0.borrow().is_empty());
     Ok(())
 }
 
@@ -162,12 +143,11 @@ async fn does_not_submit_a_known_prompt_again() -> Result<(), DomainError> {
 #[tokio::test(start_paused = true)]
 async fn failed_task_fails_the_command() -> Result<(), DomainError> {
     let repos = repos(CommandStage::Failed, |p| {
-        p.is_failed() && p.next_index() == 0
+        let reason = serde_json::to_string(p).expect("serializable");
+        p.is_failed() && p.next_index() == 0 && reason.contains("out of memory")
     });
     let failed = PromptStatus::Failed("out of memory".into());
-    let clients = clients(diffusion(vec![failed], 0));
-    exec(&repos, &clients).await?;
-    assert!(clients.notified.0.borrow()[0].contains("out of memory"));
+    exec(&repos, &clients(diffusion(vec![failed], 0))).await?;
     Ok(())
 }
 
