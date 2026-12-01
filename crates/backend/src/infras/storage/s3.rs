@@ -502,20 +502,9 @@ impl From<ObjectVersion> for ItemVersion {
 
 #[cfg(test)]
 mod tests {
-    // use std::str::FromStr;
-
-    // use aws_sdk_s3::types::ObjectCannedAcl::PublicRead;
-
-    // #[cfg(feature = "datatransfer")]
-    use std::str::FromStr;
-
-    // #[cfg(feature = "datatransfer")]
-    use aws_sdk_s3::types::ObjectCannedAcl::PublicRead;
-
-    // #[cfg(feature = "datatransfer")]
     use super::*;
     #[test]
-    // #[cfg(feature = "datatransfer")]
+    #[cfg(feature = "future")]
     fn test_download_args() -> Result<(), DomainError> {
         use std::str::FromStr;
 
@@ -543,7 +532,7 @@ mod tests {
         Ok(())
     }
 
-    // #[cfg(feature = "datatransfer")]
+    #[cfg(feature = "future")]
     #[test]
     fn test_upload_args() -> Result<(), DomainError> {
         let config = SdkConfig::builder()

@@ -140,14 +140,14 @@ mod tests {
         storage
             .expect_presigned_put()
             .withf(|path, size, _| {
-                path.0 == "alice/2026-11-30/photo.jpg" && *size == MAX_UPLOAD_SIZE
+                path.0 == "alice/2026-11-30/output/photo.jpg" && *size == MAX_UPLOAD_SIZE
             })
             .once()
             .returning(|_, _, _| Ok("signed".into()));
 
         let response = exec(&Clients(storage), &authorized(), MAX_UPLOAD_SIZE).await?;
         assert_eq!(response.url, "signed");
-        assert_eq!(response.path.0, "alice/2026-11-30/photo.jpg");
+        assert_eq!(response.path.0, "alice/2026-11-30/output/photo.jpg");
         Ok(())
     }
 
