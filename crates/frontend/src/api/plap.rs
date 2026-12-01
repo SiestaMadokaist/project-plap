@@ -8,6 +8,7 @@ use domain::{
     },
     errors::DomainError,
     storage::{StorageBucket, StoragePath, StoragePrefix},
+    storyboard::{prepared::Prepared, storyline::StorylineId},
 };
 use dto::{
     resources::{
@@ -15,6 +16,7 @@ use dto::{
         commands::CpModelPayload,
         computes,
         computes::{ComputeControlPayload, ComputeListPayload},
+        inference::{PushInferencePayload, PushInferenceResponse},
         models,
     },
     response::Response,
@@ -156,6 +158,28 @@ impl PlapApi {
             .await?
             .get()?;
         Ok(resp.command)
+    }
+
+    /// Queue one scene of `storyline` for generation. Returns the queued command.
+    pub async fn generate(
+        &self,
+        storyline: &StorylineId,
+        task: Prepared,
+    ) -> Result<CommandDomain, DomainError> {
+        let now = js_sys::Date::now() as u64;
+        // unique per request, so generating a scene again queues another command
+        let action_id = ActionId(format!("Inference-{storyline}-{now}"));
+        let payload = PushInferencePayload {
+            action_id,
+            tasks: vec![task],
+            priority: now,
+        };
+        let url = self.host.e("/agents/command/generate");
+        let builder = Request::post(&url.0)
+            .json(&payload)
+            .map_err(|x| DomainError::Serialize(x.to_string()))?;
+        let queued = self.send::<PushInferenceResponse>(builder).await?.get()?;
+        Ok(queued.command)
     }
 
     /// Drop one queued command by its `action_id`.

@@ -1,13 +1,17 @@
 use crate::application::ports::clients::{
-    authorizer::Authorizer, compute::ComputeEngines, compute_agent::ComputeAgent,
-    diffusions::DiffusionClient, inference_model_provider::InferenceModelProvider,
-    notification::NotificationClient, raws::RawsClient, storage::StorageClient,
-    translator::TranslatorClient,
+    authorizer::Authorizer, diffusions::DiffusionClient,
+    inference_model_provider::InferenceModelProvider, notification::NotificationClient,
+    raws::RawsClient, refiner::RefinerClient, storage::StorageClient, translator::TranslatorClient,
 };
 
 pub trait HasTranslator {
     type Translator: TranslatorClient;
     fn translator(&self) -> &Self::Translator;
+}
+
+pub trait HasRefiner {
+    type Refiner: RefinerClient;
+    fn refiner(&self) -> &Self::Refiner;
 }
 
 pub trait HasModelStorage {
@@ -29,19 +33,10 @@ pub trait HasNotification {
     type Notification: NotificationClient;
     fn notification(&self) -> Self::Notification;
 }
-pub trait HasEngines {
-    type Engines: ComputeEngines;
-    fn engines(&self) -> &Self::Engines;
-}
-
 // Doesn't fit impl_has!: no associated type, returns a trait object instead
 // (see the "runtime-chosen A1111 vs ComfyUI" discussion).
 pub trait HasDiffusion {
     fn diffusion(&self) -> Box<dyn DiffusionClient>;
-}
-
-pub trait HasComputeAgent {
-    fn agent(&self) -> Box<dyn ComputeAgent>;
 }
 
 pub trait HasCivitai {

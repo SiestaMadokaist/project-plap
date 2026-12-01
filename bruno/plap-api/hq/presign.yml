@@ -1,0 +1,33 @@
+info:
+  name: Presign upload
+  type: http
+  seq: 1
+
+http:
+  method: POST
+  url: "{{baseUrl}}/hq/upload/presign"
+  body:
+    type: json
+    data: |-
+      {
+        "size": 1048576,
+        "filename": "photo.jpg"
+      }
+  auth:
+    type: bearer
+    token: "{{token}}"
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  Presigned PUT url for uploading one file into the output bucket.
+
+  `size` is the exact file size in bytes (max 20 MiB, above that is a 413).
+  `filename` may only contain ascii letters, digits, `.`, `_`, `-` and spaces.
+  The file lands at `<username>/<date>/<filename>`; the same name on the same day overwrites.
+  PUT the file to the returned `url` within 5 minutes; S3 rejects any other size.
+  e.g. `curl -X PUT --data-binary @file "<url>"`

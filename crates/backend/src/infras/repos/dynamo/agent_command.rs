@@ -1,6 +1,6 @@
 use aws_sdk_dynamodb::{
-    operation::query::builders::QueryFluentBuilder,
-    types::{AttributeAction, AttributeValue, AttributeValueUpdate},
+    operation::{put_item::builders::PutItemFluentBuilder, query::builders::QueryFluentBuilder},
+    types::{AttributeValue, ReturnValue},
     Client,
 };
 use serde::{Deserialize, Serialize};
@@ -46,6 +46,19 @@ impl DDBAgentCommandRepository {
     fn query(&self) -> QueryFluentBuilder {
         self.client.query().table_name(&self.table)
     }
+
+    fn put(&self, command: CommandDomain) -> Result<PutItemFluentBuilder, AgentCommandError> {
+        let item = AgentCommandDDB(command);
+        let av_map = to_item(item).map_err(|e| {
+            tracing::error!(error = %e, debug = ?e, "mapping item failed");
+            RepositoryError::Serialize(e.to_string())
+        })?;
+        Ok(self
+            .client
+            .put_item()
+            .table_name(&self.table)
+            .set_item(Some(av_map)))
+    }
 }
 
 impl AgentCommandRepository for DDBAgentCommandRepository {
@@ -63,18 +76,26 @@ impl AgentCommandRepository for DDBAgentCommandRepository {
 
     async fn insert(&self, command: CommandDomain) -> Result<ActionId, AgentCommandError> {
         let action_id = command.action_id.clone();
-        let item = AgentCommandDDB(command);
-        let av_map = to_item(item).map_err(|e| {
-            tracing::error!(error = %e, debug = ?e, "mapping item failed");
-            RepositoryError::Serialize(e.to_string())
+        self.put(command)?.send().await.map_err(|e| {
+            tracing::error!(error = %e, debug = ?e, "put_item failed");
+            RepositoryError::Disconnected(e.to_string())
         })?;
-        self.client
-            .put_item()
-            .table_name(&self.table)
-            .set_item(Some(av_map))
+        Ok(action_id)
+    }
+
+    async fn insert_new(&self, command: CommandDomain) -> Result<ActionId, AgentCommandError> {
+        let action_id = command.action_id.clone();
+        self.put(command)?
+            .condition_expression("attribute_not_exists(action_id)")
             .send()
             .await
             .map_err(|e| {
+                let taken = e
+                    .as_service_error()
+                    .is_some_and(|x| x.is_conditional_check_failed_exception());
+                if taken {
+                    return RepositoryError::Conflict(format!("{} already exists", action_id));
+                }
                 tracing::error!(error = %e, debug = ?e, "put_item failed");
                 RepositoryError::Disconnected(e.to_string())
             })?;
@@ -118,6 +139,7 @@ impl AgentCommandRepository for DDBAgentCommandRepository {
             .query()
             .key_condition_expression("action_id = :action_id")
             .expression_attribute_values(":action_id", AttributeValue::S(id.clone().into()))
+            .consistent_read(true)
             .limit(1)
             .send()
             .await
@@ -131,80 +153,50 @@ impl AgentCommandRepository for DDBAgentCommandRepository {
         from_item::<CommandDomain>(item).map_err(|e| RepositoryError::Serialize(e.to_string()))
     }
 
+    /// writes the progress and the stage that follows from it, leaving the other
+    /// fields (e.g. a priority changed in the meantime) alone.
     async fn set_progress(
         &self,
         id: &ActionId,
         progress: &Progression,
     ) -> Result<CommandDomain, AgentCommandError> {
-        if progress.is_failed() {
-            let mut current = self.get(id).await?;
-            current.stage = CommandStage::Failed;
-            let av_map =
-                to_item(&current).map_err(|e| RepositoryError::Serialize(e.to_string()))?;
-            tracing::info!(item = self.table, "tablename");
-            tracing::info!(item = ?av_map, "updating progress to failed");
-            self.client
-                .put_item()
-                .table_name(&self.table)
-                .condition_expression("attribute_exists(action_id)") // no need action_id = ??? here?
-                .set_item(Some(av_map))
-                .send()
-                .await
-                .map_err(|e| {
-                    tracing::error!(error = %e, debug = ?e, "update progress to failed failed");
-                    RepositoryError::Disconnected(e.to_string())
-                })?;
-            Ok(current)
+        let stage = if progress.is_failed() {
+            CommandStage::Failed
         } else if progress.is_done() {
-            let mut current = self.get(id).await?;
-            current.stage = CommandStage::Completed;
-            let av_map =
-                to_item(&current).map_err(|e| RepositoryError::Serialize(e.to_string()))?;
-            tracing::info!(item = self.table, "tablename");
-            tracing::info!(item = ?av_map, "updating progress to done");
-            self.client
-                .put_item()
-                .table_name(&self.table)
-                .condition_expression("attribute_exists(action_id)") // no need action_id = ??? here?
-                .set_item(Some(av_map))
-                .send()
-                .await
-                .map_err(|e| {
-                    tracing::error!(error = %e, debug = ?e, "update progress to done failed");
-                    RepositoryError::Disconnected(e.to_string())
-                })?;
-            Ok(current)
+            CommandStage::Completed
         } else {
-            let av_map =
-                to_item(progress).map_err(|e| RepositoryError::Serialize(e.to_string()))?;
-            let m = AttributeValueUpdate::builder()
-                .value(AttributeValue::M(av_map))
-                .action(AttributeAction::Put)
-                .build();
-            let output = self
-                .client
-                .update_item()
-                .table_name(&self.table)
-                .condition_expression("attribute_exists(action_id)")
-                .attribute_updates("progress", m)
-                .key("action_id", AttributeValue::S(id.0.clone()))
-                .send()
-                .await
-                .map_err(|e| {
-                    tracing::error!(error = %e, debug = ?e, "update progress to done failed");
-                    RepositoryError::Disconnected(e.to_string())
-                })?;
-            // is output.attributes actually the whole command domain tho?
-            let attributes = output.attributes();
-            let result: Result<CommandDomain, AgentCommandError> = match attributes {
-                None => Err(RepositoryError::NotFound(id.clone())),
-                Some(x) => {
-                    let domain = from_item::<CommandDomain>(x.clone())
-                        .map_err(|e| RepositoryError::Serialize(e.to_string()));
-                    domain
+            CommandStage::InProgress
+        };
+        let av_map = to_item(progress).map_err(|e| RepositoryError::Serialize(e.to_string()))?;
+        let output = self
+            .client
+            .update_item()
+            .table_name(&self.table)
+            .key("action_id", AttributeValue::S(id.0.clone()))
+            .update_expression("SET #progress = :progress, #stage = :stage")
+            // without it, updating a deleted command would create a broken one
+            .condition_expression("attribute_exists(action_id)")
+            .expression_attribute_names("#progress", "progress")
+            .expression_attribute_names("#stage", "stage")
+            .expression_attribute_values(":progress", AttributeValue::M(av_map))
+            .expression_attribute_values(":stage", AttributeValue::S(stage.into()))
+            .return_values(ReturnValue::AllNew)
+            .send()
+            .await
+            .map_err(|e| {
+                let gone = e
+                    .as_service_error()
+                    .is_some_and(|x| x.is_conditional_check_failed_exception());
+                if gone {
+                    return RepositoryError::NotFound(id.clone());
                 }
-            };
-            result
-        }
+                tracing::error!(error = %e, debug = ?e, "update progress failed");
+                RepositoryError::Disconnected(e.to_string())
+            })?;
+        let attributes = output
+            .attributes
+            .ok_or_else(|| RepositoryError::NotFound(id.clone()))?;
+        from_item::<CommandDomain>(attributes)
+            .map_err(|e| RepositoryError::Serialize(e.to_string()))
     }
 }

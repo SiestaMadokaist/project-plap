@@ -1,44 +1,86 @@
-//! Template for infra-adapter integration tests against a *live* external
-//! dependency: drive the adapter (`ComfyUI`) through its public trait
-//! (`DiffusionClient`), pointed at a real server via env var, using only the
-//! crate's public API — same boundary `backend`'s own callers see.
-//! Copy this file's shape (env-var URL + fixture-from-JSON + #[ignore]) for
-//! the next `infras::*` adapter that needs a live counterpart to test against.
+//! Live test of the `ComfyUI` adapter through its public trait. Not run by
+//! `cargo test` on its own: start ComfyUI, then
+//! `COMFYUI_URL=http://127.0.0.1:8188 cargo test -p backend --test comfyui_integration -- --ignored`
+//! `COMFYUI_CHECKPOINT` picks an installed diffusion model.
 
-use backend::application::ports::clients::diffusions::DiffusionClient;
-use backend::infras::diffusions::comfyui::ComfyUI;
-use domain::commands::inference::InferenceConfig;
-use pkg::comfy;
-use pkg::types::strings::URL;
-use pkg::utils::testhelper;
+use std::time::Duration;
 
-/// Requires a real ComfyUI server reachable at `COMFYUI_URL`
-/// (e.g. `http://127.0.0.1:8188`). Not run by `cargo test` on its own —
-/// start the server, then run `cargo test -- --ignored`.
+use backend::{
+    application::ports::clients::diffusions::{DiffusionClient, PromptId, PromptStatus},
+    infras::diffusions::comfyui::ComfyUI,
+};
+use domain::storyboard::{
+    inference::{InferenceArgs, T2I},
+    prepared::Prepared,
+};
+use pkg::{
+    comfy::workflow::api::ExportApi,
+    prompt::{base::Compiled, evaluated::Evaluated},
+    types::{
+        strings::URL,
+        unit::{Counter, Px},
+    },
+};
+
+/// the sample workflow, saving into ComfyUI's temp folder instead of its outputs
+fn preview_workflow() -> ExportApi {
+    let text = include_str!("../../../samples/inputs/jsons/infras/comfyui/workflow-api.json");
+    let mut value: serde_json::Value = serde_json::from_str(text).expect("sample is json");
+    value["prompt"]["27"] = serde_json::json!({
+        "class_type": "PreviewImage",
+        "inputs": { "images": ["9", 0] },
+        "_meta": { "title": "preview" }
+    });
+    serde_json::from_value(value).expect("sample is a workflow")
+}
+
+async fn finish(client: &ComfyUI, id: &PromptId) -> PromptStatus {
+    for _ in 0..600 {
+        match client.status(id).await.expect("comfyui is reachable") {
+            PromptStatus::Queued => tokio::time::sleep(Duration::from_secs(1)).await,
+            status => return status,
+        }
+    }
+    panic!("prompt {id} did not finish");
+}
+
 #[ignore = "requires a live ComfyUI server at COMFYUI_URL"]
 #[tokio::test]
-async fn generate_against_live_server() {
-    let v = 1;
-    tracing::debug!("{}", v);
-    let comfy_url = URL("http://127.0.0.1:8188".into());
-    let builder = reqwest::ClientBuilder::default();
-    let api = builder.build().expect("cannot error");
-    let client = ComfyUI::new(api, comfy_url);
-    let config = testhelper::read_json::<InferenceConfig<String>>(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../samples/inputs/jsons/domain/commands/inference.json"
-    ))
-    .expect("should not error");
-    let workflow = testhelper::read_json::<comfy::workflow::api::ExportApi>(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../samples/inputs/jsons/infras/comfyui/workflow-api.json"
-    ))
-    .expect("should not error");
+async fn submits_and_tracks_prompts() {
+    let url = std::env::var("COMFYUI_URL").expect("COMFYUI_URL must be set");
+    let client = ComfyUI::new(reqwest::Client::new(), URL(url));
+    let mut task = Prepared {
+        wf_path: None,
+        checkpoint: std::env::var("COMFYUI_CHECKPOINT").unwrap_or_default(),
+        evaluated: Evaluated::new(Compiled("1girl, playing piano".into())),
+        args: InferenceArgs::Anima(T2I {
+            height: Px(512),
+            width: Px(512),
+            n: Counter(1),
+            step: Counter(2),
+            image_ref: None,
+        }),
+    };
+    let new_id = || PromptId(uuid::Uuid::new_v4().to_string());
+    let (first, second) = (new_id(), new_id());
+    let workflow = Some(preview_workflow());
+    assert_eq!(
+        client.status(&first).await.expect("reachable"),
+        PromptStatus::Unknown
+    );
+    client
+        .submit(&first, &task, &workflow)
+        .await
+        .expect("accepted");
+    client
+        .submit(&second, &task, &workflow)
+        .await
+        .expect("accepted");
+    // asked in reverse order: each id finds its own result
+    assert_eq!(finish(&client, &second).await, PromptStatus::Succeeded);
+    assert_eq!(finish(&client, &first).await, PromptStatus::Succeeded);
 
-    let result = client.generate(&config, Some(workflow)).await;
-
-    // `generate` is still a stub: it always errors after reading the response
-    // body. Once it returns something real, assert on that instead.
-    dbg!(&result);
-    assert!(result.is_err());
+    task.checkpoint = "does-not-exist.safetensors".into();
+    let rejected = client.submit(&new_id(), &task, &workflow).await;
+    assert!(rejected.is_err(), "{rejected:?}");
 }

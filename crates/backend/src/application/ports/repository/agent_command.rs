@@ -6,7 +6,10 @@ pub type AgentCommandError = RepositoryError<ActionId>;
 #[cfg_attr(test, mockall::automock)]
 #[allow(async_fn_in_trait)]
 pub trait AgentCommandRepository {
+    /// insert, replacing any command that has the same `action_id`.
     async fn insert(&self, command: CommandDomain) -> Result<ActionId, AgentCommandError>;
+    /// insert, failing with `Conflict` if the `action_id` is already taken.
+    async fn insert_new(&self, command: CommandDomain) -> Result<ActionId, AgentCommandError>;
     async fn by_stage(
         &self,
         stage: CommandStage,

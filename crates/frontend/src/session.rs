@@ -5,7 +5,8 @@
 //! token short-lived server-side and treat any `NotAllowed` from the API as "re-login".
 
 use gloo_storage::{LocalStorage, Storage};
-use pkg::auth::claims::JWT;
+use leptos::prelude::window;
+use pkg::auth::claims::{AuthClaims, JWT};
 
 const JWT_KEY: &str = "plap.jwt";
 
@@ -19,6 +20,17 @@ pub fn load() -> Option<JWT> {
 
 pub fn save(jwt: &JWT) {
     let _ = LocalStorage::set(JWT_KEY, &jwt.0);
+}
+
+/// The claims inside the token, `None` if it can't be read. The signature isn't
+/// checked (only the server can), so use this for display only.
+pub fn claims(jwt: &JWT) -> Option<AuthClaims> {
+    let payload = jwt.0.split('.').nth(1)?;
+    // `atob` wants plain base64, and returns one char per byte
+    let base64 = payload.replace('-', "+").replace('_', "/");
+    let binary = window().atob(&base64).ok()?;
+    let bytes: Vec<u8> = binary.chars().map(|c| c as u8).collect();
+    serde_json::from_slice(&bytes).ok()
 }
 
 pub fn clear() {

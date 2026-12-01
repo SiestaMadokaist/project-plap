@@ -1,24 +1,21 @@
-#[cfg(feature = "datatransfer")]
+// #[cfg(feature = "datatransfer")]
 use crate::application::ports::clients::{
     container::{HasCivitai, HasModelStorage},
     storage::StorageClient,
 };
-#[cfg(feature = "datatransfer")]
+// #[cfg(feature = "datatransfer")]
 use domain::{
     commands::command::Progression,
     commands::network::{ModelDst, ModelSrc, NetworkArgs},
     errors::DomainError,
     storage::StoragePath,
 };
-#[cfg(feature = "datatransfer")]
 use pkg::{
     civitai::{self, dto::model_version::ModelVersionDTO},
     macros::trait_clients,
 };
-#[cfg(feature = "datatransfer")]
 trait_clients!(HandleNetworkClients, HasModelStorage, HasCivitai);
 
-#[cfg(feature = "datatransfer")]
 pub struct HandleNetwork<'a, C: HandleNetworkClients> {
     clients: &'a C,
     args: &'a NetworkArgs,
@@ -27,7 +24,7 @@ pub struct HandleNetwork<'a, C: HandleNetworkClients> {
     progress: Progression,
 }
 
-#[cfg(feature = "datatransfer")]
+// #[cfg(feature = "datatransfer")]
 impl<'a, C: HandleNetworkClients> HandleNetwork<'a, C> {
     pub fn new(clients: &'a C, args: &'a NetworkArgs, progress: Progression) -> Self {
         Self {
@@ -174,7 +171,7 @@ mod tests {
         civitai
             .expect_abs_path()
             .returning(|_, _, _| PathBuf::from("/root/path/imp/to/x"));
-        #[cfg(feature = "datatransfer")]
+        // #[cfg(feature = "datatransfer")]
         civitai.expect_download().returning(|_, _| Ok(()));
         civitai
     }

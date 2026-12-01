@@ -1,10 +1,11 @@
 use domain::{
     errors::DomainError,
-    storyline::{Storyline, StoryTemplateId},
+    storyboard::storyline::{Storyline, StorylineId},
 };
 use dto::{
     resources::templates::{
-        ListStoryTemplate, ReadTemplatePayload, ReadTemplateResponse, WriteTemplatePayload,
+        DeleteTemplatePayload, ListStoryTemplate, ReadTemplatePayload, ReadTemplateResponse,
+        WriteTemplatePayload,
     },
     response::{Placeholder, Response},
 };
@@ -33,8 +34,8 @@ impl TemplateApi {
     }
 
     /// Fetch one template.
-    pub async fn read(&self, id: &str) -> Result<Storyline, DomainError> {
-        let payload = ReadTemplatePayload(StoryTemplateId(id.to_string()));
+    pub async fn read(&self, id: StorylineId) -> Result<Storyline, DomainError> {
+        let payload = ReadTemplatePayload(id);
         let url = self.host.e("/story/templates/read");
         let builder = Request::post(&url.0)
             .json(&payload)
@@ -52,6 +53,17 @@ impl TemplateApi {
             .json(&payload)
             .map_err(|x| DomainError::Serialize(x.to_string()))?;
         self.send::<Placeholder>(builder).await?.get()?;
+        Ok(())
+    }
+
+    /// Delete one template.
+    pub async fn delete(&self, id: StorylineId) -> Result<(), DomainError> {
+        let payload = DeleteTemplatePayload(id);
+        let url = self.host.e("/story/templates/delete");
+        let builder = Request::post(&url.0)
+            .json(&payload)
+            .map_err(|x| DomainError::Serialize(x.to_string()))?;
+        self.send::<ListStoryTemplate>(builder).await?.get()?;
         Ok(())
     }
 
