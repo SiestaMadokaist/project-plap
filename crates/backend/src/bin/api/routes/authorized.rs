@@ -5,7 +5,8 @@ use backend::application::{
     usecases::{
         hq::{
             commands::{
-                cp_model::CPModelSvc, delete_command::DeleteCommand, list_command::ListCommand,
+                cp_model::CPModelSvc, delete_command::DeleteCommand, inference::PushInferenceSvc,
+                list_command::ListCommand,
             },
             models::{list::GetListSvc, preview::PreviewSvc},
             uploads::presign::PresignUploadSvc,
@@ -17,7 +18,7 @@ use backend::application::{
         },
     },
 };
-use pkg::types::time::TimestampMS;
+use pkg::types::time::{Timestamp, TimestampMS};
 
 use crate::http::app::{reply, AppState, Ctx, Payload, Reply};
 
@@ -27,6 +28,10 @@ pub fn router() -> Router<AppState> {
         .route(&R::ListModels.to_string(), post(list_models))
         .route(&R::ModelPreview.to_string(), post(model_preview))
         .route(&R::AgentModelCP.to_string(), post(agent_model_cp))
+        .route(
+            &R::AgentCommandGenerate.to_string(),
+            post(agent_command_generate),
+        )
         .route(&R::CommandList.to_string(), post(command_list))
         .route(&R::CommandDelete.to_string(), post(command_delete))
         .route(&R::TemplateList.to_string(), post(template_list))
@@ -50,6 +55,14 @@ async fn model_preview(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): P
 async fn agent_model_cp(State(app): State<AppState>, Payload(p): Payload) -> Reply {
     reply(
         CPModelSvc::new(app.repos.as_ref(), p.try_into()?)
+            .exec()
+            .await,
+    )
+}
+
+async fn agent_command_generate(State(app): State<AppState>, Payload(p): Payload) -> Reply {
+    reply(
+        PushInferenceSvc::new(app.repos.as_ref(), p.try_into()?, Timestamp::now())
             .exec()
             .await,
     )

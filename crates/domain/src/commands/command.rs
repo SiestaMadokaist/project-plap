@@ -3,8 +3,12 @@ use std::ops::Add;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
-    commands::{command::Action::Network, compute::ComputeArgs, network::NetworkArgs},
+    commands::{
+        command::Action::Network, compute::ComputeArgs, inference::InferenceBatch,
+        network::NetworkArgs,
+    },
     errors::DomainError,
+    storyboard::prepared::Prepared,
 };
 use pkg::{
     macros::{displayable, id_type},
@@ -128,6 +132,30 @@ impl CommandDomain {
             created_at: now.into(),
         }
     }
+    /// one progress step per task, so at least one task is required.
+    pub fn inference(
+        action_id: ActionId,
+        tasks: Vec<Prepared>,
+        priority: u64,
+        now: Timestamp,
+    ) -> Result<Self, DomainError> {
+        if tasks.is_empty() {
+            return Err(DomainError::ValidationError(
+                "tasks must not be empty".into(),
+            ));
+        }
+        let progress = Progression::new(Index0::from(tasks.len()), INDEX_ZERO);
+        Ok(Self {
+            expire_at: Timestamp(now.0 + DEFAULT_TTL_SECONDS.0),
+            action_id,
+            priority,
+            stage: CommandStage::InProgress,
+            created_at: now,
+            action: Action::Inference(InferenceBatch { tasks }),
+            progress,
+        })
+    }
+
     pub fn status(&self) -> String {
         let s = match self.stage {
             CommandStage::Completed => "completed",
@@ -148,7 +176,7 @@ impl CommandDomain {
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(tag = "action", content = "data", rename_all = "lowercase")]
 pub enum Action {
-    // Inference(InferenceArgs),
+    Inference(InferenceBatch),
     Network(NetworkArgs),
     Compute(ComputeArgs),
 }

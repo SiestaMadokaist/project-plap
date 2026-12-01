@@ -1,5 +1,8 @@
+use serde::{Deserialize, Serialize};
+
 use crate::storyboard::prepared::Prepared;
 
-pub struct InferenceConfig {
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct InferenceBatch {
     pub tasks: Vec<Prepared>,
 }

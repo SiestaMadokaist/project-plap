@@ -1,5 +1,5 @@
 use aws_sdk_dynamodb::{
-    operation::query::builders::QueryFluentBuilder,
+    operation::{put_item::builders::PutItemFluentBuilder, query::builders::QueryFluentBuilder},
     types::{AttributeAction, AttributeValue, AttributeValueUpdate},
     Client,
 };
@@ -46,6 +46,19 @@ impl DDBAgentCommandRepository {
     fn query(&self) -> QueryFluentBuilder {
         self.client.query().table_name(&self.table)
     }
+
+    fn put(&self, command: CommandDomain) -> Result<PutItemFluentBuilder, AgentCommandError> {
+        let item = AgentCommandDDB(command);
+        let av_map = to_item(item).map_err(|e| {
+            tracing::error!(error = %e, debug = ?e, "mapping item failed");
+            RepositoryError::Serialize(e.to_string())
+        })?;
+        Ok(self
+            .client
+            .put_item()
+            .table_name(&self.table)
+            .set_item(Some(av_map)))
+    }
 }
 
 impl AgentCommandRepository for DDBAgentCommandRepository {
@@ -63,18 +76,26 @@ impl AgentCommandRepository for DDBAgentCommandRepository {
 
     async fn insert(&self, command: CommandDomain) -> Result<ActionId, AgentCommandError> {
         let action_id = command.action_id.clone();
-        let item = AgentCommandDDB(command);
-        let av_map = to_item(item).map_err(|e| {
-            tracing::error!(error = %e, debug = ?e, "mapping item failed");
-            RepositoryError::Serialize(e.to_string())
+        self.put(command)?.send().await.map_err(|e| {
+            tracing::error!(error = %e, debug = ?e, "put_item failed");
+            RepositoryError::Disconnected(e.to_string())
         })?;
-        self.client
-            .put_item()
-            .table_name(&self.table)
-            .set_item(Some(av_map))
+        Ok(action_id)
+    }
+
+    async fn insert_new(&self, command: CommandDomain) -> Result<ActionId, AgentCommandError> {
+        let action_id = command.action_id.clone();
+        self.put(command)?
+            .condition_expression("attribute_not_exists(action_id)")
             .send()
             .await
             .map_err(|e| {
+                let taken = e
+                    .as_service_error()
+                    .is_some_and(|x| x.is_conditional_check_failed_exception());
+                if taken {
+                    return RepositoryError::Conflict(format!("{} already exists", action_id));
+                }
                 tracing::error!(error = %e, debug = ?e, "put_item failed");
                 RepositoryError::Disconnected(e.to_string())
             })?;
