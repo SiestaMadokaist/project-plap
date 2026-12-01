@@ -26,7 +26,7 @@ A personal playground repository where I tinker with Rust, practice writing clea
 
 Lambda runtime: `provided.al2023`, architecture: `arm64` (Graviton), memory: `512MB`.
 
-`worker-trusted` polls a DynamoDB command queue (`agent_commands` table) for image-generation work, drives a local Stable Diffusion webui (A1111/ComfyUI), and pushes models/outputs to/from S3. It's not deployed with `cargo-lambda` since it isn't a Lambda — see [Trusted worker](#trusted-worker) below.
+`worker-trusted` polls a DynamoDB command queue (`agent_commands` table) for image-generation work, runs it on a local ComfyUI, and tracks its progress. It also copies models to/from S3. It's not deployed with `cargo-lambda` since it isn't a Lambda — see [Trusted worker](#trusted-worker) below.
 
 ## Prerequisites
 
@@ -108,8 +108,12 @@ terraform/
 
 `worker-trusted` is a plain Rust binary (not a Lambda) that runs on your own PC, with AWS access keys:
 
-- Polls the `agent_commands` DynamoDB table for queued work and drives image generation against a local A1111/ComfyUI instance.
-- Downloads models from / uploads outputs to S3 using the `datatransfer` feature described above.
+- Polls the `agent_commands` DynamoDB table and works on the unfinished command with the lowest `priority`.
+- An inference command is a batch: one task is sent to ComfyUI (`INFERENCE_HOST`) at a time, and the queue is read again after each one.
+- A task without `wf_path` uses [`workflows/anima.json`](workflows/anima.json). Only Anima (text to image) is supported so far.
+- A rejected, failed or interrupted prompt fails its command. If ComfyUI or DynamoDB is unreachable, the command stays queued.
+- Generated files stay in ComfyUI's output folder; the worker doesn't upload them.
+- Copies models from / to S3 using the `datatransfer` feature described above.
 - Reads `envs/.env.trusted`. `make watch-trusted` (also part of `make pm2`) rebuilds and restarts it on source changes.
 
 ## Trying the API with Bruno
@@ -120,7 +124,7 @@ terraform/
 |---|---|
 | `public/` | `challenge`, `login`, `health` (no auth) |
 | `models/` | `list`, `preview` |
-| `agents/` | `cp-model`, `list`, `delete` |
+| `agents/` | `cp-model`, `list`, `delete`, `generate` |
 | `hq/` | `presign` |
 | `story/` | `list`, `create`, `read`, `delete` |
 

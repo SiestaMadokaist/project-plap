@@ -1,7 +1,6 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use aws_config::SdkConfig;
-use aws_sdk_s3::types::ObjectCannedAcl::PublicRead;
 use domain::ctx;
 use reqwest::header::{HeaderMap, HeaderValue};
 
@@ -9,44 +8,26 @@ use crate::env::DiffusionEnv;
 use backend::{
     application::{
         ports::clients::{
-            compute_agent::ComputeAgent,
-            container::{
-                HasCivitai, HasComputeAgent, HasDiffusion, HasModelStorage, HasNotification,
-                HasOutputStorage,
-            },
+            container::{HasCivitai, HasDiffusion, HasModelStorage, HasNotification},
             diffusions::DiffusionClient,
             inference_model_provider::InferenceModelProvider,
         },
         usecases::translations::traits::ClientCtx,
     },
     infras::{
-        civitai::client::CivitaiAPI, compute_agent::localhost::LocalhostAgent,
-        diffusions::comfyui::ComfyUI, http::internal_builder, notifications::discord::Discord,
-        storage::s3::S3Storage,
+        civitai::client::CivitaiAPI, diffusions::comfyui::ComfyUI, http::internal_builder,
+        notifications::discord::Discord, storage::s3::S3Storage,
     },
 };
 
 /// Clients that don't depend on the request's `ctx::Context`, built once and shared.
 struct StaticClients {
-    output_storage: S3Storage,
     model_storage: S3Storage,
 }
 
 impl StaticClients {
     fn new(env: &DiffusionEnv, config: &SdkConfig) -> Self {
         Self {
-            output_storage: S3Storage::new(
-                config.clone(),
-                env.output_region
-                    .as_str()
-                    .try_into()
-                    .expect("env.output_region must be a valid region"),
-                env.output_bucket.clone(),
-                env.output_rootdir.clone(),
-                env.workdir.clone(),
-                env.max_data_transfer,
-                Some(PublicRead),
-            ),
             model_storage: S3Storage::new(
                 config.clone(),
                 env.model_region
@@ -97,23 +78,11 @@ impl<C: ClientCtx> HasModelStorage for EC2DiffusionClients<'_, C> {
     }
 }
 
-impl<C: ClientCtx> HasOutputStorage for EC2DiffusionClients<'_, C> {
-    type OutputStorage = S3Storage;
-    fn output_storage(&self) -> &Self::OutputStorage {
-        &self.static_clients.output_storage
-    }
-}
-
-impl<C: ClientCtx> HasComputeAgent for EC2DiffusionClients<'_, C> {
-    fn agent(&self) -> Box<dyn ComputeAgent> {
-        Box::new(LocalhostAgent::new())
-    }
-}
-
 impl HasDiffusion for EC2DiffusionClients<'_, ctx::Context> {
     fn diffusion(&self) -> Box<dyn DiffusionClient> {
         let additional = HeaderMap::new();
-        let builder = internal_builder(self.ctx, additional);
+        // every call only queues or looks up a prompt, none waits for the generation
+        let builder = internal_builder(self.ctx, additional).timeout(Duration::from_secs(30));
         let client = builder.build().expect("client build must not fail");
         let comfyui = ComfyUI::new(client, self.env.inference_host.clone());
         Box::new(comfyui)
@@ -124,7 +93,8 @@ impl HasNotification for EC2DiffusionClients<'_, ctx::Context> {
     type Notification = Discord;
     fn notification(&self) -> Self::Notification {
         let additional = HeaderMap::new();
-        let builder = internal_builder(self.ctx, additional);
+        // the queue waits for the notification, so it may not hang
+        let builder = internal_builder(self.ctx, additional).timeout(Duration::from_secs(10));
         let client = builder.build().expect("client build must not fail");
         Discord::new(
             client,

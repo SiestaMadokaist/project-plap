@@ -69,6 +69,11 @@ impl Progression {
         }
     }
 
+    /// index of the step to run next, which is also how many are finished.
+    pub fn next_index(&self) -> usize {
+        self.progress.idx()
+    }
+
     pub fn is_failed(&self) -> bool {
         !self.failed_at.is_none()
     }

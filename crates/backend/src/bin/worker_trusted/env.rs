@@ -11,7 +11,6 @@ pub struct DiffusionEnv {
     pub sentry_env: String,
 
     pub max_data_transfer: i64,
-    pub watch_dir: String,
     // pub aws_region: String,
     pub discord_username: String,
     pub discord_webhook_url: URL,
@@ -19,17 +18,11 @@ pub struct DiffusionEnv {
     pub civitai_apikey: String,
     pub workdir: StoragePrefix,
 
-    pub output_region: String,
-    pub output_bucket: String,
-    pub output_rootdir: StoragePrefix,
-
     pub model_region: String,
     pub model_bucket: String,
     pub model_rootdir: StoragePrefix,
 
     pub inference_host: URL,
-
-    blacklist_tags: String,
 }
 const DEFAULT_MAX_DATA_TRANSFER_BYTES: i64 = 30 * 1024 * 1024 * 1024;
 
@@ -48,7 +41,6 @@ impl DiffusionEnv {
                 .map(StoragePrefix)
                 .expect("WORKDIR must be set"),
 
-            watch_dir: env::var("WATCH_DIR").expect("WATCH_DIR must be set"),
             max_data_transfer: env::var("MAX_DATA_TRANSFER")
                 .ok()
                 .and_then(|v| v.parse().ok())
@@ -68,25 +60,7 @@ impl DiffusionEnv {
             inference_host: env::var("INFERENCE_HOST")
                 .map(URL)
                 .expect("INFERENCE_HOST must be set"),
-
-            output_region: var_or("OUTPUT_REGION", "ap-southeast-1"),
-            output_bucket: env::var("OUTPUT_BUCKET").expect("OUTPUT_BUCKET must be set"),
-            output_rootdir: env::var("OUTPUT_ROOTDIR")
-                .map(StoragePrefix)
-                .expect("OUTPUT_ROOTDIR must be set"),
-            blacklist_tags: env::var("BLACKLIST_TAGS").expect("BLACKLIST_TAGS must be set"),
         }
-    }
-
-    /// `BLACKLIST_TAGS` is a comma-separated list; split it, trim each entry, and
-    /// drop blanks (trailing comma, `a,,b`, etc.).
-    pub fn blacklist_tags(&self) -> Vec<String> {
-        self.blacklist_tags
-            .split(',')
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .map(String::from)
-            .collect()
     }
 
     pub fn sanity_run(&self) -> bool {

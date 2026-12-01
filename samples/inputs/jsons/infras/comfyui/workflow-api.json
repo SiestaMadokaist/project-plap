@@ -3,7 +3,7 @@
   "prompt": {
     "1": {
       "inputs": {
-        "unet_name": "diving-anima-v7.0.safetensors",
+        "unet_name": "diving-anima-v9.0.safetensors",
         "weight_dtype": "default"
       },
       "class_type": "UNETLoader",

@@ -1,6 +1,5 @@
 pub mod authorizer;
 pub mod civitai;
-pub mod compute_agent;
 pub mod diffusions;
 pub mod http;
 pub(crate) mod http_error;

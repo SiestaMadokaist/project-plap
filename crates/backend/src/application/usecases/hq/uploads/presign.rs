@@ -53,7 +53,7 @@ impl<'a, C: PresignClients> PresignUploadSvc<'a, C> {
         Ok(())
     }
 
-    /// `<username>/<date>/<filename>`, laid out like the generated outputs (`SaveOutput`).
+    /// `<username>/<date>/<path>`
     fn store_path(&self) -> Result<StoragePath, DomainError> {
         let auth = self
             .ctx

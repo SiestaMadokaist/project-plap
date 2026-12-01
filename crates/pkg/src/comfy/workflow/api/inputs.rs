@@ -23,6 +23,20 @@ pub struct ClipTextEncode {
     pub text: String,
     clip: Clip,
 }
+/// `[node id, output index]`: an input fed by another node.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct Link(pub String, pub i32);
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct KSampler {
+    pub seed: u64,
+    pub steps: i32,
+    pub positive: Link,
+    // everything we don't set, kept as it is
+    #[serde(flatten)]
+    other: serde_json::Map<String, serde_json::Value>,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct EmptySD3LatentImage {
     pub width: Px,

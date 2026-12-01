@@ -1,5 +1,5 @@
 use crate::application::ports::clients::{
-    authorizer::Authorizer, compute_agent::ComputeAgent, diffusions::DiffusionClient,
+    authorizer::Authorizer, diffusions::DiffusionClient,
     inference_model_provider::InferenceModelProvider, notification::NotificationClient,
     raws::RawsClient, refiner::RefinerClient, storage::StorageClient, translator::TranslatorClient,
 };
@@ -37,10 +37,6 @@ pub trait HasNotification {
 // (see the "runtime-chosen A1111 vs ComfyUI" discussion).
 pub trait HasDiffusion {
     fn diffusion(&self) -> Box<dyn DiffusionClient>;
-}
-
-pub trait HasComputeAgent {
-    fn agent(&self) -> Box<dyn ComputeAgent>;
 }
 
 pub trait HasCivitai {

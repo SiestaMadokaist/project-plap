@@ -1,4 +1,4 @@
-use crate::application::ports::clients::diffusions::DiffusionClient;
+use crate::application::ports::clients::diffusions::{DiffusionClient, PromptId, PromptStatus};
 use domain::{errors::DomainError, storyboard};
 use pkg::comfy;
 
@@ -14,12 +14,17 @@ impl A1111 {
 
 #[async_trait::async_trait(?Send)]
 impl DiffusionClient for A1111 {
-    async fn generate(
+    async fn submit(
         &self,
+        _id: &PromptId,
         _params: &storyboard::prepared::Prepared,
         _workflow: &Option<comfy::workflow::api::ExportApi>,
     ) -> Result<(), DomainError> {
         let _ = &self.base_url;
+        Err(DomainError::NotImplemented)
+    }
+
+    async fn status(&self, _id: &PromptId) -> Result<PromptStatus, DomainError> {
         Err(DomainError::NotImplemented)
     }
 }

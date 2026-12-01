@@ -1,5 +1,5 @@
 use crate::application::{
-    ports::repository::agent_command::AgentCommandRepository,
+    ports::repository::{agent_command::AgentCommandRepository, error::RepositoryError},
     usecases::agent::command_handler::{
         CommandHandler, CommandHandlerClients, CommandHandlerRepos,
     },
@@ -22,29 +22,40 @@ impl<'a, R: CommandHandlerRepos, C: CommandHandlerClients> CommandQ<'a, R, C> {
         }
     }
 
-    async fn on_interval(&self) -> anyhow::Result<()> {
+    /// takes one step of the most urgent unfinished command.
+    pub async fn on_interval(&self) -> anyhow::Result<()> {
         let loader = self.repos.agent_command();
         // load 1 at a time, so that if priority is changed, the effect immediately applied
         // even if the task only partially done.
-        let in_progress = loader.by_stage(CommandStage::InProgress, 1).await?;
-        if !in_progress.is_empty() {
-            tracing::info!("found {} in progress command", in_progress.len());
-        }
         // "lowest" priority score first
         // lowest mean earliest being put...
         // or, just some command with higher urgency.
-        for command in in_progress.into_iter() {
-            let mut handler = CommandHandler::new(self.repos, self.clients, command);
-            handler.exec().await?;
+        let listed = loader.by_stage(CommandStage::InProgress, 1).await?;
+        let Some(listed) = listed.into_iter().next() else {
+            return Ok(());
+        };
+        // the index behind `by_stage` lags behind writes: read the command itself
+        // so that a finished task is never run again.
+        let command = match loader.get(&listed.action_id).await {
+            Ok(command) => command,
+            Err(RepositoryError::NotFound(_)) => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        if !matches!(command.stage, CommandStage::InProgress) {
+            return Ok(());
         }
+        let mut handler = CommandHandler::new(self.repos, self.clients, command);
+        handler.exec().await?;
         Ok(())
     }
 
-    pub async fn run(&self) -> anyhow::Result<()> {
+    /// never returns: an error leaves the command queued for the next round.
+    pub async fn run(&self) {
         loop {
-            let interval = &self.interval;
-            tokio::time::sleep(interval.to_duration()).await;
-            self.on_interval().await?;
+            tokio::time::sleep(self.interval.to_duration()).await;
+            if let Err(e) = self.on_interval().await {
+                tracing::warn!("queue step failed, will retry: {e:#}");
+            }
         }
     }
 }

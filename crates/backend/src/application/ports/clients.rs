@@ -1,5 +1,4 @@
 pub mod authorizer;
-pub mod compute_agent;
 pub mod container;
 pub mod diffusions;
 pub mod inference_model_provider;

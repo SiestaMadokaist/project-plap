@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use backend::trigger::{commandq::CommandQ, output_listener::NewOutputListener};
+use backend::trigger::commandq::CommandQ;
 use pkg::id::TraceId;
 
 mod bootstrap;
@@ -22,7 +22,6 @@ async fn main() -> anyhow::Result<()> {
     }
     let config = aws_config::from_env().load().await;
     let dynamo = aws_sdk_dynamodb::Client::new(&config);
-    let watch_dir = env.watch_dir.clone();
     let repos = EC2DiffusionRepo::arc(&dynamo, env.stage());
     let base_clients = EC2DiffusionClients::new(&env, &config);
     let uid = uuid::Uuid::new_v4();
@@ -34,10 +33,6 @@ async fn main() -> anyhow::Result<()> {
         repos.as_ref(),
         pkg::types::time::Second(1),
     );
-    let blacklists = &env.blacklist_tags();
-    // let blacklists = env.blacklist_tags();
-    let output_listener =
-        NewOutputListener::new(clients.as_ref(), repos.as_ref(), watch_dir, blacklists);
-    tokio::try_join!(queue_handler.run(), output_listener.run())?;
+    queue_handler.run().await;
     Ok(())
 }

@@ -3,15 +3,14 @@ use std::sync::Arc;
 use aws_sdk_dynamodb::Client;
 
 use backend::{
-    application::ports::repository::container::{HasAgentCommand, HasPromptHistory},
+    application::ports::repository::container::HasAgentCommand,
     constant::ddb::DDBTable::{self},
-    infras::repos::{dynamo::agent_command::DDBAgentCommandRepository, prompts::PromptRepository},
+    infras::repos::dynamo::agent_command::DDBAgentCommandRepository,
 };
 use pkg::enums::stage::Stage;
 
 pub struct EC2DiffusionRepo {
     agent_command: DDBAgentCommandRepository,
-    prompt: PromptRepository,
 }
 
 impl EC2DiffusionRepo {
@@ -25,7 +24,6 @@ impl EC2DiffusionRepo {
                 client.clone(),
                 DDBTable::AgentCommands.table_name(stage),
             ),
-            prompt: PromptRepository::default(),
         }
     }
 }
@@ -34,12 +32,5 @@ impl HasAgentCommand for EC2DiffusionRepo {
     type AgentCommand = DDBAgentCommandRepository;
     fn agent_command(&self) -> &Self::AgentCommand {
         &self.agent_command
-    }
-}
-
-impl HasPromptHistory for EC2DiffusionRepo {
-    type PromptHistory = PromptRepository;
-    fn prompt(&self) -> &Self::PromptHistory {
-        &self.prompt
     }
 }
