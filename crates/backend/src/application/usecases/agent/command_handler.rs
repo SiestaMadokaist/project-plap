@@ -122,7 +122,7 @@ impl<'a, R: CommandHandlerRepos, C: CommandHandlerClients> CommandHandler<'a, R,
     pub async fn exec(&mut self) -> Result<CommandStage, DomainError> {
         let action = &self.params.action;
         match action {
-            Action::Inference(batch) => self.handle_inference(batch).await,
+            Action::InferenceT2I(batch) => self.handle_inference(batch).await,
             Action::Network(arg) => self.handle_network(arg).await,
             Action::Compute(_) => self.handle_unsupported().await,
         }

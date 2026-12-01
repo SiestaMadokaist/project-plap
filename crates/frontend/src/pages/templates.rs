@@ -17,7 +17,7 @@ use domain::{
     storage::{StorageBucket, StoragePath},
     storyboard::{
         draft::Draft,
-        inference::{InferenceArgs, I2V, T2I},
+        inference::{InferenceArgs, Medium, I2V, T2I},
         storyline::{Storyline, StorylineId, StorylineType},
     },
 };
@@ -237,13 +237,15 @@ impl Doc {
 
     /// Marks scene `key` as refining and returns the prompt to send. `None` if
     /// there is nothing to send or it's already being refined.
-    fn start_refine(&mut self, key: usize) -> Option<Compiled> {
-        let original = self.scene(key)?.evaluated.as_ref()?.original.clone();
+    fn start_refine(&mut self, key: usize) -> Option<(Compiled, Medium)> {
+        let draft = self.scene(key)?;
+        let medium = draft.args.medium();
+        let original = draft.evaluated.as_ref()?.original.clone();
         if original.0.trim().is_empty() || !self.refining.insert(key) {
             return None;
         }
         self.errors.remove(&key);
-        Some(original)
+        Some((original, medium))
     }
 
     fn finish_refine(
@@ -303,10 +305,10 @@ impl Doc {
 /// Sends scene `key`'s evaluated prompt to the refiner and stores the reply as
 /// `refined`. Safe to outlive the page.
 async fn refine_scene(doc: RwSignal<Doc>, api: WorkerApi, key: usize) {
-    let Some(original) = doc.try_update(|d| d.start_refine(key)).flatten() else {
+    let Some((original, medium)) = doc.try_update(|d| d.start_refine(key)).flatten() else {
         return;
     };
-    let reply = api.refine(original.clone()).await.map(|r| r.prompt);
+    let reply = api.refine(original.clone(), medium).await.map(|r| r.prompt);
     doc.try_update(|d| d.finish_refine(key, &original, reply));
 }
 

@@ -1,7 +1,7 @@
 //! Calls served by the worker. It still shares the API's URL, but is kept apart
 //! from [`super::plap`] because it will stop running on AWS Lambda.
 
-use domain::errors::DomainError;
+use domain::{errors::DomainError, storyboard::inference::Medium};
 use dto::{resources::refiner, response::Response};
 use gloo_net::http::Request;
 use pkg::{auth::claims::JWT, prompt::base::Compiled, types::strings::URL};
@@ -17,10 +17,14 @@ impl WorkerApi {
         Self { auth, host }
     }
 
-    /// Turn an evaluated scene into an image prompt. Slow: the backend waits on
-    /// an LLM.
-    pub async fn refine(&self, scene: Compiled) -> Result<refiner::RefineResponse, DomainError> {
-        let payload = refiner::RefinePayload { scene };
+    /// Turn an evaluated scene into a prompt for `medium`. Slow: the backend
+    /// waits on an LLM.
+    pub async fn refine(
+        &self,
+        scene: Compiled,
+        medium: Medium,
+    ) -> Result<refiner::RefineResponse, DomainError> {
+        let payload = refiner::RefinePayload { scene, medium };
         let url = self.host.e("/refiner/refine");
         let builder = Request::post(&url.0)
             .json(&payload)

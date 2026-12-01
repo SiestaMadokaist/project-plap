@@ -156,7 +156,7 @@ impl CommandDomain {
             priority,
             stage: CommandStage::InProgress,
             created_at: now,
-            action: Action::Inference(InferenceBatch { tasks }),
+            action: Action::InferenceT2I(InferenceBatch { tasks }),
             progress,
         })
     }
@@ -181,7 +181,8 @@ impl CommandDomain {
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(tag = "action", content = "data", rename_all = "lowercase")]
 pub enum Action {
-    Inference(InferenceBatch),
+    InferenceT2I(InferenceBatch),
+    // InferenceI2V(InferenceBatch),
     Network(NetworkArgs),
     Compute(ComputeArgs),
 }

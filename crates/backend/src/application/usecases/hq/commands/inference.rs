@@ -100,7 +100,7 @@ mod tests {
             .expect_insert_new()
             .times(1)
             .withf(|command| {
-                matches!(&command.action, Action::Inference(args) if args.tasks.len() == 2)
+                matches!(&command.action, Action::InferenceT2I(args) if args.tasks.len() == 2)
             })
             .returning(|command| Ok(command.action_id));
         let repos = MockRepos { agent_command };
