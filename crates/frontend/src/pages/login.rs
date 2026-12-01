@@ -11,7 +11,9 @@ use pkg::{
 };
 use wasm_bindgen_futures::spawn_local;
 
-use crate::{api::auth::AuthApi, env::ENV, session, wallet};
+use crate::{
+    api::auth::AuthApi, components::page_title::use_page_title, env::ENV, session, wallet,
+};
 
 /// How long a requested challenge/session may span. Must sit under the server's
 /// `AUTH_SESSION_TTL`; the exact value only matters for the server's sanity checks.
@@ -84,6 +86,7 @@ async fn authenticate(step: RwSignal<Step>) -> Result<JWT, String> {
 
 #[component]
 pub fn Login(set_session: WriteSignal<Option<JWT>>) -> impl IntoView {
+    use_page_title(|| "Sign in · Project-Plap".to_string());
     let step = RwSignal::new(Step::Idle);
     let pending = RwSignal::new(false);
     let error = RwSignal::new(Option::<String>::None);

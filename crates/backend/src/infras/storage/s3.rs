@@ -15,7 +15,7 @@ use tokio::process::Command;
 // #[cfg(feature = "datatransfer")]
 use tokio::sync::OnceCell;
 
-use crate::application::ports::clients::storage::StorageClient;
+use crate::application::ports::clients::storage::{PresignedPut, StorageClient};
 use domain::{
     commands::compute::ComputeRegion,
     errors::DomainError,
@@ -374,21 +374,35 @@ impl StorageClient for S3Storage {
         path: &StoragePath,
         size: u64,
         ttl: std::time::Duration,
-    ) -> Result<String, DomainError> {
+    ) -> Result<PresignedPut, DomainError> {
         let config = aws_sdk_s3::presigning::PresigningConfig::expires_in(ttl)
             .map_err(|e| DomainError::Serialize(e.to_string()))?;
         let length = i64::try_from(size).map_err(|e| DomainError::Serialize(e.to_string()))?;
-        let req = self
+        let mut builder = self
             .client
             .put_object()
             .bucket(&self.bucket)
             .key(self.key(path))
             // signed into the url, so S3 refuses any other body size
-            .content_length(length)
+            .content_length(length);
+        if let Some(acl) = &self.acl {
+            // signed as a header: the uploader must send it, and can't pick another
+            builder = builder.acl(acl.clone());
+        }
+        let req = builder
             .presigned(config)
             .await
             .map_err(|e| DomainError::Disconnected(e.to_string()))?;
-        Ok(req.uri().to_string())
+        // the client sets these two itself, from the url and the body
+        let headers = req
+            .headers()
+            .filter(|(name, _)| !matches!(*name, "host" | "content-length"))
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect();
+        Ok(PresignedPut {
+            url: req.uri().to_string(),
+            headers,
+        })
     }
 
     fn public_url(&self, path: &StoragePath) -> String {
@@ -560,6 +574,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn presigned_put_signs_the_acl() -> Result<(), DomainError> {
+        let config = SdkConfig::builder()
+            .behavior_version(aws_config::BehaviorVersion::latest())
+            .credentials_provider(aws_sdk_s3::config::SharedCredentialsProvider::new(
+                aws_sdk_s3::config::Credentials::new("key", "secret", None, None, "test"),
+            ))
+            .build();
+        let storage = S3Storage::new(
+            config,
+            ComputeRegion::AWSUsEast1,
+            "test-bucket".into(),
+            "models/".into(),
+            "models/".into(),
+            100,
+            Some(ObjectCannedAcl::PublicRead),
+        );
+        let put = storage
+            .presigned_put(
+                &StoragePath("uploads/x".into()),
+                42,
+                std::time::Duration::from_secs(60),
+            )
+            .await?;
+        println!("{put:?}");
+        assert!(put.url.contains("x-amz-acl"));
+        assert_eq!(
+            put.headers,
+            vec![("x-amz-acl".to_string(), "public-read".to_string())]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn presigned_put_signs_the_content_length() -> Result<(), DomainError> {
         let config = SdkConfig::builder()
             .behavior_version(aws_config::BehaviorVersion::latest())
@@ -583,7 +630,8 @@ mod tests {
                 std::time::Duration::from_secs(60),
             )
             .await?;
-        println!("{url}");
+        println!("{url:?}");
+        let url = url.url;
         assert!(url.contains("X-Amz-SignedHeaders=content-length%3Bhost"));
         // a checksum computed over the (empty) presign-time body would break every upload
         assert!(!url.to_lowercase().contains("checksum"));

@@ -14,8 +14,9 @@ use std::env;
 pub struct ApiEnv {
     stage: String,
     sanity_run: String,
+    is_lambda: String,
 
-    /// `host:port` the HTTP server binds to.
+    /// `host:port` the HTTP server binds to (ignored on lambda).
     pub bind_addr: String,
     /// Allowed browser origin for CORS (the frontend). Unset = any origin (local dev).
     pub cors_origin: Option<String>,
@@ -54,6 +55,7 @@ impl ApiEnv {
     pub fn from_env() -> Self {
         Self {
             sanity_run: var_or("SANITY_RUN", "false"),
+            is_lambda: var_or("IS_LAMBDA", "false"),
             stage: env::var("STAGE").expect("stage must be set"),
 
             bind_addr: var_or("BIND_ADDR", "0.0.0.0:3000"),
@@ -107,6 +109,11 @@ impl ApiEnv {
 
     pub fn sanity_run(&self) -> bool {
         self.sanity_run == "true"
+    }
+
+    /// serve api gateway events through the lambda runtime, instead of a TCP port.
+    pub fn is_lambda(&self) -> bool {
+        self.is_lambda == "true"
     }
 
     pub fn stage(&self) -> Stage {

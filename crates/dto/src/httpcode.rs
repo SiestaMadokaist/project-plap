@@ -10,6 +10,8 @@ pub(crate) fn code(e: &DomainError) -> u16 {
         DomainError::ValidationError(_) => 403,
         DomainError::Prerequisite(_) => 412,
         DomainError::RateLimited => 429,
+        // try again once the queue is empty: not an outage, so not a 5xx
+        DomainError::GPUInUse => 409,
 
         // --- something failed on our side (5xx) ---
         DomainError::Unhandled => 500,

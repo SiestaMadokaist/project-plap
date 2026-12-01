@@ -63,7 +63,7 @@ make build-api    # build/package/deploy just api, skipping ws/cron (still WIP p
 make package-api
 make deploy-api
 
-make run-api      # axum server for api on http://localhost:3000 (BIND_ADDR to change)
+make run-api      # axum server for api on http://localhost:3000 (BIND_ADDR to change; IS_LAMBDA=true serves api gateway events instead, set in the deployed `envs/.env.api`)
 make invoke-api   # invoke api locally with /tmp/api.json
 make invoke-ws    # invoke ws locally with events/ws.json
 make invoke-cron  # invoke cron locally with events/cron.json
@@ -115,6 +115,18 @@ terraform/
 - Generated files stay in ComfyUI's output folder; the worker doesn't upload them.
 - Copies models from / to S3 using the `datatransfer` feature described above.
 - Reads `envs/.env.trusted`. `make watch-trusted` (also part of `make pm2`) rebuilds and restarts it on source changes.
+
+## External worker
+
+`worker-external` (`crates/worker_external`) runs next to the GPU machine, which isn't fully trusted: it has **no AWS crates and no AWS keys**. It only logs in to the API with a wallet and uploads through URLs the API signs.
+
+- Watches `WATCH_DIR` (subfolders included) for `png`, `jpg`, `jpeg`, `webp`, `mp4`. Files already there at startup are ignored.
+- A file is uploaded only after its size and modification time stay unchanged for `SETTLE_SECONDS` (default 5), and is re-checked right before reading.
+- For `mp4`, `png` and `webp` the content must also be complete, however long the file has been idle (e.g. a writer waiting for its turn on a shared GPU): a png needs its `IEND` chunk, a webp its declared size, an mp4 its top level boxes ending exactly at the end of the file with a `moov` index. A file that fails the check is logged once and looked at again every second. `jpg`/`jpeg` only get the settle rule.
+- Logs in with the wallet (`/users/challenge`, `/users/login`), asks `/hq/upload/presign`, then `PUT`s the file with the headers the API signed. It refuses to upload unless `x-amz-acl: public-read` is among them, so every upload is public.
+- Failed uploads retry up to 5 times; an expired session logs in again.
+- Env (`envs/.env.external`): `PLAP_API_BASE`, `WATCH_DIR`, `WALLET_PRIVKEY` (use a throwaway wallet), optional `UPLOAD_PREFIX` (default `outputs`), `SETTLE_SECONDS`. `make watch-external` runs it.
+- The output bucket must have ACLs enabled (not "bucket owner enforced") for `public-read` to work.
 
 ## Trying the API with Bruno
 

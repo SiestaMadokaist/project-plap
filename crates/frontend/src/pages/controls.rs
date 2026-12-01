@@ -10,7 +10,12 @@ use pkg::{auth::claims::JWT, types::strings::URL};
 use wasm_bindgen::JsValue;
 use wasm_bindgen_futures::spawn_local;
 
-use crate::{api::plap::PlapApi, components::account::Account, env::ENV, session};
+use crate::{
+    api::plap::PlapApi,
+    components::{account::Account, page_title::use_page_title},
+    env::ENV,
+    session,
+};
 
 /// Every region an EC2 engine may be configured for — see
 /// `domain::commands::compute::ComputeRegion`. No enumeration helper exists on
@@ -963,6 +968,7 @@ fn ComputePanel(api: PlapApi, set_session: WriteSignal<Option<JWT>>) -> impl Int
 
 #[component]
 pub fn Controls(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView {
+    use_page_title(|| "Controls · Project-Plap".to_string());
     let account = jwt.clone();
     let api = PlapApi::new(
         jwt,
@@ -987,7 +993,7 @@ pub fn Controls(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVie
                         "Controls"
                     </a>
                     <a class="ghost-btn" href="/hq/templates">
-                        "Templates"
+                        "Storyboard"
                     </a>
                 </nav>
                 <Account jwt=account set_session />

@@ -1,0 +1,35 @@
+info:
+  name: List uploads
+  type: http
+  seq: 2
+
+http:
+  method: POST
+  url: "{{baseUrl}}/hq/upload/list"
+  body:
+    type: json
+    data: |-
+      {
+        "username": "dash-worker",
+        "date": "2026-12-03"
+      }
+  auth:
+    type: bearer
+    token: "{{token}}"
+
+runtime:
+  variables:
+    - name: token
+      value: eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJ1c2VybmFtZSI6ImZyb250ZW5kLXJlZCIsInN1YiI6IjB4YWMxN2MxM2U1ZmZiNmE3NDQzNjFhNWUxNzRhZjVhZTFhODMzM2ZkYiIsImlhdCI6MTc5NjI3NTQwMiwiZXhwIjoxNzk2MzYxODAyfQ.FmYvGPmW0YtqsQsREwoYVTZ6vTpJwxXh6Ln1B90pxIU
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: true
+
+docs: |-
+  Every file uploaded by `username` on `date` (`YYYY-MM-DD`, UTC), in any folder under that day.
+  Oldest first: stored names start with their upload time.
+  Any logged-in user can list any username. S3 returns at most 1000 keys per call.

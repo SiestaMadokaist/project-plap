@@ -53,7 +53,8 @@ impl StaticClients {
                 env.output_rootdir.clone(),
                 "/tmp/".into(),
                 MAX_SIZE,
-                None,
+                // uploads signed through this storage are public
+                Some(aws_sdk_s3::types::ObjectCannedAcl::PublicRead),
             ),
             model_storage: S3Storage::new(
                 config.clone(),

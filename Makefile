@@ -13,7 +13,7 @@ API_URL                  = $(shell cd terraform && terraform output -raw api_url
 
 .PHONY: all verify check lint fmt test typos build package plan deploy run run-api watch-api \
         invoke-api invoke-ws invoke-cron tf-init clean \
-        build-api package-api deploy-api watch-trusted frontend-serve frontend-build frontend-deploy \
+        build-external build-api package-api deploy-api watch-trusted frontend-serve frontend-build frontend-deploy \
         coverage coverage-summary coverage-lcov dynamo dynamo-tables pm2 pm2-stop
 
 all: verify build
@@ -84,8 +84,20 @@ package-api: build-api
 	zip -j $(DIST_DIR)/api.zip target/lambda/api/bootstrap $(ENV_DIR)/.env.api
 
 # for now deprecated because the migration from direct aws lambda logic to axum-server
-# deploy-api: package-api
-# 	cd terraform && terraform apply -target=aws_lambda_function.api -auto-approve $(TF_VARS)
+deploy-api: package-api
+	cd terraform && terraform apply -target=aws_lambda_function.api -auto-approve $(TF_VARS)
+
+# --- external worker: a plain binary for the GPU machine, uploaded to S3 by hand ---
+# Built for this machine's OS/arch (use `make build-external EXTERNAL_TARGET=<triple>` to
+# cross-build, the target must be installed: `rustup target add <triple>`).
+
+EXTERNAL_TARGET ?=
+
+build-external:
+	cargo build -p worker-external --release $(if $(EXTERNAL_TARGET),--target $(EXTERNAL_TARGET))
+	mkdir -p $(DIST_DIR)
+	cp target/$(if $(EXTERNAL_TARGET),$(EXTERNAL_TARGET)/)release/worker-external $(DIST_DIR)/worker-external
+	@echo "built: $(DIST_DIR)/worker-external ($$(du -h $(DIST_DIR)/worker-external | cut -f1))"
 
 # --- frontend (Leptos CSR, requires: cargo install trunk) ---
 
@@ -136,6 +148,9 @@ watch-api:
 
 watch-trusted:
 	ENV_PATH=$(ENV_DIR)/.env.trusted cargo watch -w crates -w Cargo.toml -x 'run -p backend --features datatransfer --bin worker-trusted'
+
+watch-external:
+	ENV_PATH=$(ENV_DIR)/.env.external cargo watch -w crates -w Cargo.toml -x 'run -p worker-external'
 
 # dynamo + watch-api + watch-trusted + frontend-serve in the background (requires: npm i -g pm2).
 # Safe to re-run: it restarts them. Follow output with `pm2 logs`.
