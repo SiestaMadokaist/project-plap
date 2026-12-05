@@ -18,7 +18,7 @@ use pkg::{
     },
 };
 
-#[derive(Debug, Serialize, Deserialize, Clone, Copy)]
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq)]
 pub enum CommandStage {
     #[serde(rename = "in_progress")]
     InProgress,

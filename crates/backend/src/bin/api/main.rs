@@ -55,8 +55,13 @@ async fn main() -> Result<(), Error> {
         .merge(authorized)
         .layer(cors(env)?)
         .with_state(state);
-    let listener = tokio::net::TcpListener::bind(&env.bind_addr).await?;
-    tracing::info!("listening on {}", env.bind_addr);
-    axum::serve(listener, app).await?;
+    if env.is_lambda() {
+        tracing::info!("serving api gateway events");
+        lambda_http::run(app).await?;
+    } else {
+        let listener = tokio::net::TcpListener::bind(&env.bind_addr).await?;
+        tracing::info!("listening on {}", env.bind_addr);
+        axum::serve(listener, app).await?;
+    }
     Ok(())
 }

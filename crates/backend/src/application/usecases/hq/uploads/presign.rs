@@ -2,7 +2,10 @@ use std::time::Duration;
 
 use domain::{ctx::Context, errors::DomainError, storage::StoragePath};
 use dto::resources::uploads::{PresignUploadPayload, PresignUploadResponse};
-use pkg::{macros::trait_clients, types::time::TimestampMS};
+use pkg::{
+    macros::trait_clients,
+    types::{strings::Filename, time::TimestampMS},
+};
 
 use crate::application::ports::{
     clients::{container::HasOutputStorage, storage::StorageClient},
@@ -10,6 +13,8 @@ use crate::application::ports::{
 };
 
 const MAX_UPLOAD_SIZE: u64 = 20 * 1024 * 1024;
+/// longest extension kept from the client's file name
+const MAX_EXTENSION: usize = 8;
 /// only has to cover the start of the upload, not its whole duration
 const URL_TTL: Duration = Duration::from_secs(5 * 60);
 
@@ -53,30 +58,60 @@ impl<'a, C: PresignClients> PresignUploadSvc<'a, C> {
         Ok(())
     }
 
-    /// `<username>/<date>/<path>`
-    fn store_path(&self) -> Result<StoragePath, DomainError> {
+    /// `<username>/<date>/<prefix>/<timestamp ms>-<random>.<extension>`
+    ///
+    /// The name is the server's: the client's file name only lends its extension, so a
+    /// client can neither overwrite an earlier upload nor guess another's path. The
+    /// timestamp leads, so listing a folder gives the uploads in the order they came.
+    fn store_path(&self, id: uuid::Uuid) -> Result<StoragePath, DomainError> {
         let auth = self
             .ctx
             .auth()
             .ok_or(DomainError::NotAllowed("unauthorized".into()))?;
         let date_string = self.now.to_datestring().unwrap_or("UNKNOWN-DATE".into());
         let prefix = &self.payload.prefix;
-        let path = prefix.file(&self.payload.filename);
+        let name = random_name(&self.payload.filename, self.now, id);
+        let path = prefix.file(&name);
         let s = format!("{}/{}/{}", auth.username, date_string, path);
         Ok(StoragePath(s))
     }
 }
 
+/// `<timestamp ms>-<id>.<extension of the client's name>`; no extension if it has none, or
+/// a strange one. The timestamp is zero padded, so names sort by time as plain text.
+fn random_name(client_name: &Filename, now: TimestampMS, id: uuid::Uuid) -> Filename {
+    let extension = client_name
+        .0
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+        .filter(|ext| {
+            (1..=MAX_EXTENSION).contains(&ext.len())
+                && ext.chars().all(|c| c.is_ascii_alphanumeric())
+        });
+    let stem = format!("{:013}-{id}", now.0);
+    let name = match extension {
+        Some(ext) => format!("{stem}.{ext}"),
+        None => stem,
+    };
+    Filename::try_from(name).expect("a uuid and an alphanumeric extension are a valid filename")
+}
+
 impl<C: PresignClients> UsecaseAPI<PresignUploadResponse> for PresignUploadSvc<'_, C> {
     async fn exec(&self) -> Result<PresignUploadResponse, DomainError> {
         self.assert_size()?;
-        let path = self.store_path()?;
-        let url = self
+        let path = self.store_path(uuid::Uuid::new_v4())?;
+        let put = self
             .clients
             .output_storage()
             .presigned_put(&path, self.payload.size, URL_TTL)
             .await?;
-        Ok(PresignUploadResponse { url, path })
+        let public_url = self.clients.output_storage().public_url(&path);
+        Ok(PresignUploadResponse {
+            url: put.url,
+            headers: put.headers.into_iter().collect(),
+            public_url,
+            path,
+        })
     }
 }
 
@@ -89,7 +124,7 @@ mod tests {
         types::time::Timestamp,
     };
 
-    use crate::application::ports::clients::storage::MockStorageClient;
+    use crate::application::ports::clients::storage::{MockStorageClient, PresignedPut};
 
     use super::*;
 
@@ -139,15 +174,76 @@ mod tests {
         let mut storage = MockStorageClient::new();
         storage
             .expect_presigned_put()
-            .withf(|path, size, _| {
-                path.0 == "alice/2026-11-30/output/photo.jpg" && *size == MAX_UPLOAD_SIZE
-            })
+            .withf(|path, size, _| is_random_jpg(&path.0) && *size == MAX_UPLOAD_SIZE)
             .once()
-            .returning(|_, _, _| Ok("signed".into()));
+            .returning(|_, _, _| {
+                Ok(PresignedPut {
+                    url: "signed".into(),
+                    headers: vec![("x-amz-acl".into(), "public-read".into())],
+                })
+            });
+        storage
+            .expect_public_url()
+            .returning(|path| format!("https://cdn/{path}"));
 
         let response = exec(&Clients(storage), &authorized(), MAX_UPLOAD_SIZE).await?;
         assert_eq!(response.url, "signed");
-        assert_eq!(response.path.0, "alice/2026-11-30/output/photo.jpg");
+        assert_eq!(response.headers["x-amz-acl"], "public-read");
+        assert!(is_random_jpg(&response.path.0), "{}", response.path);
+        assert_eq!(
+            response.public_url,
+            format!("https://cdn/{}", response.path)
+        );
+        Ok(())
+    }
+
+    /// `alice/2026-11-30/output/<NOW ms>-<uuid>.jpg`, whatever the uuid
+    fn is_random_jpg(path: &str) -> bool {
+        let name = path.strip_prefix("alice/2026-11-30/output/");
+        name.and_then(|n| n.strip_suffix(".jpg"))
+            .and_then(|n| n.strip_prefix(&format!("{:013}-", NOW.0)))
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+    }
+
+    #[test]
+    fn name_keeps_only_a_sane_extension() {
+        let id = uuid::Uuid::nil();
+        let name = |s: &str| random_name(&s.to_string().try_into().unwrap(), TimestampMS(42), id).0;
+        let nil = format!("0000000000042-{id}");
+        assert_eq!(name("My Photo.PNG"), format!("{nil}.png"));
+        assert_eq!(name("a.tar.gz"), format!("{nil}.gz"));
+        assert_eq!(name("noext"), nil);
+        assert_eq!(name("trailing."), nil);
+        assert_eq!(name("a.waytoolongextension"), nil);
+        assert_eq!(name("a. x"), nil);
+    }
+
+    #[test]
+    fn names_sort_by_time() {
+        let file: Filename = "a.png".to_string().try_into().unwrap();
+        let at = |ms| random_name(&file, TimestampMS(ms), uuid::Uuid::new_v4()).0;
+        // a later upload sorts after, even across a digit count change and a lower uuid
+        assert!(at(999) < at(1_000));
+        assert!(at(1_795_996_800_000) < at(1_795_996_800_001));
+    }
+
+    #[tokio::test]
+    async fn two_uploads_of_the_same_file_get_different_paths() -> Result<(), DomainError> {
+        let mut storage = MockStorageClient::new();
+        storage
+            .expect_presigned_put()
+            .times(2)
+            .returning(|_, _, _| {
+                Ok(PresignedPut {
+                    url: "signed".into(),
+                    headers: vec![],
+                })
+            });
+        storage.expect_public_url().returning(|path| path.0.clone());
+        let clients = Clients(storage);
+        let first = exec(&clients, &authorized(), 1).await?;
+        let second = exec(&clients, &authorized(), 1).await?;
+        assert_ne!(first.path.0, second.path.0);
         Ok(())
     }
 

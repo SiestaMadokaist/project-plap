@@ -39,8 +39,16 @@ impl UploadApi {
         let size = file.size() as u64;
         let signed = self.presign(size, prefix, filename).await?;
 
-        // no `Authorization` header: the signature in the url is the permission
-        let response = Request::put(&signed.url)
+        // no `Authorization` header: the signature in the url is the permission.
+        // The signature also covers the headers the API asked for (such as the
+        // ACL), so a request without them is refused.
+        let request = signed
+            .headers
+            .iter()
+            .fold(Request::put(&signed.url), |request, (name, value)| {
+                request.header(name, value)
+            });
+        let response = request
             .body(file)
             .map_err(|x| DomainError::Serialize(x.to_string()))?
             .send()

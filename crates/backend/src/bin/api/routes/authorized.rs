@@ -9,7 +9,7 @@ use backend::application::{
                 list_command::ListCommand,
             },
             models::{list::GetListSvc, preview::PreviewSvc},
-            uploads::presign::PresignUploadSvc,
+            uploads::{list::ListUploadsSvc, presign::PresignUploadSvc},
         },
         refiner::refine::RefineSvc,
         template::{
@@ -39,6 +39,7 @@ pub fn router() -> Router<AppState> {
         .route(&R::TemplateDelete.to_string(), post(template_delete))
         .route(&R::TemplateRead.to_string(), post(template_read))
         .route(&R::HQUploadPresign.to_string(), post(upload_presign))
+        .route(&R::HQUploadList.to_string(), post(upload_list))
         .route(&R::Refine.to_string(), post(refine))
 }
 
@@ -121,7 +122,16 @@ async fn upload_presign(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): 
     )
 }
 
+async fn upload_list(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(ListUploadsSvc::new(&clients, p.try_into()?).exec().await)
+}
+
 async fn refine(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
     let clients = app.clients.start(&ctx);
-    reply(RefineSvc::new(&clients, p.try_into()?).exec().await)
+    reply(
+        RefineSvc::new(app.repos.as_ref(), &clients, p.try_into()?)
+            .exec()
+            .await,
+    )
 }

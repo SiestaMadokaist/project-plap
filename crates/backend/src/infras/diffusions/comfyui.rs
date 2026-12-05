@@ -82,7 +82,7 @@ fn fill(
 
     let mut filled: ExportApi = match workflow {
         // ExportApi isn't Clone: round trip to get our own copy
-        Some(w) => serde_json::from_value(serde_json::to_value(w)?)?,
+        Some(w) => w.clone(),
         None => serde_json::from_str(DEFAULT_WORKFLOW)?,
     };
     if !params.checkpoint.is_empty() {

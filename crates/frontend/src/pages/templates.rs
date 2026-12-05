@@ -50,7 +50,7 @@ use self::{
 use crate::{
     api::{plap::PlapApi, template::TemplateApi, upload::UploadApi, worker::WorkerApi},
     clipboard,
-    components::account::Account,
+    components::{account::Account, page_title::use_page_title},
     debounce::debounced,
     env::ENV,
 };
@@ -75,6 +75,22 @@ fn checkpoint_for(tipe: StorylineType) -> &'static str {
         StorylineType::T2I => "Diving-Anima_v9.0.safetensors",
         StorylineType::I2V => "",
     }
+}
+
+/// The short name of a storyline type, as shown on the page and in the tab.
+fn tipe_label(tipe: StorylineType) -> &'static str {
+    match tipe {
+        StorylineType::T2I => "T2I",
+        StorylineType::I2V => "I2V",
+    }
+}
+
+/// The value of a `data-tipe` attribute, which the styles colour by.
+fn tipe_attr(tipe: Option<StorylineType>) -> Option<&'static str> {
+    tipe.map(|tipe| match tipe {
+        StorylineType::T2I => "t2i",
+        StorylineType::I2V => "i2v",
+    })
 }
 
 /// How a stored workflow is shown: its label if it's a known one, else the path.
@@ -178,6 +194,15 @@ impl Doc {
     fn push(&mut self, draft: Draft) {
         self.storyline.scenes.push(draft);
         self.keys.push(self.next_key);
+        self.next_key += 1;
+    }
+
+    /// Adds `draft` right after scene `key`, which moves the scenes below it down
+    /// by one. Goes last if `key` is gone.
+    fn insert_after(&mut self, key: usize, draft: Draft) {
+        let at = self.position(key).map_or(self.keys.len(), |i| i + 1);
+        self.storyline.scenes.insert(at, draft);
+        self.keys.insert(at, self.next_key);
         self.next_key += 1;
     }
 
@@ -686,6 +711,16 @@ fn SceneRow(
     };
 
     let on_delete = move |_| doc.update(|d| d.remove(scene));
+    // a copy, since the next scene usually only changes a little
+    let on_add_below = move |_| {
+        doc.update(|d| {
+            let draft = d
+                .scene(scene)
+                .cloned()
+                .unwrap_or_else(|| blank_draft(d.storyline.tipe));
+            d.insert_after(scene, draft);
+        });
+    };
 
     // only the handle is draggable, so text in the inputs can still be selected
     let on_drag_start = move |ev: leptos::ev::DragEvent| {
@@ -754,7 +789,7 @@ fn SceneRow(
                 <div class="scene-column">
                     <label class="field-label">"Raw"</label>
                     <textarea
-                        class="panel-input tpl-textarea"
+                        class="panel-input tpl-textarea tpl-raw"
                         prop:value=content
                         on:input=on_content
                         on:keydown=on_shortcut
@@ -787,6 +822,10 @@ fn SceneRow(
                     <ParamEditor label="Scene params" rows on_change=on_params />
                 </div>
             </div>
+
+            <button class="ghost-btn add-below" on:click=on_add_below>
+                {move || number().map(|n| format!("+ Add copy after #{n}"))}
+            </button>
         </li>
     }
 }
@@ -821,8 +860,9 @@ fn StorylineView(
     let on_add = move |_| doc.update(|d| d.push(blank_draft(tipe)));
 
     view! {
-        <section class="panel template-panel">
+        <section class="panel template-panel" data-tipe=tipe_label(tipe).to_lowercase()>
             <header class="panel-head">
+                <span class="tipe-badge">{tipe_label(tipe)}</span>
                 <h2 class="panel-title">{id}</h2>
                 <div class="panel-actions">
                     <span class="tag">
@@ -887,6 +927,21 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
     let library = Library::new(TemplateApi::new(jwt, host));
     library.refresh();
 
+    // the picker is coloured by the type of what's open
+    let picked_tipe = move || {
+        let selected = library.selected.get()?;
+        tipe_attr(library.tipe_of(&selected))
+    };
+
+    // the tab says which kind of storyline is open
+    use_page_title(move || match library.current() {
+        Some((id, doc)) => {
+            let tipe = doc.with(|d| d.storyline.tipe);
+            format!("[{}] {id} · Storyboard", tipe_label(tipe))
+        }
+        None => "Storyboard · Project-Plap".to_string(),
+    });
+
     let new_name = RwSignal::new(String::new());
 
     let on_select = move |ev: leptos::ev::Event| {
@@ -920,19 +975,23 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
                         "Controls"
                     </a>
                     <a class="ghost-btn" href="/hq/templates">
-                        "Templates"
+                        "Storyboard"
                     </a>
                 </nav>
                 <Account jwt=account set_session />
             </header>
 
             <section class="dash-body wide">
-                <h1>"Templates"</h1>
+                <h1>"Storyboard"</h1>
 
                 {move || library.error.get().map(|e| view! { <p class="auth-error">{e}</p> })}
 
                 <div class="tpl-picker">
-                    <select class="panel-input tpl-select" on:change=on_select>
+                    <select
+                        class="panel-input tpl-select"
+                        data-tipe=picked_tipe
+                        on:change=on_select
+                    >
                         <option value="" prop:selected=move || library.selected.get().is_none()>
                             "— choose a storyline —"
                         </option>
@@ -942,9 +1001,11 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
                             children=move |id| {
                                 let value = id.0.clone();
                                 let label = id.0.clone();
+                                let of = id.clone();
                                 view! {
                                     <option
                                         value=value
+                                        data-tipe=move || tipe_attr(library.tipe_of(&of))
                                         prop:selected=move || {
                                             library.selected.get().as_ref() == Some(&id)
                                         }

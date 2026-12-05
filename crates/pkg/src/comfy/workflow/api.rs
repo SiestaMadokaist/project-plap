@@ -20,7 +20,7 @@ pub mod nodes;
 #[derive(Debug, PartialEq, Eq)]
 pub struct MissingNode(pub &'static str);
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct ExportApi {
     client_id: String,
     prompt: HashMap<String, ApiNode>,
