@@ -3,6 +3,7 @@ pub mod app;
 pub mod clipboard;
 pub mod components;
 pub mod debounce;
+pub mod engine;
 pub mod env;
 pub mod pages;
 pub mod session;

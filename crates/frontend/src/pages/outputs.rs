@@ -1,6 +1,9 @@
 //! What the user has generated: pick a day, then go through its files one by one.
 
+use std::time::Duration;
+
 use chrono::NaiveDate;
+use domain::storage::StoragePath;
 use dto::resources::uploads::UploadedFile;
 use leptos::prelude::*;
 use pkg::{auth::claims::JWT, types::strings::URL};
@@ -11,6 +14,8 @@ use web_sys::HtmlElement;
 use crate::{
     api::upload::UploadApi,
     components::{dash_bar::DashBar, page_title::use_page_title},
+    debounce::debounced,
+    engine,
     env::ENV,
 };
 
@@ -19,7 +24,28 @@ use crate::{
 /// folder the worker put it in (it is `outputs` by default).
 const INPUT_FOLDER: &str = "input";
 
+/// How long after the engine reports a job before the list is fetched again, as
+/// the files are stored by the worker a little after it finishes.
+const UPLOAD_DELAY: Duration = Duration::from_secs(3);
+
 const VIDEO_EXTENSIONS: [&str; 5] = ["mp4", "webm", "mov", "m4v", "mkv"];
+
+/// The file that was on show before the list was fetched again.
+struct Previous {
+    path: StoragePath,
+    /// whether it was the newest, in which case a newer one is followed
+    was_last: bool,
+}
+
+/// The position to show once the list is `files`: the same file as before if
+/// it's still there, the newest one otherwise.
+fn landing(previous: Option<&Previous>, files: &[UploadedFile]) -> usize {
+    let last = files.len().saturating_sub(1);
+    match previous {
+        Some(p) if !p.was_last => files.iter().position(|f| f.path == p.path).unwrap_or(last),
+        _ => last,
+    }
+}
 
 /// Whether `file` was generated, rather than uploaded as an input.
 fn is_output(file: &UploadedFile) -> bool {
@@ -73,8 +99,9 @@ pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView
     };
     let is_latest = move |id: u32| latest.try_get_value() == Some(id);
 
-    // Shows `date`, starting from its newest file.
-    let load_files = move |date: NaiveDate| {
+    // Shows `date`. Starts from its newest file, or, given what was on show
+    // before, stays on that file.
+    let load_files = move |date: NaiveDate, previous: Option<Previous>| {
         let id = next_request();
         selected.set(Some(date));
         loading.set(true);
@@ -88,7 +115,7 @@ pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView
                 Ok(listed) => {
                     let generated: Vec<UploadedFile> =
                         listed.into_iter().filter(is_output).collect();
-                    index.try_set(generated.len().saturating_sub(1));
+                    index.try_set(landing(previous.as_ref(), &generated));
                     files.try_set(generated);
                 }
                 Err(e) => {
@@ -100,8 +127,20 @@ pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView
         });
     };
 
-    // Fetches the days, and shows the one that was open (or the newest).
-    let load_dates = move || {
+    // Fetches the days, and shows the one that was open (or the newest). With
+    // `stay`, the file on show stays on show.
+    let load_dates = move |stay: bool| {
+        let previous = if stay {
+            files.with_untracked(|f| {
+                let at = index.get_untracked();
+                f.get(at).map(|file| Previous {
+                    path: file.path.clone(),
+                    was_last: at + 1 >= f.len(),
+                })
+            })
+        } else {
+            None
+        };
         let id = next_request();
         loading.set(true);
         error.set(None);
@@ -118,7 +157,7 @@ pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView
                         .or_else(|| listed.first().copied());
                     dates.try_set(listed);
                     match keep {
-                        Some(date) => load_files(date),
+                        Some(date) => load_files(date, previous),
                         None => {
                             selected.try_set(None);
                             files.try_set(Vec::new());
@@ -133,7 +172,15 @@ pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView
             }
         });
     };
-    load_dates();
+    load_dates(false);
+
+    // the engine says a job is done a moment before its files can be listed
+    let on_engine_output = debounced(UPLOAD_DELAY, move || {
+        if !loading.get_untracked() {
+            load_dates(true);
+        }
+    });
+    engine::on_new_output(ENV.engine, on_engine_output);
 
     let count = move || files.with(Vec::len);
     let has_files = move || count() > 0;
@@ -175,7 +222,7 @@ pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView
             "r" | "R" => {
                 // the same as the button: fetches the days and files again
                 if !loading.get_untracked() {
-                    load_dates();
+                    load_dates(false);
                 }
                 return;
             }
@@ -188,7 +235,7 @@ pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView
 
     let on_date = move |ev: leptos::ev::Event| {
         if let Ok(date) = event_target_value(&ev).parse::<NaiveDate>() {
-            load_files(date);
+            load_files(date, None);
         }
         // a focused dropdown would use the arrow keys to change the day
         if let Some(select) = ev.target().and_then(|t| t.dyn_into::<HtmlElement>().ok()) {
@@ -240,7 +287,7 @@ pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView
                         class="ghost-btn"
                         title="Refresh (R)"
                         disabled=move || loading.get()
-                        on:click=move |_| load_dates()
+                        on:click=move |_| load_dates(false)
                     >
                         {move || if loading.get() { "Loading…" } else { "Refresh" }}
                     </button>
@@ -314,7 +361,7 @@ mod tests {
     use domain::storage::StoragePath;
     use dto::resources::uploads::UploadedFile;
 
-    use super::{is_output, is_video};
+    use super::{is_output, is_video, landing, Previous};
 
     fn file(path: &str) -> UploadedFile {
         UploadedFile {
@@ -339,5 +386,25 @@ mod tests {
         assert!(is_video(&file("a/b/output/1-a.WEBM")));
         assert!(!is_video(&file("a/b/output/1-a.png")));
         assert!(!is_video(&file("a/b/output/mp4")));
+    }
+
+    #[test]
+    fn the_same_file_stays_on_show() {
+        let files =
+            |names: &[&str]| -> Vec<UploadedFile> { names.iter().map(|n| file(n)).collect() };
+        let before = |path: &str, was_last| Previous {
+            path: StoragePath(path.to_string()),
+            was_last,
+        };
+        let now = files(&["u/d/a", "u/d/b", "u/d/c", "u/d/d"]);
+        // a fresh list starts from the newest
+        assert_eq!(landing(None, &now), 3);
+        // a file in the middle stays, whatever is added after it
+        assert_eq!(landing(Some(&before("u/d/b", false)), &now), 1);
+        // the newest follows the newer one
+        assert_eq!(landing(Some(&before("u/d/c", true)), &now), 3);
+        // one that is gone goes to the newest
+        assert_eq!(landing(Some(&before("u/d/x", false)), &now), 3);
+        assert_eq!(landing(None, &[]), 0);
     }
 }

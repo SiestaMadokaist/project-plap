@@ -36,6 +36,7 @@ console_error_panic_hook = "0.1"
 serde = { workspace = true }
 serde_json = { workspace = true }
 chrono = { workspace = true }
+futures-util = { version = "0.3", default-features = false }
 
 [lints]
 workspace = true
