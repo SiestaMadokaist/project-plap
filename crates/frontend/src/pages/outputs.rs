@@ -1,0 +1,410 @@
+//! What the user has generated: pick a day, then go through its files one by one.
+
+use std::time::Duration;
+
+use chrono::NaiveDate;
+use domain::storage::StoragePath;
+use dto::resources::uploads::UploadedFile;
+use leptos::prelude::*;
+use pkg::{auth::claims::JWT, types::strings::URL};
+use wasm_bindgen::JsCast;
+use wasm_bindgen_futures::spawn_local;
+use web_sys::HtmlElement;
+
+use crate::{
+    api::upload::UploadApi,
+    components::{dash_bar::DashBar, page_title::use_page_title},
+    debounce::debounced,
+    engine,
+    env::ENV,
+};
+
+/// The folder (under the user and the day) that uploaded inputs, such as first
+/// frames, are stored in. Everything else on that day was generated, whichever
+/// folder the worker put it in (it is `outputs` by default).
+const INPUT_FOLDER: &str = "input";
+
+/// How long after the engine reports a job before the list is fetched again, as
+/// the files are stored by the worker a little after it finishes.
+const UPLOAD_DELAY: Duration = Duration::from_secs(3);
+
+const VIDEO_EXTENSIONS: [&str; 5] = ["mp4", "webm", "mov", "m4v", "mkv"];
+
+/// The file that was on show before the list was fetched again.
+struct Previous {
+    path: StoragePath,
+    /// whether it was the newest, in which case a newer one is followed
+    was_last: bool,
+}
+
+/// The position to show once the list is `files`: the same file as before if
+/// it's still there, the newest one otherwise.
+fn landing(previous: Option<&Previous>, files: &[UploadedFile]) -> usize {
+    let last = files.len().saturating_sub(1);
+    match previous {
+        Some(p) if !p.was_last => files.iter().position(|f| f.path == p.path).unwrap_or(last),
+        _ => last,
+    }
+}
+
+/// Whether `file` was generated, rather than uploaded as an input.
+fn is_output(file: &UploadedFile) -> bool {
+    // everything but the last segment is a folder
+    let mut folders = file.path.0.rsplit('/').skip(1);
+    !folders.any(|folder| folder == INPUT_FOLDER)
+}
+
+fn is_video(file: &UploadedFile) -> bool {
+    let name = file.path.0.rsplit('/').next().unwrap_or_default();
+    name.rsplit_once('.')
+        .is_some_and(|(_, ext)| VIDEO_EXTENSIONS.iter().any(|v| ext.eq_ignore_ascii_case(v)))
+}
+
+fn file_name(file: &UploadedFile) -> String {
+    file.path
+        .0
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Whether the keyboard focus is somewhere that uses the arrow keys itself.
+fn typing(ev: &leptos::ev::KeyboardEvent) -> bool {
+    let tag = ev
+        .target()
+        .and_then(|target| target.dyn_into::<HtmlElement>().ok())
+        .map(|element| element.tag_name());
+    matches!(tag.as_deref(), Some("INPUT" | "SELECT" | "TEXTAREA"))
+}
+
+#[component]
+pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView {
+    use_page_title(|| "Outputs · Project-Plap".to_string());
+
+    let api = StoredValue::new(UploadApi::new(jwt.clone(), URL(ENV.api_base.into())));
+    let dates = RwSignal::new(Vec::<NaiveDate>::new());
+    let selected = RwSignal::new(None::<NaiveDate>);
+    let files = RwSignal::new(Vec::<UploadedFile>::new());
+    let index = RwSignal::new(0usize);
+    let loading = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
+    // counts the requests, so that a slow reply to an earlier one is dropped
+    let latest = StoredValue::new(0u32);
+
+    let next_request = move || {
+        let id = latest.get_value().wrapping_add(1);
+        latest.set_value(id);
+        id
+    };
+    let is_latest = move |id: u32| latest.try_get_value() == Some(id);
+
+    // Shows `date`. Starts from its newest file, or, given what was on show
+    // before, stays on that file.
+    let load_files = move |date: NaiveDate, previous: Option<Previous>| {
+        let id = next_request();
+        selected.set(Some(date));
+        loading.set(true);
+        error.set(None);
+        spawn_local(async move {
+            let reply = api.get_value().list(date).await;
+            if !is_latest(id) {
+                return;
+            }
+            match reply {
+                Ok(listed) => {
+                    let generated: Vec<UploadedFile> =
+                        listed.into_iter().filter(is_output).collect();
+                    index.try_set(landing(previous.as_ref(), &generated));
+                    files.try_set(generated);
+                }
+                Err(e) => {
+                    files.try_set(Vec::new());
+                    error.try_set(Some(format!("Failed to list {date}: {e}")));
+                }
+            }
+            loading.try_set(false);
+        });
+    };
+
+    // Fetches the days, and shows the one that was open (or the newest). With
+    // `stay`, the file on show stays on show.
+    let load_dates = move |stay: bool| {
+        let previous = if stay {
+            files.with_untracked(|f| {
+                let at = index.get_untracked();
+                f.get(at).map(|file| Previous {
+                    path: file.path.clone(),
+                    was_last: at + 1 >= f.len(),
+                })
+            })
+        } else {
+            None
+        };
+        let id = next_request();
+        loading.set(true);
+        error.set(None);
+        spawn_local(async move {
+            let reply = api.get_value().dates().await;
+            if !is_latest(id) {
+                return;
+            }
+            match reply {
+                Ok(listed) => {
+                    let keep = selected
+                        .get_untracked()
+                        .filter(|date| listed.contains(date))
+                        .or_else(|| listed.first().copied());
+                    dates.try_set(listed);
+                    match keep {
+                        Some(date) => load_files(date, previous),
+                        None => {
+                            selected.try_set(None);
+                            files.try_set(Vec::new());
+                            loading.try_set(false);
+                        }
+                    }
+                }
+                Err(e) => {
+                    error.try_set(Some(format!("Failed to list the days: {e}")));
+                    loading.try_set(false);
+                }
+            }
+        });
+    };
+    load_dates(false);
+
+    // the engine says a job is done a moment before its files can be listed
+    let on_engine_output = debounced(UPLOAD_DELAY, move || {
+        if !loading.get_untracked() {
+            load_dates(true);
+        }
+    });
+    engine::on_new_output(ENV.engine, on_engine_output);
+
+    let count = move || files.with(Vec::len);
+    let has_files = move || count() > 0;
+    // computed here: a `>` inside the view's attributes would end the tag early
+    let at_last = move || index.get() + 1 >= count();
+    let current = move || files.with(|f| f.get(index.get()).cloned());
+    let go = move |to: usize| {
+        let last = count().saturating_sub(1);
+        index.set(to.min(last));
+    };
+
+    // the video on show, when the current file is one
+    let video = NodeRef::<leptos::html::Video>::new();
+
+    // ← and → move through the files, Space plays the video and R refreshes, unless a box
+    // is using the keys
+    window_event_listener(leptos::ev::keydown, move |ev| {
+        if typing(&ev) || ev.ctrl_key() || ev.alt_key() || ev.meta_key() {
+            return;
+        }
+        let to = match ev.key().as_str() {
+            "ArrowLeft" => index.get_untracked().saturating_sub(1),
+            "ArrowRight" => index.get_untracked() + 1,
+            " " => {
+                // plays or pauses the video on show, if the file is one. A
+                // focused video or button would otherwise act on it as well.
+                if let Some(video) = video.get_untracked() {
+                    ev.prevent_default();
+                    if video.paused() {
+                        // refused only when the browser blocks playback, and
+                        // then there is nothing to do
+                        let _ = video.play();
+                    } else {
+                        let _ = video.pause();
+                    }
+                }
+                return;
+            }
+            "r" | "R" => {
+                // the same as the button: fetches the days and files again
+                if !loading.get_untracked() {
+                    load_dates(false);
+                }
+                return;
+            }
+            _ => return,
+        };
+        // a focused video would otherwise also skip through itself
+        ev.prevent_default();
+        go(to);
+    });
+
+    let on_date = move |ev: leptos::ev::Event| {
+        if let Ok(date) = event_target_value(&ev).parse::<NaiveDate>() {
+            load_files(date, None);
+        }
+        // a focused dropdown would use the arrow keys to change the day
+        if let Some(select) = ev.target().and_then(|t| t.dyn_into::<HtmlElement>().ok()) {
+            // fails for nothing that has focus
+            let _ = select.blur();
+        }
+    };
+
+    let media = move || {
+        current().map(|file| {
+            let name = file_name(&file);
+            if is_video(&file) {
+                view! { <video node_ref=video src=file.url controls=true loop=true></video> }
+                    .into_any()
+            } else {
+                view! { <img src=file.url alt=name /> }.into_any()
+            }
+        })
+    };
+
+    view! {
+        <main class="dash">
+            <DashBar jwt set_session />
+
+            <section class="dash-body wide">
+                <h1>"Outputs"</h1>
+
+                <div class="out-toolbar">
+                    <select class="panel-input tpl-select" on:change=on_date>
+                        <option value="" disabled=true prop:selected=move || selected.get().is_none()>
+                            "— choose a day —"
+                        </option>
+                        <For
+                            each=move || dates.get()
+                            key=|date| *date
+                            children=move |date| {
+                                view! {
+                                    <option
+                                        value=date.to_string()
+                                        prop:selected=move || selected.get() == Some(date)
+                                    >
+                                        {date.to_string()}
+                                    </option>
+                                }
+                            }
+                        />
+                    </select>
+                    <button
+                        class="ghost-btn"
+                        title="Refresh (R)"
+                        disabled=move || loading.get()
+                        on:click=move |_| load_dates(false)
+                    >
+                        {move || if loading.get() { "Loading…" } else { "Refresh" }}
+                    </button>
+                </div>
+
+                {move || error.get().map(|e| view! { <p class="auth-error">{e}</p> })}
+
+                {move || {
+                    (!loading.get() && selected.get().is_some() && count() == 0)
+                        .then(|| view! { <p class="muted">"No generated files on this day."</p> })
+                }}
+
+                <Show when=has_files>
+                    <div class="out-viewer">
+                        <button
+                            class="ghost-btn"
+                            title="Previous (←)"
+                            disabled=move || index.get() == 0
+                            on:click=move |_| go(index.get_untracked().saturating_sub(1))
+                        >
+                            "‹"
+                        </button>
+                        <div class="out-stage">{media}</div>
+                        <button
+                            class="ghost-btn"
+                            title="Next (→)"
+                            disabled=at_last
+                            on:click=move |_| go(index.get_untracked() + 1)
+                        >
+                            "›"
+                        </button>
+                    </div>
+
+                    <input
+                        class="out-slider"
+                        type="range"
+                        min="0"
+                        max=move || count().saturating_sub(1).to_string()
+                        prop:value=move || index.get().to_string()
+                        on:input=move |ev| {
+                            if let Ok(to) = event_target_value(&ev).parse::<usize>() {
+                                go(to);
+                            }
+                        }
+                    />
+
+                    <p class="muted out-caption">
+                        {move || format!("{} / {}", index.get() + 1, count())}
+                        " · "
+                        {move || current().map(|file| file_name(&file))}
+                        " · "
+                        {move || {
+                            current()
+                                .map(|file| {
+                                    view! {
+                                        <a class="link-btn" href=file.url target="_blank" rel="noopener">
+                                            "Open original"
+                                        </a>
+                                    }
+                                })
+                        }}
+                    </p>
+                </Show>
+            </section>
+        </main>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use domain::storage::StoragePath;
+    use dto::resources::uploads::UploadedFile;
+
+    use super::{is_output, is_video, landing, Previous};
+
+    fn file(path: &str) -> UploadedFile {
+        UploadedFile {
+            path: StoragePath(path.to_string()),
+            url: String::new(),
+        }
+    }
+
+    #[test]
+    fn everything_but_the_inputs_is_generated() {
+        assert!(is_output(&file("alice/2026-12-04/outputs/1-a.png")));
+        assert!(is_output(&file("alice/2026-12-04/output/1-a.png")));
+        assert!(is_output(&file("alice/2026-12-04/1-a.png")));
+        assert!(!is_output(&file("alice/2026-12-04/input/1-a.png")));
+        // a file that is only called `input` isn't a folder
+        assert!(is_output(&file("alice/2026-12-04/outputs/input")));
+    }
+
+    #[test]
+    fn videos_are_told_by_their_extension() {
+        assert!(is_video(&file("a/b/output/1-a.mp4")));
+        assert!(is_video(&file("a/b/output/1-a.WEBM")));
+        assert!(!is_video(&file("a/b/output/1-a.png")));
+        assert!(!is_video(&file("a/b/output/mp4")));
+    }
+
+    #[test]
+    fn the_same_file_stays_on_show() {
+        let files =
+            |names: &[&str]| -> Vec<UploadedFile> { names.iter().map(|n| file(n)).collect() };
+        let before = |path: &str, was_last| Previous {
+            path: StoragePath(path.to_string()),
+            was_last,
+        };
+        let now = files(&["u/d/a", "u/d/b", "u/d/c", "u/d/d"]);
+        // a fresh list starts from the newest
+        assert_eq!(landing(None, &now), 3);
+        // a file in the middle stays, whatever is added after it
+        assert_eq!(landing(Some(&before("u/d/b", false)), &now), 1);
+        // the newest follows the newer one
+        assert_eq!(landing(Some(&before("u/d/c", true)), &now), 3);
+        // one that is gone goes to the newest
+        assert_eq!(landing(Some(&before("u/d/x", false)), &now), 3);
+        assert_eq!(landing(None, &[]), 0);
+    }
+}

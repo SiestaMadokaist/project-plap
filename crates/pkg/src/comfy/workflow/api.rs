@@ -6,7 +6,11 @@ use crate::{
     comfy::workflow::{
         api::nodes::{
             ApiNode,
-            Known::{ClipText, KSampler, SD3Latent, UnetLoader},
+            Known::{
+                AudioTextEncoderLoader, AudioVaeLoader, CheckpointLoader, ClipText, KSampler,
+                LoadImage, PrimitiveInt, PrimitiveString, RandomNoise, SD3Latent, SaveVideo,
+                UnetLoader,
+            },
         },
         info::ExtraData,
     },
@@ -19,22 +23,46 @@ pub mod nodes;
 /// The workflow has no node (of the expected type) to put a value into.
 #[derive(Debug, PartialEq, Eq)]
 pub struct MissingNode(pub &'static str);
+type PromptMap = HashMap<String, ApiNode>;
 
+/// The node graph `POST /prompt` takes as its `prompt`: what a workflow template is stored
+/// as, and what is sent to ComfyUI once the values of a task are filled in.
 #[derive(Debug, Serialize, Deserialize, Clone)]
-pub struct ExportApi {
+pub struct PromptNodes(PromptMap);
+
+/// What ComfyUI keeps of a generated image in its EXIF: the prompt nodes, along with the
+/// editor workflow in `extra_data`.
+///
+/// It is only ever read from images, never sent to ComfyUI. `into_prompt` takes the part
+/// that can be: the nodes.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct ExifExport {
     client_id: String,
-    prompt: HashMap<String, ApiNode>,
+    prompt: PromptNodes,
     extra_data: ExtraData,
 }
 
-impl ExportApi {
-    /// the node graph, as `POST /prompt` expects it.
-    pub fn prompt(&self) -> &HashMap<String, ApiNode> {
+impl ExifExport {
+    pub fn prompt(&self) -> &PromptNodes {
         &self.prompt
     }
 
-    fn sampler(&mut self) -> Result<&mut inputs::KSampler, MissingNode> {
+    pub fn into_prompt(self) -> PromptNodes {
         self.prompt
+    }
+}
+
+impl PromptNodes {
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn sampler(&mut self) -> Result<&mut inputs::KSampler, MissingNode> {
+        self.0
             .values_mut()
             .find_map(|v| match v {
                 ApiNode::Known(KSampler(node)) => Some(&mut node.inputs),
@@ -47,7 +75,7 @@ impl ExportApi {
     /// negative prompt node is never overwritten by mistake.
     pub fn set_positive(&mut self, text: &str) -> Result<(), MissingNode> {
         let id = self.sampler()?.positive.0.clone();
-        let Some(ApiNode::Known(ClipText(node))) = self.prompt.get_mut(&id) else {
+        let Some(ApiNode::Known(ClipText(node))) = self.0.get_mut(&id) else {
             return Err(MissingNode("CLIPTextEncode"));
         };
         node.inputs.text = text.into();
@@ -63,7 +91,7 @@ impl ExportApi {
 
     pub fn set_latent(&mut self, width: Px, height: Px, batch_size: u8) -> Result<(), MissingNode> {
         let Some(ApiNode::Known(SD3Latent(node))) = self
-            .prompt
+            .0
             .values_mut()
             .find(|v| matches!(v, ApiNode::Known(SD3Latent(_))))
         else {
@@ -75,9 +103,125 @@ impl ExportApi {
         Ok(())
     }
 
+    /// The nodes of an i2v (LTX) template the values of a task go into are found by
+    /// their title in the editor, so that the node ids can change with the template.
+    pub const PROMPT_TITLE: &'static str = "Prompt";
+    pub const DURATION_TITLE: &'static str = "Duration";
+    pub const FRAME_RATE_TITLE: &'static str = "Frame Rate";
+
+    /// The checkpoint of an LTX template. Its audio vae and text encoder load from the same
+    /// file, so they follow when the template has them.
+    pub fn set_ltx_checkpoint(&mut self, v: &str) -> Result<(), MissingNode> {
+        let mut found = false;
+        for node in self.0.values_mut() {
+            match node {
+                ApiNode::Known(CheckpointLoader(n)) => {
+                    n.inputs.ckpt_name = v.into();
+                    found = true;
+                }
+                ApiNode::Known(AudioVaeLoader(n)) | ApiNode::Known(AudioTextEncoderLoader(n)) => {
+                    n.inputs.ckpt_name = v.into();
+                }
+                _ => {}
+            }
+        }
+        found
+            .then_some(())
+            .ok_or(MissingNode("CheckpointLoaderSimple"))
+    }
+
+    /// `name` is a file in ComfyUI's input folder
+    pub fn set_input_image(&mut self, name: &str) -> Result<(), MissingNode> {
+        let Some(ApiNode::Known(LoadImage(node))) = self
+            .0
+            .values_mut()
+            .find(|v| matches!(v, ApiNode::Known(LoadImage(_))))
+        else {
+            return Err(MissingNode("LoadImage"));
+        };
+        node.inputs.image = name.into();
+        Ok(())
+    }
+
+    pub fn set_video_prompt(&mut self, text: &str) -> Result<(), MissingNode> {
+        let Some(ApiNode::Known(PrimitiveString(node))) = self.0.values_mut().find(
+            |v| matches!(v, ApiNode::Known(PrimitiveString(n)) if n.meta.title() == Self::PROMPT_TITLE),
+        ) else {
+            return Err(MissingNode("PrimitiveStringMultiline titled \"Prompt\""));
+        };
+        node.inputs.value = text.into();
+        Ok(())
+    }
+
+    pub fn set_duration(&mut self, seconds: i64) -> Result<(), MissingNode> {
+        self.set_titled_int(
+            Self::DURATION_TITLE,
+            seconds,
+            "PrimitiveInt titled \"Duration\"",
+        )
+    }
+
+    pub fn set_frame_rate(&mut self, fps: i32) -> Result<(), MissingNode> {
+        self.set_titled_int(
+            Self::FRAME_RATE_TITLE,
+            fps.into(),
+            "PrimitiveInt titled \"Frame Rate\"",
+        )
+    }
+
+    fn set_titled_int(
+        &mut self,
+        title: &str,
+        value: i64,
+        missing: &'static str,
+    ) -> Result<(), MissingNode> {
+        let Some(ApiNode::Known(PrimitiveInt(node))) = self
+            .0
+            .values_mut()
+            .find(|v| matches!(v, ApiNode::Known(PrimitiveInt(n)) if n.meta.title() == title))
+        else {
+            return Err(MissingNode(missing));
+        };
+        node.inputs.value = value.into();
+        Ok(())
+    }
+
+    /// Has the template save its video as `<stem>_<counter>_.<extension>`, in the folder it
+    /// already saves to: `video/LTX_2.3_i2v` becomes `video/<stem>`.
+    pub fn set_video_file_stem(&mut self, stem: &str) -> Result<(), MissingNode> {
+        let mut found = false;
+        for node in self.0.values_mut() {
+            if let ApiNode::Known(SaveVideo(n)) = node {
+                let folder = n
+                    .inputs
+                    .filename_prefix
+                    .rsplit_once('/')
+                    .map(|(dir, _)| dir);
+                n.inputs.filename_prefix = match folder {
+                    Some(dir) => format!("{dir}/{stem}"),
+                    None => stem.to_string(),
+                };
+                found = true;
+            }
+        }
+        found.then_some(()).ok_or(MissingNode("SaveVideo"))
+    }
+
+    /// every sampling stage gets the same noise seed
+    pub fn set_noise_seed(&mut self, seed: u64) -> Result<(), MissingNode> {
+        let mut found = false;
+        for node in self.0.values_mut() {
+            if let ApiNode::Known(RandomNoise(n)) = node {
+                n.inputs.noise_seed = seed;
+                found = true;
+            }
+        }
+        found.then_some(()).ok_or(MissingNode("RandomNoise"))
+    }
+
     pub fn set_checkpoint(&mut self, v: &str) -> Result<(), MissingNode> {
         let Some(ApiNode::Known(UnetLoader(node))) = self
-            .prompt
+            .0
             .values_mut()
             .find(|v| matches!(v, ApiNode::Known(UnetLoader(_))))
         else {
@@ -90,15 +234,170 @@ impl ExportApi {
 
 #[cfg(test)]
 mod tests {
-    use crate::{comfy::workflow::api::ExportApi, utils::testhelper};
+    use crate::{
+        comfy::workflow::api::{ExifExport, MissingNode, PromptNodes},
+        types::unit::Px,
+        utils::testhelper,
+    };
+
+    const SAMPLE: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../samples/inputs/jsons/infras/comfyui/workflow-api.json"
+    );
+
+    fn nodes() -> Result<PromptNodes, testhelper::Error> {
+        let export: ExifExport = testhelper::read_json(SAMPLE)?;
+        Ok(export.into_prompt())
+    }
 
     #[test]
     fn shape_test() -> Result<(), testhelper::Error> {
-        let data: ExportApi = testhelper::read_json(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../samples/inputs/jsons/infras/comfyui/workflow-api.json"
-        ))?;
-        assert_eq!(data.prompt.len(), 10);
+        let data: ExifExport = testhelper::read_json(SAMPLE)?;
+        assert_eq!(data.prompt().len(), 10);
         Ok(())
+    }
+
+    #[test]
+    fn nodes_are_the_bare_map_of_the_export() -> Result<(), Box<dyn std::error::Error>> {
+        let export: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(SAMPLE)?)?;
+        let from_map: PromptNodes = serde_json::from_value(export["prompt"].clone())?;
+        assert_eq!(from_map.len(), 10);
+        // and writes back as that same map, which is what ComfyUI takes
+        assert_eq!(serde_json::to_value(&from_map)?, export["prompt"]);
+        Ok(())
+    }
+
+    #[test]
+    fn fills_in_the_values() -> Result<(), Box<dyn std::error::Error>> {
+        let mut nodes = nodes().map_err(|e| format!("{e:?}"))?;
+        nodes.set_checkpoint("other.safetensors").unwrap();
+        nodes.set_positive("a new scene").unwrap();
+        nodes.set_latent(Px(480), Px(640), 2).unwrap();
+        nodes.set_sampling(42, 7).unwrap();
+        let value = serde_json::to_value(&nodes)?;
+        let inputs = |class: &str| {
+            value
+                .as_object()
+                .unwrap()
+                .values()
+                .find(|node| node["class_type"] == class)
+                .map(|node| node["inputs"].clone())
+                .unwrap_or_else(|| panic!("no {class} node"))
+        };
+        assert_eq!(inputs("UNETLoader")["unet_name"], "other.safetensors");
+        assert_eq!(inputs("KSampler")["seed"], 42);
+        assert_eq!(inputs("KSampler")["steps"], 7);
+        assert_eq!(inputs("EmptySD3LatentImage")["width"], 480);
+        assert_eq!(inputs("EmptySD3LatentImage")["batch_size"], 2);
+        Ok(())
+    }
+
+    const LTX: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../samples/inputs/jsons/infras/comfyui/workflows/i2v-LTX_2.3"
+    );
+
+    #[test]
+    fn the_ltx_template_survives_being_read_and_written() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let original: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(LTX)?)?;
+        let nodes: PromptNodes = serde_json::from_value(original.clone())?;
+        assert_eq!(nodes.len(), 54);
+        assert_eq!(serde_json::to_value(&nodes)?, original);
+        Ok(())
+    }
+
+    #[test]
+    fn fills_in_an_ltx_template() -> Result<(), Box<dyn std::error::Error>> {
+        let mut nodes: PromptNodes = serde_json::from_str(&std::fs::read_to_string(LTX)?)?;
+        nodes.set_ltx_checkpoint("mine.safetensors").unwrap();
+        nodes.set_input_image("photo.png").unwrap();
+        nodes.set_video_prompt("a dog runs").unwrap();
+        nodes.set_duration(6).unwrap();
+        nodes.set_frame_rate(24).unwrap();
+        nodes.set_noise_seed(7).unwrap();
+        let v = serde_json::to_value(&nodes)?;
+        // the checkpoint, and the loaders that read from the same file
+        for id in ["320:316", "320:279", "320:317"] {
+            assert_eq!(v[id]["inputs"]["ckpt_name"], "mine.safetensors", "{id}");
+        }
+        assert_eq!(v["269"]["inputs"]["image"], "photo.png");
+        assert_eq!(v["320:319"]["inputs"]["value"], "a dog runs");
+        assert_eq!(v["320:301"]["inputs"]["value"], 6);
+        assert_eq!(v["320:300"]["inputs"]["value"], 24);
+        assert_eq!(v["320:276"]["inputs"]["noise_seed"], 7);
+        assert_eq!(v["320:277"]["inputs"]["noise_seed"], 7);
+        // what isn't ours stays: the other ints (linked to the image size), the model names
+        assert_eq!(
+            v["320:299"]["inputs"]["value"],
+            serde_json::json!(["333", 1])
+        );
+        assert_eq!(
+            v["320:317"]["inputs"]["text_encoder"],
+            "ltxav_text_encoder_loader.safetensors"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_video_is_saved_under_the_given_name_in_the_same_folder(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut nodes: PromptNodes = serde_json::from_str(&std::fs::read_to_string(LTX)?)?;
+        let before = serde_json::to_value(&nodes)?;
+        assert_eq!(
+            before["75"]["inputs"]["filename_prefix"],
+            "video/LTX_2.3_i2v"
+        );
+        nodes.set_video_file_stem("alice-1-abc").unwrap();
+        let after = serde_json::to_value(&nodes)?;
+        assert_eq!(
+            after["75"]["inputs"]["filename_prefix"],
+            "video/alice-1-abc"
+        );
+        // nothing else of the node changed
+        assert_eq!(
+            after["75"]["inputs"]["format"],
+            before["75"]["inputs"]["format"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_prefix_without_a_folder_is_replaced_whole() {
+        let mut nodes: PromptNodes = serde_json::from_value(serde_json::json!({
+            "1": {"class_type": "SaveVideo", "inputs": {"filename_prefix": "clip", "video": ["2", 0]}, "_meta": {"title": "Save"}}
+        }))
+        .unwrap();
+        nodes.set_video_file_stem("x").unwrap();
+        assert_eq!(
+            serde_json::to_value(&nodes).unwrap()["1"]["inputs"]["filename_prefix"],
+            "x"
+        );
+    }
+
+    #[test]
+    fn a_t2i_template_is_not_an_ltx_one() -> Result<(), testhelper::Error> {
+        let mut nodes = nodes()?;
+        assert_eq!(nodes.set_input_image("x"), Err(MissingNode("LoadImage")));
+        assert_eq!(nodes.set_noise_seed(1), Err(MissingNode("RandomNoise")));
+        assert_eq!(
+            nodes.set_video_file_stem("x"),
+            Err(MissingNode("SaveVideo"))
+        );
+        assert!(nodes.set_ltx_checkpoint("x").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn an_empty_graph_misses_every_node() {
+        let mut nodes: PromptNodes = serde_json::from_str("{}").unwrap();
+        assert!(nodes.is_empty());
+        assert_eq!(nodes.set_sampling(1, 1), Err(MissingNode("KSampler")));
+        assert_eq!(nodes.set_positive("x"), Err(MissingNode("KSampler")));
+        assert_eq!(
+            nodes.set_latent(Px(1), Px(1), 1),
+            Err(MissingNode("EmptySD3LatentImage"))
+        );
+        assert_eq!(nodes.set_checkpoint("x"), Err(MissingNode("UNETLoader")));
     }
 }

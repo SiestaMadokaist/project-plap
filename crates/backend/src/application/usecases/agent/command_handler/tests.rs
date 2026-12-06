@@ -1,4 +1,4 @@
-use std::{collections::VecDeque, rc::Rc};
+use std::{collections::VecDeque, sync::Arc};
 
 use domain::{
     commands::command::ActionId,
@@ -36,7 +36,7 @@ impl HasAgentCommand for Repos {
 }
 
 struct Clients {
-    diffusion: Rc<MockDiffusionClient>,
+    diffusion: Arc<MockDiffusionClient>,
     storage: MockStorageClient,
 }
 
@@ -75,7 +75,7 @@ fn diffusion(statuses: Vec<PromptStatus>, submits: usize) -> MockDiffusionClient
 
 fn clients(diffusion: MockDiffusionClient) -> Clients {
     Clients {
-        diffusion: Rc::new(diffusion),
+        diffusion: Arc::new(diffusion),
         storage: MockStorageClient::new(),
     }
 }

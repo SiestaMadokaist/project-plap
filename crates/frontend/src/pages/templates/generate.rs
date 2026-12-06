@@ -15,6 +15,8 @@ pub(super) enum Generation {
     Sending,
     /// the id of the queued command
     Queued(ActionId),
+    /// the ids of the prompts that were sent to the server, without a queue
+    Sent(Vec<String>),
     Failed(String),
 }
 
@@ -67,7 +69,10 @@ pub(super) async fn generate_scene(doc: RwSignal<Doc>, api: PlapApi, key: usize)
         return;
     };
     let outcome = match api.generate(&storyline, task).await {
-        Ok(command) => Generation::Queued(command.action_id),
+        Ok(response) => match response.command {
+            Some(command) => Generation::Queued(command.action_id),
+            None => Generation::Sent(response.prompt_ids),
+        },
         Err(e) => Generation::Failed(format!("Failed to queue: {e}")),
     };
     doc.try_update(|d| {
@@ -108,6 +113,14 @@ pub(super) fn GenerateButton(
             }
             Some(Generation::Failed(e)) => {
                 Some(view! { <p class="auth-error">{e}</p> }.into_any())
+            }
+            Some(Generation::Sent(ids)) => {
+                Some(
+                    view! {
+                        <p class="muted">"Sent to the server " <span class="cmd-id">{ids.join(", ")}</span></p>
+                    }
+                        .into_any(),
+                )
             }
             Some(Generation::Sending) | None => None,
         }}

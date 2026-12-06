@@ -4,12 +4,12 @@ use domain::{errors::DomainError, storage::StoragePrefix};
 use dto::{
     resources::{
         login::{ClientAnswer, LoginResponse, ReqChallenge, ServerChallenge},
-        uploads::{PresignUploadPayload, PresignUploadResponse},
+        uploads::{PresignAttributedPayload, PresignUploadPayload, PresignUploadResponse},
     },
     response::{Response, DTO},
 };
 use pkg::{
-    auth::claims::JWT,
+    auth::{attribution::Attribution, claims::JWT},
     types::{
         strings::{Filename, URL},
         time::{Second, Timestamp},
@@ -58,7 +58,7 @@ impl PlapApi {
         Ok(())
     }
 
-    /// An expired session is replaced by logging in again, once.
+    /// An upload into the worker's own folder.
     pub async fn presign(
         &mut self,
         size: u64,
@@ -70,22 +70,45 @@ impl PlapApi {
             filename,
             prefix,
         };
+        self.authorized_presign("/hq/upload/presign", &payload)
+            .await
+    }
+
+    /// An upload into the folder of the user `who` names, if the api finds the proof good and
+    /// fresh. If not, it answers `ValidationError`.
+    pub async fn presign_attributed(
+        &mut self,
+        who: &Attribution,
+        size: u64,
+        prefix: StoragePrefix,
+        filename: Filename,
+    ) -> Result<PresignUploadResponse, DomainError> {
+        let payload = PresignAttributedPayload {
+            username: who.username.clone(),
+            issued_at: who.issued_at,
+            signature: who.mac.clone(),
+            size,
+            filename,
+            prefix,
+        };
+        self.authorized_presign("/hq/upload/presign/attributed", &payload)
+            .await
+    }
+
+    /// An expired session is replaced by logging in again, once.
+    async fn authorized_presign<B: Serialize>(
+        &mut self,
+        path: &str,
+        payload: &B,
+    ) -> Result<PresignUploadResponse, DomainError> {
         if self.token.is_some() {
-            match self.try_presign(&payload).await {
+            match self.post(path, payload, self.token.as_ref()).await {
                 Err(DomainError::NotAllowed(_)) => tracing::info!("session expired, logging in"),
                 other => return other,
             }
         }
         self.login().await?;
-        self.try_presign(&payload).await
-    }
-
-    async fn try_presign(
-        &self,
-        payload: &PresignUploadPayload,
-    ) -> Result<PresignUploadResponse, DomainError> {
-        self.post("/hq/upload/presign", payload, self.token.as_ref())
-            .await
+        self.post(path, payload, self.token.as_ref()).await
     }
 
     async fn post<B: Serialize, D: DTO>(

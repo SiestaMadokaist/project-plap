@@ -1,3 +1,4 @@
+pub mod attribution;
 pub mod authorizer;
 pub mod civitai;
 pub mod diffusions;

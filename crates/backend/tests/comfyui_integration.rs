@@ -14,7 +14,7 @@ use domain::storyboard::{
     prepared::Prepared,
 };
 use pkg::{
-    comfy::workflow::api::ExportApi,
+    comfy::workflow::api::PromptNodes,
     prompt::{base::Compiled, evaluated::Evaluated},
     types::{
         strings::URL,
@@ -23,10 +23,12 @@ use pkg::{
 };
 
 /// the sample workflow, saving into ComfyUI's temp folder instead of its outputs
-fn preview_workflow() -> ExportApi {
+fn preview_workflow() -> PromptNodes {
     let text = include_str!("../../../samples/inputs/jsons/infras/comfyui/workflow-api.json");
-    let mut value: serde_json::Value = serde_json::from_str(text).expect("sample is json");
-    value["prompt"]["27"] = serde_json::json!({
+    let mut export: serde_json::Value = serde_json::from_str(text).expect("sample is json");
+    // the sample is an export: the template is only its nodes
+    let mut value = export["prompt"].take();
+    value["27"] = serde_json::json!({
         "class_type": "PreviewImage",
         "inputs": { "images": ["9", 0] },
         "_meta": { "title": "preview" }

@@ -12,13 +12,13 @@ impl A1111 {
     }
 }
 
-#[async_trait::async_trait(?Send)]
+#[async_trait::async_trait]
 impl DiffusionClient for A1111 {
     async fn submit(
         &self,
         _id: &PromptId,
         _params: &storyboard::prepared::Prepared,
-        _workflow: &Option<comfy::workflow::api::ExportApi>,
+        _workflow: &Option<comfy::workflow::api::PromptNodes>,
     ) -> Result<(), DomainError> {
         let _ = &self.base_url;
         Err(DomainError::NotImplemented)

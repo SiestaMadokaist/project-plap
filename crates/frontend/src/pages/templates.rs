@@ -50,7 +50,7 @@ use self::{
 use crate::{
     api::{plap::PlapApi, template::TemplateApi, upload::UploadApi, worker::WorkerApi},
     clipboard,
-    components::{account::Account, page_title::use_page_title},
+    components::{dash_bar::DashBar, page_title::use_page_title},
     debounce::debounced,
     env::ENV,
 };
@@ -73,6 +73,7 @@ fn workflow_for(tipe: StorylineType) -> (&'static str, &'static str) {
 fn checkpoint_for(tipe: StorylineType) -> &'static str {
     match tipe {
         StorylineType::T2I => "Diving-Anima_v9.0.safetensors",
+        // StorylineType::T2I => "rinfanima7030.safetensors",
         StorylineType::I2V => "",
     }
 }
@@ -965,21 +966,7 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
 
     view! {
         <main class="dash" on:dragover=ignore_files on:drop=ignore_files>
-            <header class="dash-bar">
-                <span class="brand">
-                    <span class="brand-mark">"⬡"</span>
-                    <span class="brand-name">"Project-Plap"</span>
-                </span>
-                <nav class="dash-nav">
-                    <a class="ghost-btn" href="/hq/controls">
-                        "Controls"
-                    </a>
-                    <a class="ghost-btn" href="/hq/templates">
-                        "Storyboard"
-                    </a>
-                </nav>
-                <Account jwt=account set_session />
-            </header>
+            <DashBar jwt=account set_session />
 
             <section class="dash-body wide">
                 <h1>"Storyboard"</h1>
