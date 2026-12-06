@@ -9,7 +9,10 @@ use backend::application::{
                 list_command::ListCommand,
             },
             models::{list::GetListSvc, preview::PreviewSvc},
-            uploads::{list::ListUploadsSvc, presign::PresignUploadSvc},
+            uploads::{
+                dates::ListUploadDatesSvc, list::ListUploadsSvc, presign::PresignUploadSvc,
+                presign_attributed::PresignAttributedSvc,
+            },
         },
         refiner::refine::RefineSvc,
         template::{
@@ -39,7 +42,12 @@ pub fn router() -> Router<AppState> {
         .route(&R::TemplateDelete.to_string(), post(template_delete))
         .route(&R::TemplateRead.to_string(), post(template_read))
         .route(&R::HQUploadPresign.to_string(), post(upload_presign))
+        .route(
+            &R::HQUploadPresignAttributed.to_string(),
+            post(upload_presign_attributed),
+        )
         .route(&R::HQUploadList.to_string(), post(upload_list))
+        .route(&R::HQUploadDates.to_string(), post(upload_dates))
         .route(&R::Refine.to_string(), post(refine))
 }
 
@@ -61,11 +69,22 @@ async fn agent_model_cp(State(app): State<AppState>, Payload(p): Payload) -> Rep
     )
 }
 
-async fn agent_command_generate(State(app): State<AppState>, Payload(p): Payload) -> Reply {
+async fn agent_command_generate(
+    State(app): State<AppState>,
+    Ctx(ctx): Ctx,
+    Payload(p): Payload,
+) -> Reply {
+    let clients = app.clients.start(&ctx);
     reply(
-        PushInferenceSvc::new(app.repos.as_ref(), p.try_into()?, Timestamp::now())
-            .exec()
-            .await,
+        PushInferenceSvc::new(
+            app.repos.as_ref(),
+            &clients,
+            &ctx,
+            p.try_into()?,
+            Timestamp::now(),
+        )
+        .exec()
+        .await,
     )
 }
 
@@ -122,9 +141,31 @@ async fn upload_presign(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): 
     )
 }
 
+async fn upload_presign_attributed(
+    State(app): State<AppState>,
+    Ctx(ctx): Ctx,
+    Payload(p): Payload,
+) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(
+        PresignAttributedSvc::new(&clients, &ctx, p.try_into()?, TimestampMS::now())
+            .exec()
+            .await,
+    )
+}
+
 async fn upload_list(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
     let clients = app.clients.start(&ctx);
-    reply(ListUploadsSvc::new(&clients, p.try_into()?).exec().await)
+    reply(
+        ListUploadsSvc::new(&clients, &ctx, p.try_into()?)
+            .exec()
+            .await,
+    )
+}
+
+async fn upload_dates(State(app): State<AppState>, Ctx(ctx): Ctx) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(ListUploadDatesSvc::new(&clients, &ctx).exec().await)
 }
 
 async fn refine(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {

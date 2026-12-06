@@ -1,6 +1,6 @@
 // Local dev processes for `make pm2`. Each one wraps an existing make target,
 // so the Makefile stays the single place where the commands are defined.
-const app = (name, target) => ({
+const app = (name, target, options = {}) => ({
   name,
   script: "make",
   args: target,
@@ -10,6 +10,7 @@ const app = (name, target) => ({
   // exits (port taken, docker down), show it as stopped instead of restart-looping.
   autorestart: false,
   env: { CARGO_TERM_COLOR: "always" },
+  ...options,
 });
 
 module.exports = {
@@ -17,6 +18,12 @@ module.exports = {
     app("dynamo", "dynamo"),
     app("api", "watch-api"),
     app("worker-trusted", "watch-trusted"),
-    app("frontend", "frontend-serve"),
+    // trunk's file watcher sometimes panics right after a build (notify-debouncer-full),
+    // so this one comes back by itself, a few seconds later and a few times at most.
+    app("frontend", "frontend-serve", {
+      autorestart: true,
+      restart_delay: 3000,
+      max_restarts: 10,
+    }),
   ],
 };

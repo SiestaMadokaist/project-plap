@@ -1,8 +1,13 @@
 use std::time::Duration;
 
-use domain::{ctx::Context, errors::DomainError, storage::StoragePath};
+use domain::{
+    ctx::Context,
+    errors::DomainError,
+    storage::{StoragePath, StoragePrefix},
+};
 use dto::resources::uploads::{PresignUploadPayload, PresignUploadResponse};
 use pkg::{
+    auth::claims::Username,
     macros::trait_clients,
     types::{strings::Filename, time::TimestampMS},
 };
@@ -41,40 +46,65 @@ impl<'a, C: PresignClients> PresignUploadSvc<'a, C> {
             now,
         }
     }
+}
 
-    fn assert_size(&self) -> Result<(), DomainError> {
-        let size = self.payload.size;
-        if size == 0 {
-            return Err(DomainError::ValidationError(
-                "size must be greater than zero".into(),
-            ));
-        }
-        if size > MAX_UPLOAD_SIZE {
-            return Err(DomainError::TransferTooLarge {
-                size,
-                limit: MAX_UPLOAD_SIZE,
-            });
-        }
-        Ok(())
+fn assert_size(size: u64) -> Result<(), DomainError> {
+    if size == 0 {
+        return Err(DomainError::ValidationError(
+            "size must be greater than zero".into(),
+        ));
     }
+    if size > MAX_UPLOAD_SIZE {
+        return Err(DomainError::TransferTooLarge {
+            size,
+            limit: MAX_UPLOAD_SIZE,
+        });
+    }
+    Ok(())
+}
 
-    /// `<username>/<date>/<prefix>/<timestamp ms>-<random>.<extension>`
-    ///
-    /// The name is the server's: the client's file name only lends its extension, so a
-    /// client can neither overwrite an earlier upload nor guess another's path. The
-    /// timestamp leads, so listing a folder gives the uploads in the order they came.
-    fn store_path(&self, id: uuid::Uuid) -> Result<StoragePath, DomainError> {
-        let auth = self
-            .ctx
-            .auth()
-            .ok_or(DomainError::NotAllowed("unauthorized".into()))?;
-        let date_string = self.now.to_datestring().unwrap_or("UNKNOWN-DATE".into());
-        let prefix = &self.payload.prefix;
-        let name = random_name(&self.payload.filename, self.now, id);
-        let path = prefix.file(&name);
-        let s = format!("{}/{}/{}", auth.username, date_string, path);
-        Ok(StoragePath(s))
-    }
+/// `<username>/<date>/<prefix>/<timestamp ms>-<random>.<extension>`
+///
+/// The name is the server's: the client's file name only lends its extension, so a
+/// client can neither overwrite an earlier upload nor guess another's path. The
+/// timestamp leads, so listing a folder gives the uploads in the order they came.
+fn store_path(
+    username: &Username,
+    now: TimestampMS,
+    prefix: &StoragePrefix,
+    filename: &Filename,
+    id: uuid::Uuid,
+) -> StoragePath {
+    let date_string = now.to_datestring().unwrap_or("UNKNOWN-DATE".into());
+    let name = random_name(filename, now, id);
+    StoragePath(format!("{username}/{date_string}/{}", prefix.file(&name)))
+}
+
+/// A presigned upload into the folder of `username`: what `PresignUploadSvc` gives the user
+/// of the request, and the attributed presign gives the user a file was made for.
+pub(super) async fn presign_for<C: PresignClients>(
+    clients: &C,
+    username: &Username,
+    now: TimestampMS,
+    payload: &PresignUploadPayload,
+) -> Result<PresignUploadResponse, DomainError> {
+    assert_size(payload.size)?;
+    let path = store_path(
+        username,
+        now,
+        &payload.prefix,
+        &payload.filename,
+        uuid::Uuid::new_v4(),
+    );
+    let storage = clients.output_storage();
+    let put = storage.presigned_put(&path, payload.size, URL_TTL).await?;
+    let public_url = storage.public_url(&path);
+    Ok(PresignUploadResponse {
+        url: put.url,
+        headers: put.headers.into_iter().collect(),
+        public_url,
+        path,
+    })
 }
 
 /// `<timestamp ms>-<id>.<extension of the client's name>`; no extension if it has none, or
@@ -98,20 +128,11 @@ fn random_name(client_name: &Filename, now: TimestampMS, id: uuid::Uuid) -> File
 
 impl<C: PresignClients> UsecaseAPI<PresignUploadResponse> for PresignUploadSvc<'_, C> {
     async fn exec(&self) -> Result<PresignUploadResponse, DomainError> {
-        self.assert_size()?;
-        let path = self.store_path(uuid::Uuid::new_v4())?;
-        let put = self
-            .clients
-            .output_storage()
-            .presigned_put(&path, self.payload.size, URL_TTL)
-            .await?;
-        let public_url = self.clients.output_storage().public_url(&path);
-        Ok(PresignUploadResponse {
-            url: put.url,
-            headers: put.headers.into_iter().collect(),
-            public_url,
-            path,
-        })
+        let auth = self
+            .ctx
+            .auth()
+            .ok_or(DomainError::NotAllowed("unauthorized".into()))?;
+        presign_for(self.clients, &auth.username, self.now, &self.payload).await
     }
 }
 

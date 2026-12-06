@@ -46,6 +46,12 @@ pub struct ApiEnv {
     pub template_bucket: String,
     pub template_rootdir: StoragePrefix,
 
+    /// Secret the output attribution macs are made with. Only the api holds it.
+    pub user_salt: String,
+
+    /// ComfyUI server i2v prompts are sent to directly, e.g. `http://gpu.example:8188`
+    pub i2v_host: URL,
+
     /// Ollama chat endpoint, e.g. `http://localhost:11434/api/chat`
     pub refiner_url: URL,
     pub refiner_model: String,
@@ -99,6 +105,9 @@ impl ApiEnv {
             model_rootdir: env::var("MODEL_ROOTDIR")
                 .map(StoragePrefix)
                 .expect("MODEL_ROOTDIR must be set"),
+
+            user_salt: env::var("USER_SALT").expect("USER_SALT must be set"),
+            i2v_host: env::var("I2V_HOST").map(URL).expect("I2V_HOST must be set"),
 
             refiner_url: env::var("REFINER_URL")
                 .map(URL)

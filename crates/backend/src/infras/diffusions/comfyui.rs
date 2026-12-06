@@ -1,9 +1,12 @@
 use domain::{
     errors::DomainError,
-    storyboard::{inference::InferenceArgs, prepared::Prepared},
+    storyboard::{
+        inference::{InferenceArgs, I2V},
+        prepared::Prepared,
+    },
 };
 use pkg::{
-    comfy::workflow::api::{ExportApi, MissingNode},
+    comfy::workflow::api::{MissingNode, PromptNodes},
     types::strings::URL,
 };
 use serde_json::{json, Value};
@@ -13,7 +16,10 @@ use crate::application::ports::clients::diffusions::{DiffusionClient, PromptId, 
 /// used by tasks without a `wf_path`
 const DEFAULT_WORKFLOW: &str = include_str!("../../../../../workflows/t2i-anima.json");
 const CLIENT_ID: &str = "worker-trusted";
+/// the largest image an i2v task may start from, like the largest upload
+const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 
+#[derive(Debug)]
 pub struct ComfyUI {
     base_url: URL,
     client: reqwest::Client,
@@ -23,6 +29,65 @@ impl ComfyUI {
     pub fn new(client: reqwest::Client, base_url: URL) -> Self {
         let base_url = URL(base_url.0.trim_end_matches('/').into());
         Self { base_url, client }
+    }
+
+    /// Copies the image an i2v task starts from onto the server, where its `LoadImage` can
+    /// read it. Returns the name it has there.
+    async fn upload_image(&self, id: &PromptId, args: &I2V) -> Result<String, DomainError> {
+        let source = args
+            .image_ref
+            .as_ref()
+            .ok_or_else(|| invalid("i2v needs an image_ref"))?;
+        let response = self
+            .client
+            .get(&source.0)
+            .send()
+            .await
+            .map_err(|e| unreachable(e.without_url()))?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(invalid(format!("image_ref answered {status}")));
+        }
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|e| unreachable(e.without_url()))?;
+        if bytes.len() > MAX_IMAGE_BYTES {
+            return Err(invalid(format!(
+                "image_ref is {} bytes, the most is {MAX_IMAGE_BYTES}",
+                bytes.len()
+            )));
+        }
+        // named after the prompt: nothing else can have the same name
+        let name = format!("plap-{id}.{}", image_extension(&source.0));
+        let part = reqwest::multipart::Part::bytes(bytes.to_vec()).file_name(name.clone());
+        let form = reqwest::multipart::Form::new()
+            .part("image", part)
+            .text("type", "input")
+            .text("overwrite", "true");
+        let response = self
+            .client
+            .post(self.base_url.e("/upload/image").0)
+            .multipart(form)
+            .send()
+            .await
+            .map_err(unreachable)?;
+        let status = response.status();
+        if status.is_client_error() {
+            return Err(invalid(format!("comfyui refused the image: {status}")));
+        }
+        if !status.is_success() {
+            return Err(DomainError::HttpConnectionFailed(format!(
+                "comfyui answered {status} to the image"
+            )));
+        }
+        let stored: Value = response.json().await.map_err(unreachable)?;
+        // it may have been renamed; the answer says what it is called now
+        let stored_name = stored["name"].as_str().unwrap_or(&name);
+        Ok(match stored["subfolder"].as_str() {
+            Some(folder) if !folder.is_empty() => format!("{folder}/{stored_name}"),
+            _ => stored_name.to_string(),
+        })
     }
 
     async fn get(&self, path: &str) -> Result<Value, DomainError> {
@@ -58,14 +123,30 @@ fn seed(id: &PromptId) -> Result<u64, DomainError> {
     Ok((uuid.as_u128() as u64) >> 12)
 }
 
-/// the workflow with the values of this task filled in.
+/// the workflow with the values of this task filled in. `image` is the name the input image
+/// has on the server, for the tasks that start from one.
 fn fill(
     id: &PromptId,
     params: &Prepared,
-    workflow: &Option<ExportApi>,
-) -> Result<ExportApi, DomainError> {
+    workflow: &Option<PromptNodes>,
+    image: Option<&str>,
+) -> Result<PromptNodes, DomainError> {
+    match &params.args {
+        InferenceArgs::Anima(_) => fill_t2i(id, params, workflow),
+        InferenceArgs::LTX(args) => {
+            let template = i2v_template(params, workflow)?;
+            let image = image.ok_or_else(|| invalid("i2v needs its input image"))?;
+            fill_i2v(id, params, args, template, image)
+        }
+    }
+}
+
+fn fill_t2i(
+    id: &PromptId,
+    params: &Prepared,
+    workflow: &Option<PromptNodes>,
+) -> Result<PromptNodes, DomainError> {
     let InferenceArgs::Anima(args) = &params.args else {
-        // only the anima (text to image) workflow is supported so far
         return Err(DomainError::NotImplemented);
     };
     if args.image_ref.is_some() {
@@ -80,8 +161,7 @@ fn fill(
         .filter(|n| *n > 0)
         .ok_or_else(|| invalid("n must be between 1 and 255"))?;
 
-    let mut filled: ExportApi = match workflow {
-        // ExportApi isn't Clone: round trip to get our own copy
+    let mut filled: PromptNodes = match workflow {
         Some(w) => w.clone(),
         None => serde_json::from_str(DEFAULT_WORKFLOW)?,
     };
@@ -94,6 +174,58 @@ fn fill(
     filled.set_latent(width, height, batch).map_err(missing)?;
     filled.set_sampling(seed(id)?, steps).map_err(missing)?;
     Ok(filled)
+}
+
+/// what an i2v task is filled into: there is no default one, and no default checkpoint
+fn i2v_template<'a>(
+    params: &Prepared,
+    workflow: &'a Option<PromptNodes>,
+) -> Result<&'a PromptNodes, DomainError> {
+    if params.checkpoint.is_empty() {
+        return Err(invalid("i2v needs a checkpoint"));
+    }
+    workflow
+        .as_ref()
+        .ok_or_else(|| invalid("i2v needs a workflow"))
+}
+
+fn fill_i2v(
+    id: &PromptId,
+    params: &Prepared,
+    args: &I2V,
+    template: &PromptNodes,
+    image: &str,
+) -> Result<PromptNodes, DomainError> {
+    if args.duration.0 <= 0 || args.fps.0 <= 0 {
+        return Err(invalid("duration and fps must be positive"));
+    }
+    let mut filled = template.clone();
+    filled
+        .set_ltx_checkpoint(&params.checkpoint)
+        .map_err(missing)?;
+    filled.set_input_image(image).map_err(missing)?;
+    filled
+        .set_video_prompt(&params.evaluated.finalized().0)
+        .map_err(missing)?;
+    filled.set_duration(args.duration.0).map_err(missing)?;
+    filled.set_frame_rate(args.fps.0).map_err(missing)?;
+    filled.set_noise_seed(seed(id)?).map_err(missing)?;
+    Ok(filled)
+}
+
+/// the extension of the file `url` points at, if it is one we know images by
+fn image_extension(url: &str) -> &'static str {
+    let path = url.split(['?', '#']).next().unwrap_or_default();
+    let ext = path
+        .rsplit('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "jpg" | "jpeg" => "jpg",
+        "webp" => "webp",
+        _ => "png",
+    }
 }
 
 fn is_queued(queue: &Value, id: &PromptId) -> Result<bool, DomainError> {
@@ -130,17 +262,25 @@ fn finished_status(entry: &Value) -> PromptStatus {
     PromptStatus::Failed(reason.unwrap_or_else(|| "unknown reason".into()))
 }
 
-#[async_trait::async_trait(?Send)]
+#[async_trait::async_trait]
 impl DiffusionClient for ComfyUI {
     async fn submit(
         &self,
         id: &PromptId,
         params: &Prepared,
-        workflow: &Option<ExportApi>,
+        workflow: &Option<PromptNodes>,
     ) -> Result<(), DomainError> {
-        let filled = fill(id, params, workflow)?;
+        // what can be refused is refused before an image is moved
+        if matches!(params.args, InferenceArgs::LTX(_)) {
+            i2v_template(params, workflow)?;
+        }
+        let image = match &params.args {
+            InferenceArgs::LTX(args) => Some(self.upload_image(id, args).await?),
+            InferenceArgs::Anima(_) => None,
+        };
+        let filled = fill(id, params, workflow, image.as_deref())?;
         let body = json!({
-            "prompt": filled.prompt(),
+            "prompt": filled,
             "prompt_id": id,
             "client_id": CLIENT_ID,
         });
@@ -189,7 +329,7 @@ mod tests {
         types::unit::{Counter, Px},
     };
 
-    use domain::storyboard::inference::T2I;
+    use domain::storyboard::inference::{I2V, T2I};
 
     use super::*;
 
@@ -215,8 +355,8 @@ mod tests {
 
     #[test]
     fn fills_the_default_workflow() -> Result<(), DomainError> {
-        let filled = serde_json::to_value(fill(&id(), &task("model.safetensors"), &None)?)?;
-        let node = |n: &str| filled["prompt"][n]["inputs"].clone();
+        let filled = serde_json::to_value(fill(&id(), &task("model.safetensors"), &None, None)?)?;
+        let node = |n: &str| filled[n]["inputs"].clone();
         assert_eq!(node("1")["unet_name"], "model.safetensors");
         assert_eq!(node("4")["text"], "refined");
         assert_eq!(node("6")["width"], 480);
@@ -232,12 +372,74 @@ mod tests {
     #[test]
     fn empty_checkpoint_keeps_the_workflow_one() -> Result<(), DomainError> {
         let default: Value = serde_json::from_str(DEFAULT_WORKFLOW)?;
-        let filled = serde_json::to_value(fill(&id(), &task(""), &None)?)?;
+        let filled = serde_json::to_value(fill(&id(), &task(""), &None, None)?)?;
         assert_eq!(
-            filled["prompt"]["1"]["inputs"]["unet_name"],
-            default["prompt"]["1"]["inputs"]["unet_name"]
+            filled["1"]["inputs"]["unet_name"],
+            default["1"]["inputs"]["unet_name"]
         );
         Ok(())
+    }
+
+    const LTX_TEMPLATE: &str =
+        include_str!("../../../../../samples/inputs/jsons/infras/comfyui/workflows/i2v-LTX_2.3");
+
+    fn i2v_task(checkpoint: &str) -> Prepared {
+        Prepared {
+            wf_path: None,
+            checkpoint: checkpoint.into(),
+            evaluated: Evaluated::new(Compiled("a dog runs".into())),
+            args: InferenceArgs::LTX(I2V {
+                duration: pkg::types::time::Second(6),
+                fps: Counter(24),
+                image_ref: Some(URL("https://bucket.example/a/photo.webp?sig=1".into())),
+            }),
+        }
+    }
+
+    fn ltx() -> Option<PromptNodes> {
+        Some(serde_json::from_str(LTX_TEMPLATE).expect("sample is a workflow"))
+    }
+
+    #[test]
+    fn fills_the_i2v_template() -> Result<(), DomainError> {
+        let task = i2v_task("mine.safetensors");
+        let filled = serde_json::to_value(fill(&id(), &task, &ltx(), Some("plap-x.webp"))?)?;
+        assert_eq!(filled["320:316"]["inputs"]["ckpt_name"], "mine.safetensors");
+        assert_eq!(filled["269"]["inputs"]["image"], "plap-x.webp");
+        assert_eq!(filled["320:319"]["inputs"]["value"], "a dog runs");
+        assert_eq!(filled["320:301"]["inputs"]["value"], 6);
+        assert_eq!(filled["320:300"]["inputs"]["value"], 24);
+        assert_eq!(filled["320:276"]["inputs"]["noise_seed"], seed(&id())?);
+        Ok(())
+    }
+
+    #[test]
+    fn i2v_is_refused_without_what_it_cannot_do_without() {
+        let refused = |task: &Prepared, wf: &Option<PromptNodes>, image: Option<&str>| {
+            matches!(
+                fill(&id(), task, wf, image),
+                Err(DomainError::ValidationError(_))
+            )
+        };
+        // no checkpoint: there is no default one
+        assert!(refused(&i2v_task(""), &ltx(), Some("x.png")));
+        // no workflow: there is no default one
+        assert!(refused(&i2v_task("m.safetensors"), &None, Some("x.png")));
+        // no image on the server
+        assert!(refused(&i2v_task("m.safetensors"), &ltx(), None));
+        // a t2i workflow has none of the nodes
+        let t2i: Option<PromptNodes> = serde_json::from_str(DEFAULT_WORKFLOW).ok();
+        assert!(refused(&i2v_task("m.safetensors"), &t2i, Some("x.png")));
+    }
+
+    #[test]
+    fn images_keep_a_known_extension() {
+        assert_eq!(image_extension("https://b/a/p.JPEG?x=1"), "jpg");
+        assert_eq!(image_extension("https://b/a/p.webp#top"), "webp");
+        assert_eq!(image_extension("https://b/a/p.png"), "png");
+        // anything else is stored as a png name: ComfyUI sniffs the content
+        assert_eq!(image_extension("https://b/a/p.exe"), "png");
+        assert_eq!(image_extension("https://b/a/noextension"), "png");
     }
 
     #[test]

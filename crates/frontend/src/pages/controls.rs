@@ -12,7 +12,7 @@ use wasm_bindgen_futures::spawn_local;
 
 use crate::{
     api::plap::PlapApi,
-    components::{account::Account, page_title::use_page_title},
+    components::{dash_bar::DashBar, page_title::use_page_title},
     env::ENV,
     session,
 };
@@ -983,21 +983,7 @@ pub fn Controls(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVie
 
     view! {
         <main class="dash">
-            <header class="dash-bar">
-                <span class="brand">
-                    <span class="brand-mark">"⬡"</span>
-                    <span class="brand-name">"Project-Plap"</span>
-                </span>
-                <nav class="dash-nav">
-                    <a class="ghost-btn" href="/hq/controls">
-                        "Controls"
-                    </a>
-                    <a class="ghost-btn" href="/hq/templates">
-                        "Storyboard"
-                    </a>
-                </nav>
-                <Account jwt=account set_session />
-            </header>
+            <DashBar jwt=account set_session />
 
             <section class="dash-body wide">
                 <h1>"Controls"</h1>

@@ -17,7 +17,7 @@ use domain::{errors::DomainError, storage::StoragePrefix};
 use dto::{
     resources::{
         login::{ClientAnswer, LoginResponse, ReqChallenge, ServerChallenge},
-        uploads::{PresignUploadPayload, PresignUploadResponse},
+        uploads::{PresignAttributedPayload, PresignUploadPayload, PresignUploadResponse},
     },
     response::{Failure, Response, DTO},
 };
@@ -48,6 +48,8 @@ struct Log {
     expire_session: bool,
     /// signs urls without the public ACL
     forget_acl: bool,
+    /// proofs the api would not take
+    refused_proofs: usize,
 }
 
 struct Mock {
@@ -133,6 +135,44 @@ async fn presign(
     body(200, Response::Yes(reply))
 }
 
+/// the mac the api would find good
+const GOOD_MAC: &str = "ab";
+
+/// The api for a file made for `username`: it takes the proof if the mac is the good one (the
+/// real check is the api's own, tested there), and then stores into that user's folder.
+async fn presign_attributed(
+    State(mock): State<Arc<Mock>>,
+    headers: HeaderMap,
+    Json(payload): Json<PresignAttributedPayload>,
+) -> (StatusCode, String) {
+    let mut log = mock.log.lock().unwrap();
+    let token = format!("token-{}", log.logins);
+    let sent = headers.get("authorization").and_then(|v| v.to_str().ok());
+    if sent != Some(token.as_str()) {
+        return failure::<PresignUploadResponse>(DomainError::NotAllowed("expired".into()));
+    }
+    if payload.signature != GOOD_MAC.repeat(32) {
+        log.refused_proofs += 1;
+        return failure::<PresignUploadResponse>(DomainError::ValidationError(
+            "the attribution is not valid".into(),
+        ));
+    }
+    let addr = mock.addr.lock().unwrap().unwrap();
+    let path = format!(
+        "{}/{}/{}",
+        payload.username, payload.prefix, payload.filename
+    );
+    let mut headers = std::collections::BTreeMap::new();
+    headers.insert("x-amz-acl".to_string(), "public-read".to_string());
+    let reply = PresignUploadResponse {
+        url: format!("http://{addr}/s3/{path}"),
+        headers,
+        public_url: format!("https://cdn.test/{path}"),
+        path: domain::storage::StoragePath(path),
+    };
+    body(200, Response::Yes(reply))
+}
+
 /// storage: refuses an upload without the signed ACL
 async fn store(
     State(mock): State<Arc<Mock>>,
@@ -159,6 +199,7 @@ async fn start_mock() -> (Arc<Mock>, String) {
         .route("/users/challenge", post(challenge))
         .route("/users/login", post(login))
         .route("/hq/upload/presign", post(presign))
+        .route("/hq/upload/presign/attributed", post(presign_attributed))
         .route("/s3/{*path}", put(store))
         .with_state(mock.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -327,5 +368,61 @@ async fn a_stalled_mp4_waits_for_its_index() {
         stored(&mock),
         vec![("outputs/clip.mp4".to_string(), finished)]
     );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// a finished mp4, as ffmpeg leaves one
+fn finished_mp4(frames: u8) -> Vec<u8> {
+    let mut mp4 = mp4_box(b"ftyp", b"isom0000");
+    mp4.extend(mp4_box(b"mdat", &[frames; 64]));
+    mp4.extend(mp4_box(b"moov", b"index"));
+    mp4
+}
+
+/// The api names the video it asks ComfyUI for after a proof; the worker hands the proof back.
+#[tokio::test]
+async fn a_file_named_after_a_proof_goes_to_its_users_folder() {
+    let (mock, base) = start_mock().await;
+    let dir = watch_dir();
+    let mut worker = Worker::new(&env(base, &dir)).unwrap();
+    worker.start().await.unwrap();
+
+    let good = GOOD_MAC.repeat(32);
+    let bad = "cd".repeat(32);
+    let files = [
+        // a user, and one whose name holds the characters the proof is cut at
+        (
+            format!("alice-1796262345-{good}_00001_.mp4"),
+            "alice/outputs/",
+        ),
+        (
+            format!("dash-worker-1-{good}_00002_.mp4"),
+            "dash-worker/outputs/",
+        ),
+        // the api doesn't take this proof: the worker's own folder, the file's own name
+        (format!("bob-1796262345-{bad}_00003_.mp4"), "outputs/"),
+        // no proof at all
+        ("clip.mp4".to_string(), "outputs/"),
+    ];
+    std::fs::create_dir_all(dir.join("video")).unwrap();
+    for (name, _) in &files {
+        std::fs::write(dir.join("video").join(name), finished_mp4(3)).unwrap();
+    }
+    let t0 = Instant::now();
+    worker.tick(t0).await.unwrap();
+    worker.tick(t0 + Duration::from_secs(2)).await.unwrap();
+
+    let stored = stored(&mock);
+    assert_eq!(stored.len(), 4, "{stored:?}");
+    for (name, folder) in &files {
+        let wanted = format!("{folder}{name}");
+        assert!(
+            stored
+                .iter()
+                .any(|(path, bytes)| *path == wanted && *bytes == finished_mp4(3)),
+            "{wanted} is not in {stored:?}"
+        );
+    }
+    assert_eq!(mock.log.lock().unwrap().refused_proofs, 1);
     std::fs::remove_dir_all(&dir).unwrap();
 }

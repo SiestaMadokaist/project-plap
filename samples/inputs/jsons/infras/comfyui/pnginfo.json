@@ -67,10 +67,10 @@
                     "text": ""
                 },
                 "widgets_values": [
-                    "Z-Image-Turbo is a distilled 8-step model: 8 steps, cfg=1, sampler=res_multistep, scheduler=simple are required, not optional.\nNo negative prompt needed (Z-Image-Turbo is distilled with CFG=1) — ConditioningZeroOut handles that automatically.\nNeeds 3 files: diffusion_models/z_image_turbo_bf16.safetensors (~12GB), text_encoders/qwen_3_4b.safetensors (~8GB), vae/ae.safetensors (~170MB).\nOutput goes to ComfyUI's output/ folder — to feed it into the Wan2.2 image-to-video workflow, use the LoadImage node's upload button (copies it into input/)."
+                    "Z-Image-Turbo is a distilled 8-step model: 8 steps, cfg=1, sampler=res_multistep, scheduler=simple are required, not optional.\nNo negative prompt needed (Z-Image-Turbo is distilled with CFG=1) — ConditioningZeroOut handles that automatically.\nNeeds 3 files: note.safetensors (~12GB), note.safetensors (~8GB), note.safetensors (~170MB).\nOutput goes to ComfyUI's output/ folder — to feed it into the Wan2.2 image-to-video workflow, use the LoadImage node's upload button (copies it into input/)."
                 ],
                 "widgets_values_named": {
-                    "text": "Z-Image-Turbo is a distilled 8-step model: 8 steps, cfg=1, sampler=res_multistep, scheduler=simple are required, not optional.\nNo negative prompt needed (Z-Image-Turbo is distilled with CFG=1) — ConditioningZeroOut handles that automatically.\nNeeds 3 files: diffusion_models/z_image_turbo_bf16.safetensors (~12GB), text_encoders/qwen_3_4b.safetensors (~8GB), vae/ae.safetensors (~170MB).\nOutput goes to ComfyUI's output/ folder — to feed it into the Wan2.2 image-to-video workflow, use the LoadImage node's upload button (copies it into input/)."
+                    "text": "Z-Image-Turbo is a distilled 8-step model: 8 steps, cfg=1, sampler=res_multistep, scheduler=simple are required, not optional.\nNo negative prompt needed (Z-Image-Turbo is distilled with CFG=1) — ConditioningZeroOut handles that automatically.\nNeeds 3 files: note.safetensors (~12GB), note.safetensors (~8GB), note.safetensors (~170MB).\nOutput goes to ComfyUI's output/ folder — to feed it into the Wan2.2 image-to-video workflow, use the LoadImage node's upload button (copies it into input/)."
                 },
                 "color": "#222",
                 "bgcolor": "#000"
@@ -105,17 +105,17 @@
                     "ver": "0.31.0",
                     "models": [
                         {
-                            "name": "ae.safetensors",
-                            "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/vae/ae.safetensors",
+                            "name": "vae_loader.safetensors",
+                            "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/vae/vae_loader.safetensors",
                             "directory": "vae"
                         }
                     ]
                 },
                 "widgets_values": [
-                    "qwen_image_vae.safetensors"
+                    "vae_loader.safetensors"
                 ],
                 "widgets_values_named": {
-                    "vae_name": "qwen_image_vae.safetensors"
+                    "vae_name": "vae_loader.safetensors"
                 }
             },
             {
@@ -365,19 +365,19 @@
                     "ver": "0.31.0",
                     "models": [
                         {
-                            "name": "qwen_3_4b.safetensors",
-                            "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/text_encoders/qwen_3_4b.safetensors",
+                            "name": "clip_loader.safetensors",
+                            "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/text_encoders/clip_loader.safetensors",
                             "directory": "text_encoders"
                         }
                     ]
                 },
                 "widgets_values": [
-                    "qwen_3_06b_base.safetensors",
+                    "clip_loader.safetensors",
                     "lumina2",
                     "default"
                 ],
                 "widgets_values_named": {
-                    "clip_name": "qwen_3_06b_base.safetensors",
+                    "clip_name": "clip_loader.safetensors",
                     "type": "lumina2",
                     "device": "default"
                 }
@@ -453,18 +453,18 @@
                     "ver": "0.31.0",
                     "models": [
                         {
-                            "name": "z_image_turbo_bf16.safetensors",
-                            "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/diffusion_models/z_image_turbo_bf16.safetensors",
+                            "name": "unet_loader.safetensors",
+                            "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/diffusion_models/unet_loader.safetensors",
                             "directory": "diffusion_models"
                         }
                     ]
                 },
                 "widgets_values": [
-                    "beret_mix_anima_real2.8d-v1.0.safetensors",
+                    "unet_loader.safetensors",
                     "default"
                 ],
                 "widgets_values_named": {
-                    "unet_name": "beret_mix_anima_real2.8d-v1.0.safetensors",
+                    "unet_name": "unet_loader.safetensors",
                     "weight_dtype": "default"
                 }
             },

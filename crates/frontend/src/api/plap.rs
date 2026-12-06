@@ -160,12 +160,13 @@ impl PlapApi {
         Ok(resp.command)
     }
 
-    /// Queue one scene of `storyline` for generation. Returns the queued command.
+    /// Generate one scene of `storyline`: queued as a command, or for I2V sent
+    /// straight to the server (see [`PushInferenceResponse`]).
     pub async fn generate(
         &self,
         storyline: &StorylineId,
         task: Prepared,
-    ) -> Result<CommandDomain, DomainError> {
+    ) -> Result<PushInferenceResponse, DomainError> {
         let now = js_sys::Date::now() as u64;
         // unique per request, so generating a scene again queues another command
         let action_id = ActionId(format!("Inference-{storyline}-{now}"));
@@ -178,8 +179,7 @@ impl PlapApi {
         let builder = Request::post(&url.0)
             .json(&payload)
             .map_err(|x| DomainError::Serialize(x.to_string()))?;
-        let queued = self.send::<PushInferenceResponse>(builder).await?.get()?;
-        Ok(queued.command)
+        self.send::<PushInferenceResponse>(builder).await?.get()
     }
 
     /// Drop one queued command by its `action_id`.

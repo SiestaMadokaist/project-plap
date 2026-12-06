@@ -7,7 +7,7 @@ use std::{
 use anyhow::Context;
 use domain::{errors::DomainError, storage::StoragePrefix};
 use dto::resources::uploads::PresignUploadResponse;
-use pkg::types::strings::Filename;
+use pkg::{auth::attribution::Attribution, types::strings::Filename};
 
 use crate::{
     api::{self, PlapApi},
@@ -168,14 +168,37 @@ impl Worker {
             .map_err(|e| Failure::Permanent(format!("not an acceptable file name: {e}")))?;
         Self::assert_complete(path, seen).await?;
         // the size is asked for first: a file the api won't take is never read
-        let signed = self
-            .api
-            .presign(seen.size, self.prefix.clone(), filename)
-            .await?;
+        let signed = self.presign(name, seen.size, filename).await?;
         require_public_read(&signed)?;
         let bytes = read_unchanged(path, seen).await?;
         api::put(&self.http, &signed, bytes).await?;
         Ok(destination(&signed))
+    }
+
+    /// A file the api asked ComfyUI to name after a proof goes to the folder of the user that
+    /// asked for it. One with no proof, or one the api doesn't take (it expired, say), goes to
+    /// the worker's own folder.
+    async fn presign(
+        &mut self,
+        name: &str,
+        size: u64,
+        filename: Filename,
+    ) -> Result<PresignUploadResponse, DomainError> {
+        let prefix = self.prefix.clone();
+        let Some(who) = Attribution::from_file_name(name) else {
+            return self.api.presign(size, prefix, filename).await;
+        };
+        match self
+            .api
+            .presign_attributed(&who, size, prefix.clone(), filename.clone())
+            .await
+        {
+            Err(DomainError::ValidationError(why)) => {
+                tracing::warn!("{name}: {why}, uploading it as the worker's own");
+                self.api.presign(size, prefix, filename).await
+            }
+            other => other,
+        }
     }
 
     /// A writer that is stalled leaves a file that looks settled but isn't finished.

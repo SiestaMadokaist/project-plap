@@ -1,4 +1,4 @@
-use domain::{errors::DomainError, storage::StoragePrefix};
+use domain::{ctx::Context, errors::DomainError, storage::StoragePrefix};
 use dto::resources::uploads::{UploadListPayload, UploadListResponse, UploadedFile};
 use pkg::macros::trait_clients;
 
@@ -11,25 +11,28 @@ trait_clients!(ListClients, HasOutputStorage);
 
 pub struct ListUploadsSvc<'a, C: ListClients> {
     clients: &'a C,
+    ctx: &'a Context,
     payload: UploadListPayload,
 }
 
 impl<'a, C: ListClients> ListUploadsSvc<'a, C> {
-    pub fn new(clients: &'a C, payload: UploadListPayload) -> Self {
-        Self { clients, payload }
+    pub fn new(clients: &'a C, ctx: &'a Context, payload: UploadListPayload) -> Self {
+        Self {
+            clients,
+            ctx,
+            payload,
+        }
     }
 
-    /// `<username>/<date>/`, the folder `PresignUploadSvc` stores into
+    /// `<username>/<date>/`, the folder `PresignUploadSvc` stores into. The username is the
+    /// logged-in user's, so a user can only list their own uploads.
     fn prefix(&self) -> Result<StoragePrefix, DomainError> {
-        let username = &self.payload.username.0;
-        // a `/` would let the name reach into other folders
-        if username.is_empty() || username.contains('/') {
-            return Err(DomainError::ValidationError(
-                "username must not be empty or contain '/'".into(),
-            ));
-        }
+        let auth = self
+            .ctx
+            .auth()
+            .ok_or(DomainError::NotAllowed("unauthorized".into()))?;
         let date = self.payload.date.format("%Y-%m-%d");
-        Ok(StoragePrefix(format!("{username}/{date}/")))
+        Ok(StoragePrefix(format!("{}/{date}/", auth.username)))
     }
 }
 
@@ -69,7 +72,11 @@ impl<C: ListClients> UsecaseAPI<UploadListResponse> for ListUploadsSvc<'_, C> {
 #[cfg(test)]
 mod tests {
     use domain::storage::{DirTree, StoragePath};
-    use pkg::auth::claims::Username;
+    use pkg::{
+        auth::claims::{AuthClaims, Username},
+        id::{TraceFlag, TraceId},
+        types::time::Timestamp,
+    };
 
     use crate::application::ports::clients::storage::MockStorageClient;
 
@@ -84,9 +91,22 @@ mod tests {
         }
     }
 
-    fn payload(username: &str) -> UploadListPayload {
+    fn trace_id() -> TraceId {
+        TraceId::new(TraceFlag::ServerGenerated, uuid::Uuid::new_v4())
+    }
+
+    fn user(name: &str) -> Context {
+        let claims = AuthClaims {
+            username: Username(name.into()),
+            sub: "0x0".into(),
+            iat: Timestamp(0),
+            exp: Timestamp(0),
+        };
+        Context::new(claims, trace_id())
+    }
+
+    fn payload() -> UploadListPayload {
         UploadListPayload {
-            username: Username(username.into()),
             date: chrono::NaiveDate::from_ymd_opt(2026, 11, 30).unwrap(),
         }
     }
@@ -100,12 +120,10 @@ mod tests {
 
     async fn exec(
         storage: MockStorageClient,
-        username: &str,
+        ctx: &Context,
     ) -> Result<UploadListResponse, DomainError> {
         let clients = Clients(storage);
-        ListUploadsSvc::new(&clients, payload(username))
-            .exec()
-            .await
+        ListUploadsSvc::new(&clients, ctx, payload()).exec().await
     }
 
     #[tokio::test]
@@ -127,7 +145,7 @@ mod tests {
             .expect_public_url()
             .returning(|path| format!("https://cdn/{path}"));
 
-        let response = exec(storage, "alice").await?;
+        let response = exec(storage, &user("alice")).await?;
         let listed: Vec<_> = response.files.iter().map(|f| f.path.0.as_str()).collect();
         assert_eq!(
             listed,
@@ -148,32 +166,43 @@ mod tests {
     async fn an_empty_day_is_an_empty_list() -> Result<(), DomainError> {
         let mut storage = MockStorageClient::new();
         storage.expect_ls().returning(|_, _| Ok(tree(&[])));
-        assert!(exec(storage, "alice").await?.files.is_empty());
+        assert!(exec(storage, &user("alice")).await?.files.is_empty());
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_username_that_could_leave_its_folder_is_rejected() {
-        for username in ["", "alice/2026-11-30/output", "../bob", "a/b"] {
-            // a mock without expectations panics if anything gets listed
-            let result = exec(MockStorageClient::new(), username).await;
-            assert!(
-                matches!(result, Err(DomainError::ValidationError(_))),
-                "{username:?}"
-            );
+    async fn only_the_callers_folder_is_listed() -> Result<(), DomainError> {
+        // whoever is logged in, that is the folder asked for: the request can't name another
+        for name in ["alice", "bob"] {
+            let mut storage = MockStorageClient::new();
+            let expected = format!("{name}/2026-11-30/");
+            storage
+                .expect_ls()
+                .withf(move |prefix, _| prefix.0 == expected)
+                .once()
+                .returning(|_, _| Ok(tree(&[])));
+            exec(storage, &user(name)).await?;
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_guest_cannot_list() {
+        // a storage without expectations panics if anything gets listed
+        let guest = Context::guest(trace_id());
+        let result = exec(MockStorageClient::new(), &guest).await;
+        assert!(matches!(result, Err(DomainError::NotAllowed(_))));
     }
 
     #[test]
-    fn date_must_be_a_calendar_date() {
-        let parse = |date: &str| {
-            serde_json::from_value::<UploadListPayload>(
-                serde_json::json!({"username": "alice", "date": date}),
-            )
-        };
-        assert!(parse("2026-11-30").is_ok());
+    fn the_request_has_no_username_and_the_date_must_be_a_calendar_date() {
+        let parse = |body: serde_json::Value| serde_json::from_value::<UploadListPayload>(body);
+        assert!(parse(serde_json::json!({"date": "2026-11-30"})).is_ok());
+        // a username in the body is not part of the request: it is ignored, not obeyed
+        let sent = parse(serde_json::json!({"username": "bob", "date": "2026-11-30"})).unwrap();
+        assert_eq!(sent.date.to_string(), "2026-11-30");
         for bad in ["2026-13-01", "2026-11-31", "30-11-2026", "2026-11", "*", ""] {
-            assert!(parse(bad).is_err(), "{bad:?}");
+            assert!(parse(serde_json::json!({"date": bad})).is_err(), "{bad:?}");
         }
     }
 }

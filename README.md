@@ -110,6 +110,10 @@ terraform/
 
 - Polls the `agent_commands` DynamoDB table and works on the unfinished command with the lowest `priority`.
 - An inference command is a batch: one task is sent to ComfyUI (`INFERENCE_HOST`) at a time, and the queue is read again after each one.
+- The API decides the checkpoint, not the request: a task runs with the `t2i_checkpoint` (image) or `i2v_checkpoint` (video) of the logged-in user, whatever `checkpoint` it carries. A user without a `t2i_checkpoint` gets the workflow's own.
+- i2v (video) tasks never reach the queue: the API sends them straight to the ComfyUI at `I2V_HOST` (set in `envs/.env.api`), with the workflow `workflows/i2v-LTX_2.3` of the model storage. The API copies the task's `image_ref` (it must be a file of the output storage) onto that server first. A user without an `i2v_checkpoint` is refused. The answer has `prompt_ids` instead of a `command`.
+- The API names the video ComfyUI saves after a proof that the user asked for it: `<username>-<issued_at>-<mac>_<counter>_.mp4`, where the mac is an HMAC-SHA256 made with `USER_SALT` (`envs/.env.api`, at least 16 characters, never given to a worker). `worker-external` reads the proof from the file name and asks `POST /hq/upload/presign/attributed`; the API checks the mac and that the proof is at most 5 minutes old, and signs an upload into that user's folder. A file with no proof, or one the API refuses (expired, invalid), is uploaded into the worker's own folder.
+- Usernames are lowercase letters, digits, `_` and `-` only, checked wherever one is read (token, database, request).
 - A task without `wf_path` uses [`workflows/t2i-anima.json`](workflows/t2i-anima.json). Only Anima (text to image) is supported so far.
 - A rejected, failed or interrupted prompt fails its command. If ComfyUI or DynamoDB is unreachable, the command stays queued.
 - Generated files stay in ComfyUI's output folder; the worker doesn't upload them.
@@ -125,6 +129,7 @@ terraform/
 - For `mp4`, `png` and `webp` the content must also be complete, however long the file has been idle (e.g. a writer waiting for its turn on a shared GPU): a png needs its `IEND` chunk, a webp its declared size, an mp4 its top level boxes ending exactly at the end of the file with a `moov` index. A file that fails the check is logged once and looked at again every second. `jpg`/`jpeg` only get the settle rule.
 - Logs in with the wallet (`/users/challenge`, `/users/login`), asks `/hq/upload/presign`, then `PUT`s the file with the headers the API signed. It refuses to upload unless `x-amz-acl: public-read` is among them, so every upload is public.
 - Failed uploads retry up to 5 times; an expired session logs in again.
+- A file named after an API proof (see the generate endpoint above) is uploaded into the folder of the user it names; any other file, or one whose proof the API refuses, goes into the worker's own folder.
 - Env (`envs/.env.external`): `PLAP_API_BASE`, `WATCH_DIR`, `WALLET_PRIVKEY` (use a throwaway wallet), optional `UPLOAD_PREFIX` (default `outputs`), `SETTLE_SECONDS`. `make watch-external` runs it.
 - The output bucket must have ACLs enabled (not "bucket owner enforced") for `public-read` to work.
 
