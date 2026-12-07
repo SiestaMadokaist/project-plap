@@ -16,16 +16,18 @@ const PNG_END: [u8; 12] = [0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60,
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Png,
+    Jpeg,
     Webp,
     Mp4,
 }
 
 impl Kind {
-    /// `None` for the formats that can't be checked: those count as complete once settled
+    /// `None` for the formats that can't be checked: those count as complete once stable
     pub fn of(path: &Path) -> Option<Kind> {
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
         match ext.as_str() {
             "png" => Some(Kind::Png),
+            "jpg" | "jpeg" => Some(Kind::Jpeg),
             "webp" => Some(Kind::Webp),
             "mp4" => Some(Kind::Mp4),
             _ => None,
@@ -48,6 +50,7 @@ fn incomplete(why: impl Into<String>) -> io::Result<Verdict> {
 pub fn check<R: Read + Seek>(kind: Kind, file: &mut R, len: u64) -> io::Result<Verdict> {
     match kind {
         Kind::Png => png(file, len),
+        Kind::Jpeg => jpeg(file, len),
         Kind::Webp => webp(file, len),
         Kind::Mp4 => mp4(file, len),
     }
@@ -79,6 +82,20 @@ fn png<R: Read + Seek>(file: &mut R, len: u64) -> io::Result<Verdict> {
     }
     if read_at::<_, 12>(file, len - PNG_END.len() as u64)? != PNG_END {
         return incomplete("png has no IEND chunk at its end yet");
+    }
+    Ok(Verdict::Complete)
+}
+
+/// starts with the `SOI` marker and ends with `EOI`
+fn jpeg<R: Read + Seek>(file: &mut R, len: u64) -> io::Result<Verdict> {
+    if len < 4 {
+        return incomplete(format!("jpeg is only {len} bytes"));
+    }
+    if read_at::<_, 2>(file, 0)? != [0xFF, 0xD8] {
+        return incomplete("not a jpeg: wrong start");
+    }
+    if read_at::<_, 2>(file, len - 2)? != [0xFF, 0xD9] {
+        return incomplete("jpeg has no end marker yet");
     }
     Ok(Verdict::Complete)
 }
@@ -186,7 +203,9 @@ pub mod tests {
         assert_eq!(Kind::of(Path::new("a/b.PNG")), Some(Kind::Png));
         assert_eq!(Kind::of(Path::new("b.webp")), Some(Kind::Webp));
         assert_eq!(Kind::of(Path::new("b.mp4")), Some(Kind::Mp4));
-        assert_eq!(Kind::of(Path::new("b.jpg")), None);
+        assert_eq!(Kind::of(Path::new("b.jpg")), Some(Kind::Jpeg));
+        assert_eq!(Kind::of(Path::new("b.JPEG")), Some(Kind::Jpeg));
+        assert_eq!(Kind::of(Path::new("b.gif")), None);
         assert_eq!(Kind::of(Path::new("png")), None);
     }
 
@@ -198,6 +217,15 @@ pub mod tests {
             assert!(is_incomplete(Kind::Png, &png[..cut]), "cut at {cut}");
         }
         assert!(is_incomplete(Kind::Png, &[b'x'; 64]));
+    }
+
+    #[test]
+    fn jpeg_is_complete_only_with_its_end() {
+        let jpeg = [&[0xFF, 0xD8][..], b"pixels pixels", &[0xFF, 0xD9]].concat();
+        assert_eq!(verdict(Kind::Jpeg, &jpeg), Verdict::Complete);
+        for cut in [0, 3, jpeg.len() - 1, jpeg.len() - 2] {
+            assert!(is_incomplete(Kind::Jpeg, &jpeg[..cut]), "cut at {cut}");
+        }
     }
 
     #[test]
@@ -256,13 +284,13 @@ pub mod tests {
     fn a_file_on_disk_is_checked_by_its_extension() {
         let dir = std::env::temp_dir().join(format!("complete-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (png, jpg) = (dir.join("a.png"), dir.join("a.jpg"));
+        let (png, other) = (dir.join("a.png"), dir.join("a.gif"));
         std::fs::write(&png, b"half a png").unwrap();
-        std::fs::write(&jpg, b"anything").unwrap();
+        std::fs::write(&other, b"anything").unwrap();
         let on_disk = |p: &Path| check_file(p, std::fs::metadata(p).unwrap().len()).unwrap();
-        let (png_verdict, jpg_verdict) = (on_disk(&png), on_disk(&jpg));
+        let (png_verdict, other_verdict) = (on_disk(&png), on_disk(&other));
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(matches!(png_verdict, Verdict::Incomplete(_)));
-        assert_eq!(jpg_verdict, Verdict::Complete);
+        assert_eq!(other_verdict, Verdict::Complete);
     }
 }

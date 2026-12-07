@@ -46,6 +46,23 @@ resource "aws_iam_role_policy" "api" {
         ]
       },
       {
+        # NotifyNewFile (usecases/ws/notify.rs): find a user's connections, drop dead ones,
+        # and push to them.
+        Sid    = "WsRoomRead"
+        Effect = "Allow"
+        Action = ["dynamodb:Query", "dynamodb:DeleteItem"]
+        Resource = [
+          "arn:aws:dynamodb:${var.region}:${local.account_id}:table/${var.stage}-ws_connections",
+          "arn:aws:dynamodb:${var.region}:${local.account_id}:table/${var.stage}-ws_connections/index/username",
+        ]
+      },
+      {
+        Sid      = "WsPush"
+        Effect   = "Allow"
+        Action   = ["execute-api:ManageConnections"]
+        Resource = ["${aws_apigatewayv2_api.ws.execution_arn}/${var.stage}/POST/@connections/*"]
+      },
+      {
         # DDBUserRepository (user.rs), wired into ApiRepos (bin/api/bootstrap/repo.rs): get/put/delete
         # by `username` on the base table; find/login look up by wallet address via Query on the
         # `address` GSI, so that index ARN is needed alongside the base table.
@@ -178,13 +195,12 @@ resource "aws_iam_role_policy" "ws" {
     Version = "2012-10-17"
     Statement = [
       {
-        # NOTE: bin/ws/main.rs handler is currently a stub ($connect/$disconnect match arms are empty) -
-        # no code calls PostToConnection/ManageConnections yet. Kept because it was already granted before
-        # this split; drop it if the push-to-client feature isn't happening soon.
-        Sid      = "ManageConnections"
+        # ConnectSvc / DisconnectSvc (usecases/ws). The ws lambda only joins and removes; pushing
+        # is the api's.
+        Sid      = "WsConnectionsWrite"
         Effect   = "Allow"
-        Action   = ["execute-api:ManageConnections"]
-        Resource = ["arn:aws:execute-api:${var.region}:${local.account_id}:${aws_apigatewayv2_api.ws.id}/*"]
+        Action   = ["dynamodb:PutItem", "dynamodb:DeleteItem"]
+        Resource = ["arn:aws:dynamodb:${var.region}:${local.account_id}:table/${var.stage}-ws_connections"]
       },
     ]
   })

@@ -52,6 +52,9 @@ pub struct ApiEnv {
     /// ComfyUI server i2v prompts are sent to directly, e.g. `http://gpu.example:8188`
     pub i2v_host: URL,
 
+    /// API Gateway's connection management url for the websocket; unset = nothing is pushed.
+    pub ws_management_endpoint: Option<URL>,
+
     /// Ollama chat endpoint, e.g. `http://localhost:11434/api/chat`
     pub refiner_url: URL,
     pub refiner_model: String,
@@ -108,6 +111,11 @@ impl ApiEnv {
 
             user_salt: env::var("USER_SALT").expect("USER_SALT must be set"),
             i2v_host: env::var("I2V_HOST").map(URL).expect("I2V_HOST must be set"),
+
+            ws_management_endpoint: env::var("WS_MANAGEMENT_ENDPOINT")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map(URL),
 
             refiner_url: env::var("REFINER_URL")
                 .map(URL)

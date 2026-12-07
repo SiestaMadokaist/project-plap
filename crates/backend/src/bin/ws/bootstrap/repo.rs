@@ -1,17 +1,28 @@
-use std::sync::Arc;
+use aws_config::SdkConfig;
+use backend::{
+    application::ports::repository::container::HasWsConnection, constant::ddb::DDBTable,
+    infras::repos::dynamo::ws_connection::DDBWsConnectionRepository,
+};
 
-#[derive(Default)]
-#[allow(dead_code)]
-pub struct WsRepos {}
+use crate::env::WsEnv;
+
+pub struct WsRepos {
+    ws_connection: DDBWsConnectionRepository,
+}
 
 impl WsRepos {
-    #[allow(dead_code)]
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(env: &WsEnv, config: &SdkConfig) -> Self {
+        let client = aws_sdk_dynamodb::Client::new(config);
+        let table = DDBTable::WsConnections.table_name(env.stage());
+        Self {
+            ws_connection: DDBWsConnectionRepository::new(client, table),
+        }
     }
+}
 
-    #[allow(dead_code)]
-    pub fn arc() -> Arc<Self> {
-        Arc::new(Self::new())
+impl HasWsConnection for WsRepos {
+    type WsConnection = DDBWsConnectionRepository;
+    fn ws_connection(&self) -> &Self::WsConnection {
+        &self.ws_connection
     }
 }

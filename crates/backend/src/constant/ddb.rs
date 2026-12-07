@@ -12,6 +12,8 @@ pub enum DDBTable {
     Translations,
     #[serde(rename = "users")]
     Users,
+    #[serde(rename = "ws_connections")]
+    WsConnections,
 }
 displayable!(DDBTable);
 

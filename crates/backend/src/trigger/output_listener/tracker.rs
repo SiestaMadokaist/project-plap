@@ -1,14 +1,16 @@
-//! Decides when a file in the watch folder is complete.
+//! Decides when a file in the watch folder is worth trying to upload.
 //!
-//! A file counts as complete once its size and modification time haven't changed for
-//! the settle time. Looking at the folder (instead of subscribing to file events) also
+//! A file is stable once its size and modification time haven't changed for
+//! the stable time. Looking at the folder (instead of subscribing to file events) also
 //! works where those don't arrive: network mounts, WSL's `/mnt`, Windows.
 
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
+
+use crate::application::usecases::agent::save_output::FileVersion;
 
 /// what is uploaded
 const EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "webp", "mp4"];
@@ -16,13 +18,6 @@ const EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "webp", "mp4"];
 const MAX_ATTEMPTS: u32 = 5;
 /// wait before retry `n` is `n` times this
 const RETRY_STEP: Duration = Duration::from_secs(10);
-
-/// The state of a file at one look.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Sig {
-    pub size: u64,
-    pub modified: SystemTime,
-}
 
 #[derive(Debug)]
 enum Status {
@@ -40,7 +35,7 @@ enum Status {
 
 #[derive(Debug)]
 struct Entry {
-    sig: Sig,
+    sig: FileVersion,
     /// since when `sig` hasn't changed
     since: Instant,
     status: Status,
@@ -49,21 +44,21 @@ struct Entry {
 }
 
 pub struct Tracker {
-    settle: Duration,
+    stable: Duration,
     entries: HashMap<PathBuf, Entry>,
 }
 
 impl Tracker {
-    pub fn new(settle: Duration) -> Self {
+    pub fn new(stable: Duration) -> Self {
         Self {
-            settle,
+            stable,
             entries: HashMap::new(),
         }
     }
 
     /// A file that is already there when the worker starts is not uploaded, unless it
     /// changes later.
-    pub fn baseline(&mut self, path: PathBuf, sig: Sig, now: Instant) {
+    pub fn baseline(&mut self, path: PathBuf, sig: FileVersion, now: Instant) {
         let entry = Entry {
             sig,
             since: now,
@@ -75,7 +70,7 @@ impl Tracker {
 
     /// Call for every file at every look. `true` means it is complete and should be
     /// uploaded now.
-    pub fn observe(&mut self, path: &Path, sig: Sig, now: Instant) -> bool {
+    pub fn observe(&mut self, path: &Path, sig: FileVersion, now: Instant) -> bool {
         let Some(entry) = self.entries.get_mut(path) else {
             let entry = Entry {
                 sig,
@@ -87,22 +82,22 @@ impl Tracker {
             return false;
         };
         if entry.sig != sig {
-            // written to (again): wait for it to settle, and upload it as new
+            // written to (again): wait for it to stable, and upload it as new
             entry.sig = sig;
             entry.since = now;
             entry.status = Status::Pending;
             entry.warned = false;
             return false;
         }
-        let settled = now.duration_since(entry.since) >= self.settle && sig.size > 0;
+        let stable = now.duration_since(entry.since) >= self.stable && sig.size > 0;
         match entry.status {
-            Status::Pending => settled,
-            Status::Retry { not_before, .. } => settled && now >= not_before,
+            Status::Pending => stable,
+            Status::Retry { not_before, .. } => stable && now >= not_before,
             Status::Uploaded | Status::Skipped => false,
         }
     }
 
-    /// The content of a settled file is still incomplete. Returns whether this is the first
+    /// The content of a stable file is still incomplete. Returns whether this is the first
     /// time for this version of the file, so that it is only said once. The file stays as it
     /// is, and is looked at again at the next look.
     pub fn incomplete(&mut self, path: &Path) -> bool {
@@ -156,7 +151,7 @@ impl Tracker {
 
 /// The files to consider under `dir`, subfolders included. Symlinks are ignored, so
 /// nothing outside the folder can be reached through it.
-pub fn scan(dir: &Path) -> std::io::Result<Vec<(PathBuf, Sig)>> {
+pub fn scan(dir: &Path) -> std::io::Result<Vec<(PathBuf, FileVersion)>> {
     let mut found = Vec::new();
     let mut pending = vec![dir.to_path_buf()];
     while let Some(dir) = pending.pop() {
@@ -172,7 +167,7 @@ pub fn scan(dir: &Path) -> std::io::Result<Vec<(PathBuf, Sig)>> {
                 let Ok(modified) = meta.modified() else {
                     continue;
                 };
-                let sig = Sig {
+                let sig = FileVersion {
                     size: meta.len(),
                     modified,
                 };
@@ -191,12 +186,14 @@ fn wanted(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::time::SystemTime;
+
     use super::*;
 
-    const SETTLE: Duration = Duration::from_secs(5);
+    const STABLE: Duration = Duration::from_secs(5);
 
-    fn sig(size: u64, secs: u64) -> Sig {
-        Sig {
+    fn sig(size: u64, secs: u64) -> FileVersion {
+        FileVersion {
             size,
             modified: SystemTime::UNIX_EPOCH + Duration::from_secs(secs),
         }
@@ -209,7 +206,7 @@ mod tests {
     #[test]
     fn waits_until_the_file_stops_changing() {
         let (t0, path) = (Instant::now(), Path::new("a.png"));
-        let mut tracker = Tracker::new(SETTLE);
+        let mut tracker = Tracker::new(STABLE);
         assert!(!tracker.observe(path, sig(10, 0), at(t0, 0)));
         // still growing: the clock starts over each time
         assert!(!tracker.observe(path, sig(20, 3), at(t0, 3)));
@@ -221,7 +218,7 @@ mod tests {
     #[test]
     fn an_empty_file_is_never_complete() {
         let (t0, path) = (Instant::now(), Path::new("a.png"));
-        let mut tracker = Tracker::new(SETTLE);
+        let mut tracker = Tracker::new(STABLE);
         tracker.observe(path, sig(0, 0), at(t0, 0));
         assert!(!tracker.observe(path, sig(0, 0), at(t0, 60)));
     }
@@ -229,7 +226,7 @@ mod tests {
     #[test]
     fn files_that_were_there_at_the_start_are_left_alone() {
         let (t0, path) = (Instant::now(), PathBuf::from("old.png"));
-        let mut tracker = Tracker::new(SETTLE);
+        let mut tracker = Tracker::new(STABLE);
         tracker.baseline(path.clone(), sig(10, 0), at(t0, 0));
         assert!(!tracker.observe(&path, sig(10, 0), at(t0, 60)));
         // until someone writes to it
@@ -240,7 +237,7 @@ mod tests {
     #[test]
     fn uploads_once() {
         let (t0, path) = (Instant::now(), Path::new("a.png"));
-        let mut tracker = Tracker::new(SETTLE);
+        let mut tracker = Tracker::new(STABLE);
         tracker.observe(path, sig(10, 0), at(t0, 0));
         assert!(tracker.observe(path, sig(10, 0), at(t0, 6)));
         tracker.uploaded(path);
@@ -250,7 +247,7 @@ mod tests {
     #[test]
     fn retries_a_failure_after_a_pause_and_then_gives_up() {
         let (t0, path) = (Instant::now(), Path::new("a.png"));
-        let mut tracker = Tracker::new(SETTLE);
+        let mut tracker = Tracker::new(STABLE);
         tracker.observe(path, sig(10, 0), at(t0, 0));
         assert!(tracker.observe(path, sig(10, 0), at(t0, 6)));
         assert!(tracker.failed(path, at(t0, 6)));
@@ -270,11 +267,11 @@ mod tests {
     #[test]
     fn an_incomplete_file_is_said_once_until_it_changes() {
         let (t0, path) = (Instant::now(), Path::new("a.mp4"));
-        let mut tracker = Tracker::new(SETTLE);
+        let mut tracker = Tracker::new(STABLE);
         tracker.observe(path, sig(10, 0), at(t0, 0));
         assert!(tracker.observe(path, sig(10, 0), at(t0, 6)));
         assert!(tracker.incomplete(path));
-        // still settled, so still up for looking at, but not said again
+        // still stable, so still up for looking at, but not said again
         assert!(tracker.observe(path, sig(10, 0), at(t0, 7)));
         assert!(!tracker.incomplete(path));
         // it grows: another version
@@ -286,7 +283,7 @@ mod tests {
     #[test]
     fn forgets_vanished_files() {
         let (t0, path) = (Instant::now(), PathBuf::from("a.png"));
-        let mut tracker = Tracker::new(SETTLE);
+        let mut tracker = Tracker::new(STABLE);
         tracker.observe(&path, sig(10, 0), at(t0, 0));
         tracker.retain(&HashSet::new());
         // seen as new again

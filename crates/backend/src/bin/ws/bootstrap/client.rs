@@ -1,17 +1,25 @@
-use std::sync::Arc;
+use backend::{
+    application::ports::clients::container::HasTokenValidator,
+    infras::authorizer::session::JwtValidator,
+};
 
-#[derive(Default)]
-#[allow(dead_code)]
-pub struct WsClients {}
+use crate::env::WsEnv;
+
+pub struct WsClients {
+    validator: JwtValidator,
+}
 
 impl WsClients {
-    #[allow(dead_code)]
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(env: &WsEnv) -> Self {
+        Self {
+            validator: JwtValidator::new(env.auth_secret.clone(), env.auth_min_iat),
+        }
     }
+}
 
-    #[allow(dead_code)]
-    pub fn arc() -> Arc<Self> {
-        Arc::new(Self::new())
+impl HasTokenValidator for WsClients {
+    type Validator = JwtValidator;
+    fn token_validator(&self) -> &Self::Validator {
+        &self.validator
     }
 }

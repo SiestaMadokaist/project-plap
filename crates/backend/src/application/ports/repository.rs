@@ -6,3 +6,4 @@ pub mod prompt_history;
 pub mod story;
 pub mod translation;
 pub mod user;
+pub mod ws_connection;

@@ -1,4 +1,4 @@
-//! The worker against a stand-in for the PLAP api and for storage, with real files.
+//! The output listener against a stand-in for the PLAP api and for storage, with real files.
 
 use std::{
     net::SocketAddr,
@@ -12,6 +12,10 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::{post, put},
     Json, Router,
+};
+use backend::{
+    application::ports::clients::container::HasUploadClient, infras::plap::uploads::PlapUploads,
+    trigger::output_listener::NewOutputListener,
 };
 use domain::{errors::DomainError, storage::StoragePrefix};
 use dto::{
@@ -31,11 +35,10 @@ use pkg::{
     },
 };
 use sha3::{Digest, Keccak256};
-use worker_external::{Env, Worker};
 
 /// Hardhat dev account 0: public, never holds funds.
 const PRIVKEY: &str = "ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
-const SETTLE: Duration = Duration::from_secs(1);
+const STABLE: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 struct Log {
@@ -255,14 +258,27 @@ fn stored(mock: &Mock) -> Vec<(String, Vec<u8>)> {
     mock.log.lock().unwrap().stored.clone()
 }
 
-fn env(base: String, dir: &Path) -> Env {
-    Env {
-        api_base: URL(base.clone()),
-        watch_dir: dir.to_path_buf(),
-        wallet_privkey: EthPriv::try_from(PRIVKEY).unwrap(),
-        upload_prefix: StoragePrefix("outputs".into()),
-        settle: SETTLE,
+struct Clients(PlapUploads);
+
+impl HasUploadClient for Clients {
+    type Upload = PlapUploads;
+    fn upload_client(&self) -> &Self::Upload {
+        &self.0
     }
+}
+
+fn clients(base: String) -> Clients {
+    let wallet = EthPriv::try_from(PRIVKEY).unwrap();
+    Clients(PlapUploads::new(reqwest::Client::new(), URL(base), &wallet).unwrap())
+}
+
+fn listener<'a>(clients: &'a Clients, dir: &Path) -> NewOutputListener<'a, Clients> {
+    NewOutputListener::new(
+        clients,
+        dir.to_path_buf(),
+        StoragePrefix("outputs".into()),
+        STABLE,
+    )
 }
 
 #[tokio::test]
@@ -270,7 +286,8 @@ async fn uploads_complete_files_as_public() {
     let (mock, base) = start_mock().await;
     let dir = watch_dir();
     std::fs::write(dir.join("old.png"), b"from before").unwrap();
-    let mut worker = Worker::new(&env(base, &dir)).unwrap();
+    let clients = clients(base);
+    let mut worker = listener(&clients, &dir);
     worker.start().await.unwrap();
     assert_eq!(mock.log.lock().unwrap().logins, 1);
 
@@ -337,7 +354,8 @@ async fn uploads_complete_files_as_public() {
 async fn a_stalled_mp4_waits_for_its_index() {
     let (mock, base) = start_mock().await;
     let dir = watch_dir();
-    let mut worker = Worker::new(&env(base, &dir)).unwrap();
+    let clients = clients(base);
+    let mut worker = listener(&clients, &dir);
     worker.start().await.unwrap();
 
     let t0 = Instant::now();
@@ -384,7 +402,8 @@ fn finished_mp4(frames: u8) -> Vec<u8> {
 async fn a_file_named_after_a_proof_goes_to_its_users_folder() {
     let (mock, base) = start_mock().await;
     let dir = watch_dir();
-    let mut worker = Worker::new(&env(base, &dir)).unwrap();
+    let clients = clients(base);
+    let mut worker = listener(&clients, &dir);
     worker.start().await.unwrap();
 
     let good = GOOD_MAC.repeat(32);
