@@ -11,7 +11,7 @@ FRONTEND_BUCKET          = $(shell cd terraform && terraform output -raw fronten
 FRONTEND_DISTRIBUTION_ID = $(shell cd terraform && terraform output -raw frontend_distribution_id 2>/dev/null)
 API_URL                  = $(shell cd terraform && terraform output -raw api_url 2>/dev/null)
 
-.PHONY: all verify check lint fmt test typos build package plan deploy run run-api watch-api \
+.PHONY: all fullcheck ci-build ci-lint ci-test ci-typos ci-frontend verify check lint fmt test typos build package plan deploy run run-api watch-api \
         invoke-api invoke-ws invoke-cron tf-init clean \
         build-external build-api package-api deploy-api build-ws package-ws deploy-ws watch-trusted frontend-serve frontend-build frontend-deploy \
         coverage coverage-summary coverage-lcov dynamo dynamo-tables pm2 pm2-stop \
@@ -40,6 +40,42 @@ test:
 
 typos:
 	typos
+
+# What a PR to main runs: one `ci-<job>` per job of .github/workflows/ci.yml, same commands.
+# Keep the two in step. All jobs run even if one fails, like on GitHub.
+CI_JOBS := build lint test typos frontend
+
+ci-build:
+	cargo check --all-targets
+
+ci-lint:
+	cargo clippy -p backend --features datatransfer
+
+ci-test:
+	cargo test -p backend --features datatransfer
+
+ci-typos:
+	typos
+
+ci-frontend:
+	cargo check -p frontend --target wasm32-unknown-unknown
+
+fullcheck:
+	@failed=""; \
+	for job in $(CI_JOBS); do \
+		echo "=== $$job"; \
+		$(MAKE) --no-print-directory ci-$$job || failed="$$failed $$job"; \
+	done; \
+	echo "=== fullcheck"; \
+	for job in $(CI_JOBS); do \
+		case " $$failed " in *" $$job "*) echo "  FAIL $$job" ;; *) echo "  ok   $$job" ;; esac; \
+	done; \
+	untracked=$$(git ls-files --others --exclude-standard); \
+	if [ -n "$$untracked" ]; then \
+		echo "note: untracked files are used here but GitHub won't have them until committed:"; \
+		echo "$$untracked" | sed 's/^/    /'; \
+	fi; \
+	test -z "$$failed"
 
 # frontend is wasm-only (won't build for the host target). --ignore-run-fail still
 # emits the report while the pkg/domain fixture tests are red.
