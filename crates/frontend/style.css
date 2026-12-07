@@ -1198,3 +1198,36 @@ body {
 .preview .auth-error {
   margin: 6px;
 }
+
+/* whether the server's websocket is connected */
+.conn-light {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+.conn-light::before {
+  content: "";
+  display: block;
+  width: 10px;
+  height: 10px;
+  margin: auto;
+  border-radius: 50%;
+  background: #b8bfcc;
+}
+.conn-light[data-state="open"]::before {
+  background: #86e3a5;
+}
+.conn-light[data-state="closed"]::before {
+  background: #ff9fae;
+}
+/* where the preview panel would be, when it is hidden */
+.conn-floating {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 40;
+}

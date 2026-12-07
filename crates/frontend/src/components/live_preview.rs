@@ -13,10 +13,11 @@ use wasm_bindgen_futures::{spawn_local, JsFuture};
 
 use crate::{
     api::upload::UploadApi,
+    components::connection_light::ConnectionLight,
     debounce::debounced,
     env::ENV,
     media::{file_name, is_output, is_video},
-    notifications,
+    notifications::{self, Status},
 };
 
 /// A file is announced when its upload starts, not once it's there.
@@ -130,7 +131,10 @@ pub fn LivePreview(jwt: JWT) -> impl IntoView {
                 .and_then(|url| position_of(&generated, &url));
             // on the first fetch, and when the day has turned, show the newest
             let showing = files.with_untracked(|f| f.get(index.get_untracked()).cloned());
-            let stay = showing.and_then(|s| generated.iter().position(|f| f.path == s.path));
+            let was_newest = index.get_untracked() + 1 >= files.with_untracked(Vec::len);
+            let stay = showing
+                .filter(|_| !was_newest)
+                .and_then(|s| generated.iter().position(|f| f.path == s.path));
             files.set(generated);
             index.set(found.or(stay).unwrap_or(newest));
             if found.is_some() {
@@ -152,7 +156,7 @@ pub fn LivePreview(jwt: JWT) -> impl IntoView {
             look();
         }
     });
-    notifications::listen(ENV.ws, jwt, move |message| {
+    let connection = notifications::listen(ENV.ws, jwt, move |message| {
         let ServerMessage::NewFile { public_url, .. } = message;
         // a first frame uploaded from this page is not a result
         if is_output(&public_url) {
@@ -160,6 +164,16 @@ pub fn LivePreview(jwt: JWT) -> impl IntoView {
             tries.set_value(0);
             look();
         }
+    });
+    // whatever was announced while disconnected was missed
+    Effect::new(move |opened: Option<bool>| {
+        let open = connection.is_some_and(|c| c.status.get() == Status::Open);
+        let before = opened.unwrap_or(false);
+        // the first connection comes with the first fetch
+        if open && before {
+            fetch();
+        }
+        before || open
     });
 
     let count = move || files.with(Vec::len);
@@ -184,9 +198,20 @@ pub fn LivePreview(jwt: JWT) -> impl IntoView {
     let visible = move || !closed.get() && (count() != 0 || error.with(Option::is_some));
 
     view! {
+        {connection
+            .map(|connection| {
+                view! {
+                    <Show when=move || !visible()>
+                        <div class="conn-floating">
+                            <ConnectionLight connection />
+                        </div>
+                    </Show>
+                }
+            })}
         <Show when=visible>
             <aside class="preview" class:minimized=move || minimized.get()>
                 <header class="preview-bar">
+                    {connection.map(|connection| view! { <ConnectionLight connection /> })}
                     <button
                         type="button"
                         class="preview-title"

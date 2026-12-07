@@ -1,14 +1,18 @@
 //! What the server pushes over its websocket, such as a file being uploaded into
 //! the user's folder.
 
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
+use std::{
+    rc::Rc,
+    sync::{Arc, Mutex},
+    task::{ready, Poll},
 };
 
 use dto::resources::ws::{ServerMessage, WS_PROTOCOL};
-use futures_util::StreamExt;
-use gloo_net::websocket::{futures::WebSocket, Message};
+use futures_util::{
+    future::{self, AbortHandle},
+    SinkExt, StreamExt,
+};
+use gloo_net::websocket::{futures::WebSocket, Message, State};
 use leptos::prelude::*;
 use pkg::auth::claims::JWT;
 use wasm_bindgen_futures::{spawn_local, JsFuture};
@@ -39,44 +43,120 @@ async fn sleep(ms: i32) {
     let _ = JsFuture::from(promise).await;
 }
 
-/// Connects to `url` as the owner of `jwt` and passes on every message. Connects
-/// again when the connection is lost (the server ends it after a while), and
-/// stops when the calling component is unmounted. Does nothing if `url` is empty.
-pub fn listen(url: &'static str, jwt: JWT, on_message: impl Fn(ServerMessage) + 'static) {
-    if url.is_empty() {
-        return;
-    }
-    let closed = Arc::new(AtomicBool::new(false));
-    on_cleanup({
-        let closed = closed.clone();
-        move || closed.store(true, Ordering::Relaxed)
-    });
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Connecting,
+    Open,
+    Closed,
+}
 
-    spawn_local(async move {
-        let mut wait = RECONNECT_MS;
-        while !closed.load(Ordering::Relaxed) {
-            let opened_at = js_sys::Date::now();
-            // browsers can't set headers on a websocket, so the token goes along
-            // with the protocol name
-            if let Ok(mut socket) = WebSocket::open_with_protocols(url, &[WS_PROTOCOL, &jwt.0]) {
-                // ends when the server closes the connection, or it breaks
-                while let Some(Ok(received)) = socket.next().await {
-                    if closed.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    let Message::Text(text) = received else {
-                        continue;
-                    };
+/// A websocket kept open for as long as the component that asked for it.
+#[derive(Clone, Copy)]
+pub struct Connection {
+    pub status: ReadSignal<Status>,
+    start: StoredValue<Rc<dyn Fn()>, LocalStorage>,
+}
+
+impl Connection {
+    /// Drops the current connection, or stops waiting for the next attempt, and
+    /// connects right away.
+    pub fn reconnect(&self) {
+        self.start.with_value(|start| start());
+    }
+}
+
+/// One connection, from opening it until it is lost.
+async fn session(
+    url: &str,
+    jwt: &JWT,
+    status: WriteSignal<Status>,
+    on_message: &dyn Fn(ServerMessage),
+) {
+    // browsers can't set headers on a websocket, so the token goes along with
+    // the protocol name
+    let Ok(mut socket) = WebSocket::open_with_protocols(url, &[WS_PROTOCOL, &jwt.0]) else {
+        return;
+    };
+    let mut opening = true;
+    // ends when the server closes the connection, or it breaks
+    future::poll_fn(|cx| {
+        // ready once it is no longer connecting; nothing is ever sent
+        if opening && socket.poll_ready_unpin(cx).is_ready() {
+            opening = false;
+            if matches!(socket.state(), State::Open) {
+                status.try_set(Status::Open);
+            }
+        }
+        loop {
+            match ready!(socket.poll_next_unpin(cx)) {
+                Some(Ok(Message::Text(text))) => {
                     // anything else the gateway says is none of our messages
                     if let Ok(message) = serde_json::from_str::<ServerMessage>(&text) {
                         on_message(message);
                     }
                 }
+                Some(Ok(Message::Bytes(_))) => {}
+                Some(Err(_)) | None => return Poll::Ready(()),
             }
-            wait = next_wait(wait, js_sys::Date::now() - opened_at);
-            sleep(wait).await;
         }
+    })
+    .await;
+}
+
+/// Ends the running connection, if any, and notes which one runs now.
+fn replace(running: &Mutex<Option<AbortHandle>>, next: Option<AbortHandle>) {
+    // held only here, so it can't be poisoned
+    if let Ok(mut current) = running.lock() {
+        if let Some(previous) = std::mem::replace(&mut *current, next) {
+            previous.abort();
+        }
+    }
+}
+
+/// Connects to `url` as the owner of `jwt` and passes on every message. Connects
+/// again when the connection is lost (the server ends it after a while), and
+/// stops when the calling component is unmounted. `None` if `url` is empty.
+pub fn listen(
+    url: &'static str,
+    jwt: JWT,
+    on_message: impl Fn(ServerMessage) + 'static,
+) -> Option<Connection> {
+    if url.is_empty() {
+        return None;
+    }
+    let (status, set_status) = signal(Status::Connecting);
+    let running = Arc::new(Mutex::new(None::<AbortHandle>));
+    on_cleanup({
+        let running = running.clone();
+        move || replace(&running, None)
     });
+
+    let on_message: Rc<dyn Fn(ServerMessage)> = Rc::new(on_message);
+    let start: Rc<dyn Fn()> = Rc::new(move || {
+        let (jwt, on_message) = (jwt.clone(), on_message.clone());
+        let (connections, handle) = future::abortable(async move {
+            let mut wait = RECONNECT_MS;
+            loop {
+                set_status.try_set(Status::Connecting);
+                let opened_at = js_sys::Date::now();
+                session(url, &jwt, set_status, on_message.as_ref()).await;
+                set_status.try_set(Status::Closed);
+                wait = next_wait(wait, js_sys::Date::now() - opened_at);
+                sleep(wait).await;
+            }
+        });
+        replace(&running, Some(handle));
+        // aborted is the only way it ends
+        spawn_local(async move {
+            let _: Result<(), _> = connections.await;
+        });
+    });
+    start();
+
+    Some(Connection {
+        status,
+        start: StoredValue::new_local(start),
+    })
 }
 
 #[cfg(test)]

@@ -13,11 +13,13 @@ use web_sys::HtmlElement;
 
 use crate::{
     api::upload::UploadApi,
-    components::{dash_bar::DashBar, page_title::use_page_title},
+    components::{
+        connection_light::ConnectionLight, dash_bar::DashBar, page_title::use_page_title,
+    },
     debounce::debounced,
     env::ENV,
     media::{file_name, is_output, is_video},
-    notifications,
+    notifications::{self, Status},
 };
 
 /// How long after a file is announced before the list is fetched again: it is
@@ -155,12 +157,22 @@ pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView
 
     // several files announced close together are fetched once
     let on_new_file = debounced(UPLOAD_DELAY, move || load_dates(true));
-    notifications::listen(ENV.ws, jwt.clone(), move |message| {
+    let connection = notifications::listen(ENV.ws, jwt.clone(), move |message| {
         let ServerMessage::NewFile { public_url, .. } = message;
         // an input, such as a first frame, isn't listed here
         if is_output(&public_url) {
             on_new_file();
         }
+    });
+    // whatever was announced while disconnected was missed
+    Effect::new(move |opened: Option<bool>| {
+        let open = connection.is_some_and(|c| c.status.get() == Status::Open);
+        let before = opened.unwrap_or(false);
+        // the first connection comes with the first fetch
+        if open && before {
+            load_dates(true);
+        }
+        before || open
     });
 
     let count = move || files.with(Vec::len);
@@ -272,6 +284,7 @@ pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView
                     >
                         {move || if loading.get() { "Loading…" } else { "Refresh" }}
                     </button>
+                    {connection.map(|connection| view! { <ConnectionLight connection /> })}
                 </div>
 
                 {move || error.get().map(|e| view! { <p class="auth-error">{e}</p> })}
