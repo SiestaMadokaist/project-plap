@@ -13,9 +13,9 @@ pub struct Env {
     pub model_bucket: &'static str,
     /// S3 bucket for generated input/output artifacts.
     pub io_bucket: &'static str,
-    /// Address of the ComfyUI server that generates, such as
-    /// `http://127.0.0.1:8188`. Empty means the frontend doesn't listen to it.
-    pub engine: &'static str,
+    /// Websocket the server announces new files on, such as `wss://…`. Empty
+    /// means the frontend doesn't listen.
+    pub ws: &'static str,
 }
 
 pub const ENV: Env = Env {
@@ -31,7 +31,7 @@ pub const ENV: Env = Env {
         Some(v) => v,
         None => "ap3.ramadoka.com",
     },
-    engine: match option_env!("PLAP_ENGINE") {
+    ws: match option_env!("PLAP_WS") {
         Some(v) => v,
         None => "",
     },

@@ -50,7 +50,7 @@ use self::{
 use crate::{
     api::{plap::PlapApi, template::TemplateApi, upload::UploadApi, worker::WorkerApi},
     clipboard,
-    components::{dash_bar::DashBar, page_title::use_page_title},
+    components::{dash_bar::DashBar, live_preview::LivePreview, page_title::use_page_title},
     debounce::debounced,
     env::ENV,
 };
@@ -916,6 +916,7 @@ fn StorylineView(
 #[component]
 pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView {
     let account = jwt.clone();
+    let preview = jwt.clone();
     let host = URL(ENV.api_base.into());
     let api = StoredValue::new(WorkerApi::new(jwt.clone(), host.clone()));
     let uploads = StoredValue::new(UploadApi::new(jwt.clone(), host.clone()));
@@ -967,6 +968,7 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
     view! {
         <main class="dash" on:dragover=ignore_files on:drop=ignore_files>
             <DashBar jwt=account set_session />
+            <LivePreview jwt=preview />
 
             <section class="dash-body wide">
                 <h1>"Storyboard"</h1>

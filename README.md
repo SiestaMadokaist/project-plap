@@ -108,7 +108,7 @@ terraform/
 
 Tells a user's browser that a file is on its way into their folder.
 
-- Connect to the `ws_endpoint` terraform output with `new WebSocket(url, ["plap.v1", token])`, where `token` is the session token from login. A bad or missing token is refused (401). The room is the token's username; a client can't name one.
+- Connect to `wss://plap-ws.ramadoka.com` (the `ws_url` terraform output) with `new WebSocket(url, ["plap.v1", token])`, where `token` is the session token from login. A bad or missing token is refused (401). The room is the token's username; a client can't name one.
 - On every signed upload (`/hq/upload/presign` and `.../attributed`) the API sends everyone in that user's room `{"msg": "newFile", "type": "video" | "image", "public_url": "..."}`. The file may not be uploaded yet.
 - Clients send nothing that is acted on. API Gateway closes idle sockets after 10 minutes and any socket after 2 hours: ping, and reconnect.
 - The API pushes through API Gateway's management API, authorized by IAM. Connections are kept in `<stage>-ws_connections` and get nothing after their token expires.

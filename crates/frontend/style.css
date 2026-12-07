@@ -845,7 +845,7 @@ body {
 }
 
 .out-caption {
-  margin-top: 6px;
+  margin: 0 0 8px;
   overflow-wrap: anywhere;
 }
 
@@ -1107,4 +1107,127 @@ body {
     animation-duration: 0.001ms !important;
     transition-duration: 0.001ms !important;
   }
+}
+
+/* latest output, floating at the bottom right */
+.preview {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 40;
+  width: max(25vw, 300px);
+  max-width: calc(100vw - 32px);
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+}
+.preview.minimized {
+  width: 300px;
+}
+.preview-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+}
+.preview-title,
+.preview-btn {
+  background: none;
+  border: 0;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 4px 6px;
+}
+.preview-title {
+  flex: 1;
+  text-align: left;
+  color: var(--text);
+}
+.preview-btn[aria-pressed="true"] {
+  color: var(--accent);
+}
+.preview-new {
+  margin-left: 8px;
+  color: var(--accent);
+}
+.preview-file {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 0 12px 6px;
+  font-size: 12px;
+}
+.preview-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-dim);
+}
+.preview-media img,
+.preview-media video {
+  display: block;
+  width: 100%;
+  height: max(25vh, 180px);
+  object-fit: contain;
+  background: #000;
+}
+.preview-nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+}
+.preview-nav .out-slider {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+.preview-nav .preview-btn {
+  font-size: 20px;
+}
+.preview-nav .preview-btn:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+.preview .auth-error {
+  margin: 6px;
+}
+
+/* whether the server's websocket is connected */
+.conn-light {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+.conn-light::before {
+  content: "";
+  display: block;
+  width: 10px;
+  height: 10px;
+  margin: auto;
+  border-radius: 50%;
+  background: #b8bfcc;
+}
+.conn-light[data-state="open"]::before {
+  background: #86e3a5;
+}
+.conn-light[data-state="closed"]::before {
+  background: #ff9fae;
+}
+/* where the preview panel would be, when it is hidden */
+.conn-floating {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 40;
 }
