@@ -32,7 +32,7 @@ impl<'a, C: HandleInferenceClients> HandleInference<'a, C> {
         }
     }
 
-    async fn workflow(&self) -> Result<Option<comfy::workflow::api::ExportApi>, DomainError> {
+    async fn workflow(&self) -> Result<Option<comfy::workflow::api::PromptNodes>, DomainError> {
         let Some(wf_path) = &self.task.wf_path else {
             return Ok(None);
         };

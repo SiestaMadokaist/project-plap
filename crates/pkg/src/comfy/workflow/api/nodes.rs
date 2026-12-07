@@ -5,6 +5,16 @@ use crate::comfy::workflow::api::inputs;
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Meta {
     title: String,
+    // what else the editor wrote (e.g. `cnr_id`, `ver`), kept as it is
+    #[serde(flatten)]
+    other: serde_json::Map<String, serde_json::Value>,
+}
+
+impl Meta {
+    /// the name the node has in the editor, which is how a template marks the nodes to fill
+    pub fn title(&self) -> &str {
+        &self.title
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -27,6 +37,22 @@ pub enum Known {
     SD3Latent(NodeInput<inputs::EmptySD3LatentImage>),
     #[serde(rename = "KSampler")]
     KSampler(NodeInput<inputs::KSampler>),
+    #[serde(rename = "CheckpointLoaderSimple")]
+    CheckpointLoader(NodeInput<inputs::CkptName>),
+    #[serde(rename = "LTXVAudioVAELoader")]
+    AudioVaeLoader(NodeInput<inputs::CkptName>),
+    #[serde(rename = "LTXAVTextEncoderLoader")]
+    AudioTextEncoderLoader(NodeInput<inputs::CkptName>),
+    #[serde(rename = "LoadImage")]
+    LoadImage(NodeInput<inputs::LoadImage>),
+    #[serde(rename = "PrimitiveInt")]
+    PrimitiveInt(NodeInput<inputs::PrimitiveInt>),
+    #[serde(rename = "PrimitiveStringMultiline")]
+    PrimitiveString(NodeInput<inputs::PrimitiveString>),
+    #[serde(rename = "SaveVideo")]
+    SaveVideo(NodeInput<inputs::SaveVideo>),
+    #[serde(rename = "RandomNoise")]
+    RandomNoise(NodeInput<inputs::RandomNoise>),
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]

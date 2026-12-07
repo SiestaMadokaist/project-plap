@@ -13,10 +13,11 @@ terraform/*.tfvars.json
 terraform/local/.terraform/
 terraform/local/terraform.tfstate
 terraform/local/terraform.tfstate.backup
+terraform.tfstate.lock.info
 
 # ide / tools
 .claude/
 o.txt
 samples/outputs
 samples/inputs/images
-playground
+playground/

@@ -62,6 +62,10 @@ pub enum DomainError {
     #[error("Bill Optimization: {0}")]
     BillOptimization(String),
 
+    /// ollama shares the GPU with ComfyUI, so nothing may use it while the queue runs
+    #[error("the gpu is in use by the inference queue")]
+    GPUInUse,
+
     #[error("transfer size {size} bytes exceeds the {limit} byte limit")]
     TransferTooLarge { size: u64, limit: u64 },
 }

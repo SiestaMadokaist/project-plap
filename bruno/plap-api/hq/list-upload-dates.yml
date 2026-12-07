@@ -1,0 +1,22 @@
+info:
+  name: List upload dates
+  type: http
+  seq: 3
+
+http:
+  method: POST
+  url: "{{baseUrl}}/hq/upload/dates"
+  auth:
+    type: bearer
+    token: "{{token}}"
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  The days the logged-in user has uploads on, newest first, e.g. `{"dates": ["2026-12-04", "2026-12-03"]}`.
+  Each one is a valid `date` for `/hq/upload/list`.
+  No body: the user is the one of the token. Folders under the user's that are not a date are skipped.

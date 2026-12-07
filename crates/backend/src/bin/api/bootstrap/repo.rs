@@ -3,14 +3,14 @@ use std::sync::Arc;
 use aws_config::SdkConfig;
 use backend::{
     application::ports::repository::container::{
-        HasAgentCommand, HasHotReload, HasStoryTemplate, HasUser,
+        HasAgentCommand, HasHotReload, HasStoryTemplate, HasUser, HasWsConnection,
     },
     constant::ddb::DDBTable,
     infras::{
         repos::{
             dynamo::{
                 agent_command::DDBAgentCommandRepository, hotreload::DDBHotReloadRepository,
-                user::DDBUserRepository,
+                user::DDBUserRepository, ws_connection::DDBWsConnectionRepository,
             },
             multi::story::S3StoryRepository,
         },
@@ -25,6 +25,7 @@ pub struct ApiRepos {
     hotreload: DDBHotReloadRepository,
     user: DDBUserRepository,
     story: S3StoryRepository,
+    ws_connection: DDBWsConnectionRepository,
 }
 
 impl ApiRepos {
@@ -55,6 +56,10 @@ impl ApiRepos {
             ),
             user: DDBUserRepository::new(client.clone(), DDBTable::Users.table_name(stage)),
             story: S3StoryRepository::new(storage),
+            ws_connection: DDBWsConnectionRepository::new(
+                client.clone(),
+                DDBTable::WsConnections.table_name(stage),
+            ),
         }
     }
 }
@@ -70,6 +75,13 @@ impl HasHotReload for ApiRepos {
     type HotReload = DDBHotReloadRepository;
     fn hotreload(&self) -> &Self::HotReload {
         &self.hotreload
+    }
+}
+
+impl HasWsConnection for ApiRepos {
+    type WsConnection = DDBWsConnectionRepository;
+    fn ws_connection(&self) -> &Self::WsConnection {
+        &self.ws_connection
     }
 }
 

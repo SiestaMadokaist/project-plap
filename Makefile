@@ -13,8 +13,9 @@ API_URL                  = $(shell cd terraform && terraform output -raw api_url
 
 .PHONY: all verify check lint fmt test typos build package plan deploy run run-api watch-api \
         invoke-api invoke-ws invoke-cron tf-init clean \
-        build-api package-api deploy-api watch-trusted frontend-serve frontend-build frontend-deploy \
-        coverage coverage-summary coverage-lcov dynamo dynamo-tables pm2 pm2-stop
+        build-external build-api package-api deploy-api build-ws package-ws deploy-ws watch-trusted frontend-serve frontend-build frontend-deploy \
+        coverage coverage-summary coverage-lcov dynamo dynamo-tables pm2 pm2-stop \
+        pm2build build-local start-api start-trusted start-frontend
 
 all: verify build
 
@@ -62,11 +63,11 @@ build:
 	cargo lambda build -p backend --release --arm64 $(FEATURES) --bin api --bin ws --bin cron
 
 # Each function ships its own dotenv at the zip root, loaded via ENV_PATH (see lambda.tf).
-# api needs the auth/storage vars in envs/.env.api; ws/cron run on envs/.env.production.
+# api needs the auth/storage vars in envs/.env.api, ws runs on envs/.env.ws, cron on envs/.env.production.
 package: build
 	mkdir -p $(DIST_DIR)
 	@for fn in $(FUNCTIONS); do \
-		case $$fn in api) env=$(ENV_DIR)/.env.api ;; *) env=$(ENV_DIR)/.env.production ;; esac; \
+		case $$fn in api) env=$(ENV_DIR)/.env.api ;; ws) env=$(ENV_DIR)/.env.ws ;; *) env=$(ENV_DIR)/.env.production ;; esac; \
 		echo "unzipped size $$fn: $$(du -h target/lambda/$$fn/bootstrap | cut -f1) ($$env)"; \
 		rm -f $(DIST_DIR)/$$fn.zip; \
 		zip -j $(DIST_DIR)/$$fn.zip target/lambda/$$fn/bootstrap $$env; \
@@ -84,8 +85,47 @@ package-api: build-api
 	zip -j $(DIST_DIR)/api.zip target/lambda/api/bootstrap $(ENV_DIR)/.env.api
 
 # for now deprecated because the migration from direct aws lambda logic to axum-server
-# deploy-api: package-api
-# 	cd terraform && terraform apply -target=aws_lambda_function.api -auto-approve $(TF_VARS)
+deploy-api: package-api
+	cd terraform && terraform apply -target=aws_lambda_function.api -auto-approve $(TF_VARS)
+
+# --- deploy the websocket: its function, table, domain, and both roles' access to them ---
+# The api needs `make deploy-api` too: that is what gives it the code that pushes, and
+# WS_MANAGEMENT_ENDPOINT.
+
+build-ws:
+	cargo lambda build -p backend --release --arm64 $(FEATURES) --bin ws
+
+# ws reads envs/.env.ws (see lambda.tf); it needs the api's AUTH_SECRET in there
+package-ws: build-ws
+	mkdir -p $(DIST_DIR)
+	@echo "unzipped size ws: $$(du -h target/lambda/ws/bootstrap | cut -f1)"
+	rm -f $(DIST_DIR)/ws.zip
+	zip -j $(DIST_DIR)/ws.zip target/lambda/ws/bootstrap $(ENV_DIR)/.env.ws
+
+# no -auto-approve: it changes IAM and tables, so read the plan first
+deploy-ws: package-ws
+	cd terraform && terraform apply $(TF_VARS) \
+		-target=aws_dynamodb_table.ws_connections \
+		-target=aws_lambda_function.ws \
+		-target=aws_iam_role_policy.ws \
+		-target=aws_iam_role_policy.api \
+		-target=aws_lambda_permission.ws \
+		-target=aws_apigatewayv2_stage.ws \
+		-target=aws_apigatewayv2_api_mapping.ws \
+		-target=aws_route53_record.ws_a \
+		-target=aws_route53_record.ws_aaaa
+
+# --- external worker: a plain binary for the GPU machine, uploaded to S3 by hand ---
+# Built for this machine's OS/arch (use `make build-external EXTERNAL_TARGET=<triple>` to
+# cross-build, the target must be installed: `rustup target add <triple>`).
+
+EXTERNAL_TARGET ?=
+
+build-external:
+	cargo build -p backend --bin worker-external --release $(if $(EXTERNAL_TARGET),--target $(EXTERNAL_TARGET))
+	mkdir -p $(DIST_DIR)
+	cp target/$(if $(EXTERNAL_TARGET),$(EXTERNAL_TARGET)/)release/worker-external $(DIST_DIR)/worker-external
+	@echo "built: $(DIST_DIR)/worker-external ($$(du -h $(DIST_DIR)/worker-external | cut -f1))"
 
 # --- frontend (Leptos CSR, requires: cargo install trunk) ---
 
@@ -137,12 +177,43 @@ watch-api:
 watch-trusted:
 	ENV_PATH=$(ENV_DIR)/.env.trusted cargo watch -w crates -w Cargo.toml -x 'run -p backend --features datatransfer --bin worker-trusted'
 
+watch-external:
+	ENV_PATH=$(ENV_DIR)/.env.external cargo watch -w crates -w Cargo.toml -x 'run -p backend --bin worker-external'
+
 # dynamo + watch-api + watch-trusted + frontend-serve in the background (requires: npm i -g pm2).
 # Safe to re-run: it restarts them. Follow output with `pm2 logs`.
+# (deletes them first: pm2 would otherwise keep the commands `pm2build` started them with)
 pm2:
+	-pm2 delete ecosystem.config.cjs >/dev/null 2>&1
 	pm2 start ecosystem.config.cjs
 
-# leaves the dynamodb-local container running
+# Same processes, built once and not watched: editing the code restarts nothing.
+# Run it again to pick up changes.
+PM2_FRONTEND_DIST := $(CURDIR)/target/pm2-frontend/dist
+# trunk serve always watches something: point it at a folder nothing writes to
+PM2_FRONTEND_IDLE := $(CURDIR)/target/pm2-frontend/idle
+
+pm2build: build-local
+	-pm2 delete ecosystem.config.cjs >/dev/null 2>&1
+	PM2_BUILT=1 pm2 start ecosystem.config.cjs
+
+build-local:
+	cargo build -p backend --bin api
+	cargo build -p backend --features datatransfer --bin worker-trusted
+	mkdir -p $(PM2_FRONTEND_IDLE)
+	$(FRONTEND_ENV) cd crates/frontend && trunk build --dist $(PM2_FRONTEND_DIST)
+
+# what `pm2build` has pm2 run: no building here (the frontend only re-checks its build)
+start-api:
+	ENV_PATH=$(ENV_DIR)/.env.api.localhost ./target/debug/api
+
+start-trusted:
+	ENV_PATH=$(ENV_DIR)/.env.trusted ./target/debug/worker-trusted
+
+start-frontend:
+	$(FRONTEND_ENV) cd crates/frontend && trunk serve --dist $(PM2_FRONTEND_DIST) --watch $(PM2_FRONTEND_IDLE) --no-autoreload true
+
+# stops what `pm2` or `pm2build` started; leaves the dynamodb-local container running
 pm2-stop:
 	pm2 delete ecosystem.config.cjs
 

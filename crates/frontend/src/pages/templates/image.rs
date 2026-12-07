@@ -211,8 +211,13 @@ pub(super) fn SceneImage(
         input.set_value("");
     };
 
+    let source = move || preview.get().or_else(|| stored.get());
+    // what the full size view can show: an image that is there and loads
+    let viewable = move || source().filter(|s| broken.get().as_ref() != Some(s));
+    let viewing = RwSignal::new(false);
+
     let thumbnail = move || {
-        let Some(source) = preview.get().or_else(|| stored.get()) else {
+        let Some(source) = source() else {
             return view! { <span>"Drop an image, or click to pick one"</span> }.into_any();
         };
         if broken.get().as_ref() == Some(&source) {
@@ -246,7 +251,46 @@ pub(super) fn SceneImage(
                 {thumbnail}
                 <input type="file" accept="image/*" on:change=on_pick />
             </label>
+            {move || {
+                viewable()
+                    .map(|source| {
+                        view! {
+                            <button class="link-btn" on:click=move |_| viewing.set(true)>
+                                "View full size"
+                            </button>
+                            <Show when=move || viewing.get()>
+                                <ImageModal source=source.clone() open=viewing />
+                            </Show>
+                        }
+                    })
+            }}
             {move || error().map(|e| view! { <p class="auth-error">{e}</p> })}
+        </div>
+    }
+}
+
+/// `source` as large as the screen allows, over everything else. Click outside
+/// the image, the ✕ or Esc closes it.
+#[component]
+fn ImageModal(source: String, open: RwSignal<bool>) -> impl IntoView {
+    // removed together with the modal
+    window_event_listener(leptos::ev::keydown, move |ev| {
+        if ev.key() == "Escape" {
+            open.set(false);
+        }
+    });
+
+    view! {
+        <div class="modal" on:click=move |_| open.set(false)>
+            <button class="modal-close" title="Close (Esc)" on:click=move |_| open.set(false)>
+                "✕"
+            </button>
+            <img
+                src=source
+                alt="Source image, full size"
+                // the image itself isn't a place to close from
+                on:click=|ev| ev.stop_propagation()
+            />
         </div>
     }
 }

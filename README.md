@@ -63,7 +63,7 @@ make build-api    # build/package/deploy just api, skipping ws/cron (still WIP p
 make package-api
 make deploy-api
 
-make run-api      # axum server for api on http://localhost:3000 (BIND_ADDR to change)
+make run-api      # axum server for api on http://localhost:3000 (BIND_ADDR to change; IS_LAMBDA=true serves api gateway events instead, set in the deployed `envs/.env.api`)
 make invoke-api   # invoke api locally with /tmp/api.json
 make invoke-ws    # invoke ws locally with events/ws.json
 make invoke-cron  # invoke cron locally with events/cron.json
@@ -104,17 +104,44 @@ terraform/
 | translate_deathflag | `cron(30 * * * ? *)` (hourly, :30) | `cron/translate`, novel `n4449cj` |
 | translate_re0 | `cron(0 * * * ? *)` (hourly, :00) | `cron/translate`, novel `n2267be` |
 
+## Websocket
+
+Tells a user's browser that a file is on its way into their folder.
+
+- Connect to `wss://plap-ws.ramadoka.com` (the `ws_url` terraform output) with `new WebSocket(url, ["plap.v1", token])`, where `token` is the session token from login. A bad or missing token is refused (401). The room is the token's username; a client can't name one.
+- On every signed upload (`/hq/upload/presign` and `.../attributed`) the API sends everyone in that user's room `{"msg": "newFile", "type": "video" | "image", "public_url": "..."}`. The file may not be uploaded yet.
+- Clients send nothing that is acted on. API Gateway closes idle sockets after 10 minutes and any socket after 2 hours: ping, and reconnect.
+- The API pushes through API Gateway's management API, authorized by IAM. Connections are kept in `<stage>-ws_connections` and get nothing after their token expires.
+- `make deploy-ws` and `make deploy-api`. `envs/.env.ws` needs the API's `AUTH_SECRET` (and `AUTH_MIN_IAT` if the API sets it). Without `WS_MANAGEMENT_ENDPOINT` (local runs) nothing is pushed.
+
 ## Trusted worker
 
 `worker-trusted` is a plain Rust binary (not a Lambda) that runs on your own PC, with AWS access keys:
 
 - Polls the `agent_commands` DynamoDB table and works on the unfinished command with the lowest `priority`.
 - An inference command is a batch: one task is sent to ComfyUI (`INFERENCE_HOST`) at a time, and the queue is read again after each one.
+- The API decides the checkpoint, not the request: a task runs with the `t2i_checkpoint` (image) or `i2v_checkpoint` (video) of the logged-in user, whatever `checkpoint` it carries. A user without a `t2i_checkpoint` gets the workflow's own.
+- i2v (video) tasks never reach the queue: the API sends them straight to the ComfyUI at `I2V_HOST` (set in `envs/.env.api`), with the workflow `workflows/i2v-LTX_2.3` of the model storage. The API copies the task's `image_ref` (it must be a file of the output storage) onto that server first. A user without an `i2v_checkpoint` is refused. The answer has `prompt_ids` instead of a `command`.
+- The API names the video ComfyUI saves after a proof that the user asked for it: `<username>-<issued_at>-<mac>_<counter>_.mp4`, where the mac is an HMAC-SHA256 made with `USER_SALT` (`envs/.env.api`, at least 16 characters, never given to a worker). `worker-external` reads the proof from the file name and asks `POST /hq/upload/presign/attributed`; the API checks the mac and that the proof is at most 5 minutes old, and signs an upload into that user's folder. A file with no proof, or one the API refuses (expired, invalid), is uploaded into the worker's own folder.
+- Usernames are lowercase letters, digits, `_` and `-` only, checked wherever one is read (token, database, request).
 - A task without `wf_path` uses [`workflows/t2i-anima.json`](workflows/t2i-anima.json). Only Anima (text to image) is supported so far.
 - A rejected, failed or interrupted prompt fails its command. If ComfyUI or DynamoDB is unreachable, the command stays queued.
 - Generated files stay in ComfyUI's output folder; the worker doesn't upload them.
 - Copies models from / to S3 using the `datatransfer` feature described above.
 - Reads `envs/.env.trusted`. `make watch-trusted` (also part of `make pm2`) rebuilds and restarts it on source changes.
+
+## External worker
+
+`worker-external` (`crates/backend/src/bin/worker_external`, listener in `backend/src/trigger/output_listener.rs`) runs next to the GPU machine, which isn't fully trusted: it **needs no AWS keys** and wires no AWS client. It only logs in to the API with a wallet and uploads through URLs the API signs.
+
+- Watches `WATCH_DIR` (subfolders included) for `png`, `jpg`, `jpeg`, `webp`, `mp4`. Files already there at startup are ignored.
+- A file is uploaded only after its size and modification time stay unchanged for `STABLE_SECONDS` (default 1), and is re-checked right before reading.
+- For every watched type the content must also be complete, however long the file has been idle (e.g. a writer waiting for its turn on a shared GPU): a png needs its `IEND` chunk, a webp its declared size, an mp4 its top level boxes ending exactly at the end of the file with a `moov` index. A file that fails the check is logged once and looked at again every second. A jpg needs its end marker.
+- Logs in with the wallet (`/users/challenge`, `/users/login`), asks `/hq/upload/presign`, then `PUT`s the file with the headers the API signed. It refuses to upload unless `x-amz-acl: public-read` is among them, so every upload is public.
+- Failed uploads retry up to 5 times; an expired session logs in again.
+- A file named after an API proof (see the generate endpoint above) is uploaded into the folder of the user it names; any other file, or one whose proof the API refuses, goes into the worker's own folder.
+- Env (`envs/.env.external`): `PLAP_API_BASE`, `WATCH_DIR`, `WALLET_PRIVKEY` (use a throwaway wallet), optional `UPLOAD_PREFIX` (default `outputs`), `STABLE_SECONDS`. `make watch-external` runs it.
+- The output bucket must have ACLs enabled (not "bucket owner enforced") for `public-read` to work.
 
 ## Trying the API with Bruno
 

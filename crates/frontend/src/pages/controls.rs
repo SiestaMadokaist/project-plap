@@ -10,7 +10,12 @@ use pkg::{auth::claims::JWT, types::strings::URL};
 use wasm_bindgen::JsValue;
 use wasm_bindgen_futures::spawn_local;
 
-use crate::{api::plap::PlapApi, components::account::Account, env::ENV, session};
+use crate::{
+    api::plap::PlapApi,
+    components::{dash_bar::DashBar, page_title::use_page_title},
+    env::ENV,
+    session,
+};
 
 /// Every region an EC2 engine may be configured for — see
 /// `domain::commands::compute::ComputeRegion`. No enumeration helper exists on
@@ -963,6 +968,7 @@ fn ComputePanel(api: PlapApi, set_session: WriteSignal<Option<JWT>>) -> impl Int
 
 #[component]
 pub fn Controls(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView {
+    use_page_title(|| "Controls · Project-Plap".to_string());
     let account = jwt.clone();
     let api = PlapApi::new(
         jwt,
@@ -977,21 +983,7 @@ pub fn Controls(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVie
 
     view! {
         <main class="dash">
-            <header class="dash-bar">
-                <span class="brand">
-                    <span class="brand-mark">"⬡"</span>
-                    <span class="brand-name">"Project-Plap"</span>
-                </span>
-                <nav class="dash-nav">
-                    <a class="ghost-btn" href="/hq/controls">
-                        "Controls"
-                    </a>
-                    <a class="ghost-btn" href="/hq/templates">
-                        "Templates"
-                    </a>
-                </nav>
-                <Account jwt=account set_session />
-            </header>
+            <DashBar jwt=account set_session />
 
             <section class="dash-body wide">
                 <h1>"Controls"</h1>

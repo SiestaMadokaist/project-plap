@@ -14,9 +14,9 @@ use pkg::{
     },
 };
 
-use crate::application::ports::clients::authorizer::Authorizer;
+use crate::application::ports::clients::{authorizer::Authorizer, token::TokenValidator};
 use crate::infras::authorizer::ecdsa::{eip191, random_code, recover, PrivKey, PubKey};
-use crate::infras::authorizer::jwt;
+use crate::infras::authorizer::{jwt, session::JwtValidator};
 
 /// Stateless Ethereum-wallet authenticator.
 ///
@@ -130,11 +130,7 @@ impl Authorizer for EthAuth {
     }
 
     async fn validate(&self, jwt: JWT) -> Result<AuthClaims, DomainError> {
-        let claims = jwt::decode_claims(&jwt, self.secret.as_bytes()).map_err(deny)?;
-        if claims.iat.0 < self.min_iat.0 {
-            return Err(deny("token predates the revocation cutoff"));
-        }
-        Ok(claims)
+        JwtValidator::new(self.secret.clone(), self.min_iat).validate(&jwt)
     }
 }
 

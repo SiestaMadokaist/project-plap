@@ -2,6 +2,7 @@ use crate::application::ports::repository::{
     agent_command::AgentCommandRepository, hot_reload::HotReloadRepository,
     prompt_history::PromptHistoryRepository, story::StoryTemplateRepository,
     translation::TranslationRepository, user::UserRepository,
+    ws_connection::WsConnectionRepository,
 };
 
 pub trait HasAgentCommand {
@@ -31,4 +32,9 @@ pub trait HasPromptHistory {
 pub trait HasStoryTemplate {
     type StoryTemplate: StoryTemplateRepository;
     fn story_template(&self) -> &Self::StoryTemplate;
+}
+
+pub trait HasWsConnection {
+    type WsConnection: WsConnectionRepository;
+    fn ws_connection(&self) -> &Self::WsConnection;
 }

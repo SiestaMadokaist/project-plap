@@ -1,0 +1,33 @@
+info:
+  name: Presign upload for a user
+  type: http
+  seq: 4
+
+http:
+  method: POST
+  url: "{{baseUrl}}/hq/upload/presign/attributed"
+  body:
+    type: json
+    data: |-
+      {
+        "username": "alice",
+        "issued_at": 1796262345,
+        "signature": "<64 hex digits from the file name>",
+        "size": 1048576,
+        "filename": "clip.mp4",
+        "prefix": "video"
+      }
+  auth:
+    type: bearer
+    token: "{{token}}"
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  Like /hq/upload/presign, but into the folder of `username`: for the worker that finds a video the API asked ComfyUI for.
+  The API names the video `<username>-<issued_at>-<signature>_<counter>_.mp4`; the worker hands those parts back.
+  A signature the API didn't make, or one older than 5 minutes (or more than 30 seconds ahead), is a 403.

@@ -50,6 +50,18 @@ impl Library {
         ids.into_iter().map(StorylineId).collect()
     }
 
+    /// The type of storyline `id`: known for sure once it's opened, otherwise
+    /// guessed from its name. `None` for a name without a type prefix.
+    pub fn tipe_of(&self, id: &StorylineId) -> Option<StorylineType> {
+        let opened = self
+            .opened
+            .with(|o| o.iter().find(|(x, _)| x == id).map(|(_, doc)| *doc));
+        match opened {
+            Some(doc) => Some(doc.with(|d| d.storyline.tipe)),
+            None => tipe_from_name(&id.0),
+        }
+    }
+
     /// The selected storyline, once it's loaded.
     pub fn current(&self) -> Option<(StorylineId, RwSignal<Doc>)> {
         let selected = self.selected.get()?;
@@ -225,13 +237,29 @@ impl Library {
     }
 }
 
+const STORYLINE_TYPES: [StorylineType; 2] = [StorylineType::T2I, StorylineType::I2V];
+
+/// What new storylines of type `tipe` have in front of their names.
+fn name_prefix(tipe: StorylineType) -> &'static str {
+    match tipe {
+        StorylineType::T2I => "t2i-",
+        StorylineType::I2V => "i2v-",
+    }
+}
+
+/// The type a storyline's name says it is, for ones that weren't opened yet.
+fn tipe_from_name(name: &str) -> Option<StorylineType> {
+    STORYLINE_TYPES.into_iter().find(|tipe| {
+        let prefix = name_prefix(*tipe);
+        name.get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+    })
+}
+
 /// `name` behind its type's prefix, e.g. `t2i-forest`. A prefix that was typed
 /// in isn't repeated. `None` if there's no name besides the prefix.
 fn prefixed_name(name: &str, tipe: StorylineType) -> Option<String> {
-    let prefix = match tipe {
-        StorylineType::T2I => "t2i-",
-        StorylineType::I2V => "i2v-",
-    };
+    let prefix = name_prefix(tipe);
     let mut rest = name.trim();
     while let Some((head, tail)) = rest.split_at_checked(prefix.len()) {
         if !head.eq_ignore_ascii_case(prefix) {
@@ -246,7 +274,7 @@ fn prefixed_name(name: &str, tipe: StorylineType) -> Option<String> {
 mod tests {
     use domain::storyboard::storyline::StorylineType;
 
-    use super::prefixed_name;
+    use super::{prefixed_name, tipe_from_name};
 
     fn t2i(name: &str) -> Option<String> {
         prefixed_name(name, StorylineType::T2I)
@@ -267,6 +295,14 @@ mod tests {
         for name in ["t2i-forest", "T2I-forest", "t2i-t2i-forest"] {
             assert_eq!(t2i(name).as_deref(), Some("t2i-forest"), "{name}");
         }
+    }
+
+    #[test]
+    fn the_type_is_read_from_the_name() {
+        assert_eq!(tipe_from_name("t2i-forest"), Some(StorylineType::T2I));
+        assert_eq!(tipe_from_name("I2V-forest"), Some(StorylineType::I2V));
+        assert_eq!(tipe_from_name("forest"), None);
+        assert_eq!(tipe_from_name("é"), None);
     }
 
     #[test]

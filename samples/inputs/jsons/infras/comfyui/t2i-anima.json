@@ -1,7 +1,7 @@
 {
   "1": {
     "inputs": {
-      "unet_name": "beret_mix_anima_real2.8d-v1.0.safetensors",
+      "unet_name": "unet_loader.safetensors",
       "weight_dtype": "default"
     },
     "class_type": "UNETLoader",
@@ -11,7 +11,7 @@
   },
   "2": {
     "inputs": {
-      "clip_name": "qwen_3_06b_base.safetensors",
+      "clip_name": "clip_loader.safetensors",
       "type": "lumina2",
       "device": "default"
     },
@@ -22,7 +22,7 @@
   },
   "3": {
     "inputs": {
-      "vae_name": "qwen_image_vae.safetensors"
+      "vae_name": "vae_loader.safetensors"
     },
     "class_type": "VAELoader",
     "_meta": {

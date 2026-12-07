@@ -2,16 +2,22 @@ use std::{sync::Arc, time::Duration};
 
 use crate::env::ApiEnv;
 use aws_config::SdkConfig;
+use backend::infras::push::ApiGatewayPush;
 use backend::{
     application::{
-        ports::clients::container::{
-            HasAuthValidator, HasModelStorage, HasNotification, HasOutputStorage, HasRefiner,
+        ports::clients::{
+            container::{
+                HasAttributionSigner, HasAuthValidator, HasDiffusion, HasModelStorage,
+                HasNotification, HasOutputStorage, HasPush, HasRefiner,
+            },
+            diffusions::DiffusionClient,
         },
         usecases::translations::traits::ClientCtx,
     },
     infras::{
-        authorizer::client::EthAuth, http::internal_builder, notifications::discord::Discord,
-        refiners::ollama::OllamaRefiner, storage::s3::S3Storage,
+        attribution::HmacAttribution, authorizer::client::EthAuth, diffusions::comfyui::ComfyUI,
+        http::internal_builder, notifications::discord::Discord, refiners::ollama::OllamaRefiner,
+        storage::s3::S3Storage,
     },
 };
 use domain::ctx;
@@ -23,6 +29,8 @@ struct StaticClients {
     model_storage: S3Storage,
     authorizer: EthAuth,
     refiner: OllamaRefiner,
+    attribution: HmacAttribution,
+    push: ApiGatewayPush,
 }
 
 pub struct ApiClients<'a, C: ClientCtx> {
@@ -33,6 +41,8 @@ pub struct ApiClients<'a, C: ClientCtx> {
 }
 
 const MAX_SIZE: i64 = 100 * 1024 * 1024;
+/// sending an i2v prompt includes moving its input image
+const I2V_TIMEOUT: Duration = Duration::from_secs(60);
 /// generous: a local model may have to be loaded before it can answer
 const REFINER_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -53,7 +63,8 @@ impl StaticClients {
                 env.output_rootdir.clone(),
                 "/tmp/".into(),
                 MAX_SIZE,
-                None,
+                // uploads signed through this storage are public
+                Some(aws_sdk_s3::types::ObjectCannedAcl::PublicRead),
             ),
             model_storage: S3Storage::new(
                 config.clone(),
@@ -76,6 +87,8 @@ impl StaticClients {
                 env.auth_min_iat,
             )
             .expect("AUTH_PRIVKEY must be a valid secp256k1 scalar"),
+            attribution: HmacAttribution::new(&env.user_salt).expect("USER_SALT is not usable"),
+            push: ApiGatewayPush::new(config, env.ws_management_endpoint.as_ref()),
             refiner: OllamaRefiner::new(
                 reqwest::Client::builder()
                     .timeout(REFINER_TIMEOUT)
@@ -128,6 +141,15 @@ impl<'a> HasNotification for ApiClients<'a, ctx::Context> {
     }
 }
 
+/// The only diffusion server the api talks to is the one for i2v.
+impl HasDiffusion for ApiClients<'_, ctx::Context> {
+    fn diffusion(&self) -> Box<dyn DiffusionClient> {
+        let builder = internal_builder(self.ctx, HeaderMap::new()).timeout(I2V_TIMEOUT);
+        let client = builder.build().expect("client build must not fail");
+        Box::new(ComfyUI::new(client, self.env.i2v_host.clone()))
+    }
+}
+
 impl<A: ClientCtx> HasOutputStorage for ApiClients<'_, A> {
     type OutputStorage = S3Storage;
     fn output_storage(&self) -> &Self::OutputStorage {
@@ -146,6 +168,20 @@ impl<A: ClientCtx> HasRefiner for ApiClients<'_, A> {
     type Refiner = OllamaRefiner;
     fn refiner(&self) -> &Self::Refiner {
         &self.statics.refiner
+    }
+}
+
+impl<A: ClientCtx> HasAttributionSigner for ApiClients<'_, A> {
+    type Signer = HmacAttribution;
+    fn attribution_signer(&self) -> &Self::Signer {
+        &self.statics.attribution
+    }
+}
+
+impl<A: ClientCtx> HasPush for ApiClients<'_, A> {
+    type Push = ApiGatewayPush;
+    fn push(&self) -> &Self::Push {
+        &self.statics.push
     }
 }
 

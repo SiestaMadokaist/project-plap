@@ -4,6 +4,8 @@ pub mod clipboard;
 pub mod components;
 pub mod debounce;
 pub mod env;
+pub mod media;
+pub mod notifications;
 pub mod pages;
 pub mod session;
 pub mod wallet;

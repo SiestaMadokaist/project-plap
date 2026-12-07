@@ -19,6 +19,12 @@ pub enum AuthorizedRoute {
     AgentCommandGenerate,
     #[serde(rename = "/hq/upload/presign")]
     HQUploadPresign,
+    #[serde(rename = "/hq/upload/presign/attributed")]
+    HQUploadPresignAttributed,
+    #[serde(rename = "/hq/upload/list")]
+    HQUploadList,
+    #[serde(rename = "/hq/upload/dates")]
+    HQUploadDates,
     #[serde(rename = "/story/templates")]
     TemplateList,
     #[serde(rename = "/story/templates/create")]

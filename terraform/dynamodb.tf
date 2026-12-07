@@ -139,3 +139,38 @@ resource "aws_dynamodb_table" "agent_commands" {
     Stage   = var.stage
   }
 }
+
+# Open websocket connections (infras/repos/dynamo/ws_connection.rs). One item per connection:
+# `$connect` puts it, `$disconnect` deletes it by key, the api finds a user's room through the
+# `username` index. `expire_at` is when the connection's token runs out.
+resource "aws_dynamodb_table" "ws_connections" {
+  name         = "${var.stage}-ws_connections"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "connection_id"
+
+  attribute {
+    name = "connection_id"
+    type = "S"
+  }
+
+  attribute {
+    name = "username"
+    type = "S"
+  }
+
+  global_secondary_index {
+    name            = "username"
+    hash_key        = "username"
+    projection_type = "ALL"
+  }
+
+  ttl {
+    attribute_name = "expire_at"
+    enabled        = true
+  }
+
+  tags = {
+    Service = var.service_name
+    Stage   = var.stage
+  }
+}

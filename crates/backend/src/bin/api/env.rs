@@ -14,8 +14,9 @@ use std::env;
 pub struct ApiEnv {
     stage: String,
     sanity_run: String,
+    is_lambda: String,
 
-    /// `host:port` the HTTP server binds to.
+    /// `host:port` the HTTP server binds to (ignored on lambda).
     pub bind_addr: String,
     /// Allowed browser origin for CORS (the frontend). Unset = any origin (local dev).
     pub cors_origin: Option<String>,
@@ -45,6 +46,15 @@ pub struct ApiEnv {
     pub template_bucket: String,
     pub template_rootdir: StoragePrefix,
 
+    /// Secret the output attribution macs are made with. Only the api holds it.
+    pub user_salt: String,
+
+    /// ComfyUI server i2v prompts are sent to directly, e.g. `http://gpu.example:8188`
+    pub i2v_host: URL,
+
+    /// API Gateway's connection management url for the websocket; unset = nothing is pushed.
+    pub ws_management_endpoint: Option<URL>,
+
     /// Ollama chat endpoint, e.g. `http://localhost:11434/api/chat`
     pub refiner_url: URL,
     pub refiner_model: String,
@@ -54,6 +64,7 @@ impl ApiEnv {
     pub fn from_env() -> Self {
         Self {
             sanity_run: var_or("SANITY_RUN", "false"),
+            is_lambda: var_or("IS_LAMBDA", "false"),
             stage: env::var("STAGE").expect("stage must be set"),
 
             bind_addr: var_or("BIND_ADDR", "0.0.0.0:3000"),
@@ -98,6 +109,14 @@ impl ApiEnv {
                 .map(StoragePrefix)
                 .expect("MODEL_ROOTDIR must be set"),
 
+            user_salt: env::var("USER_SALT").expect("USER_SALT must be set"),
+            i2v_host: env::var("I2V_HOST").map(URL).expect("I2V_HOST must be set"),
+
+            ws_management_endpoint: env::var("WS_MANAGEMENT_ENDPOINT")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map(URL),
+
             refiner_url: env::var("REFINER_URL")
                 .map(URL)
                 .expect("REFINER_URL must be set"),
@@ -107,6 +126,11 @@ impl ApiEnv {
 
     pub fn sanity_run(&self) -> bool {
         self.sanity_run == "true"
+    }
+
+    /// serve api gateway events through the lambda runtime, instead of a TCP port.
+    pub fn is_lambda(&self) -> bool {
+        self.is_lambda == "true"
     }
 
     pub fn stage(&self) -> Stage {

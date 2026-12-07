@@ -34,6 +34,17 @@ resource "aws_apigatewayv2_deployment" "ws" {
   api_id      = aws_apigatewayv2_api.ws.id
   description = "WebSocket deployment"
 
+  # A websocket stage serves a snapshot of the routes and integration, taken when it is
+  # deployed: take a new one whenever any of them changes.
+  triggers = {
+    redeployment = sha1(jsonencode([
+      aws_apigatewayv2_integration.ws,
+      aws_apigatewayv2_route.ws_connect,
+      aws_apigatewayv2_route.ws_disconnect,
+      aws_apigatewayv2_route.ws_default,
+    ]))
+  }
+
   lifecycle {
     create_before_destroy = true
   }

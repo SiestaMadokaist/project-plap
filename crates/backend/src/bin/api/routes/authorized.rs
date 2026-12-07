@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use axum::{extract::State, routing::post, Router};
 use backend::application::{
     ports::usecase::UsecaseAPI,
@@ -9,16 +11,25 @@ use backend::application::{
                 list_command::ListCommand,
             },
             models::{list::GetListSvc, preview::PreviewSvc},
-            uploads::presign::PresignUploadSvc,
+            uploads::{
+                dates::ListUploadDatesSvc, list::ListUploadsSvc, presign::PresignUploadSvc,
+                presign_attributed::PresignAttributedSvc,
+            },
         },
         refiner::refine::RefineSvc,
         template::{
             delete::TemplateDeleteSvc, list::TemplateListSvc, read::TemplateReadSvc,
             write::TemplateWriteSvc,
         },
+        ws::notify::NotifyNewFile,
     },
 };
-use pkg::types::time::{Timestamp, TimestampMS};
+use domain::{ctx::Context, errors::DomainError};
+use dto::resources::uploads::{PresignAttributedPayload, PresignUploadResponse};
+use pkg::{
+    auth::claims::Username,
+    types::time::{Timestamp, TimestampMS},
+};
 
 use crate::http::app::{reply, AppState, Ctx, Payload, Reply};
 
@@ -39,6 +50,12 @@ pub fn router() -> Router<AppState> {
         .route(&R::TemplateDelete.to_string(), post(template_delete))
         .route(&R::TemplateRead.to_string(), post(template_read))
         .route(&R::HQUploadPresign.to_string(), post(upload_presign))
+        .route(
+            &R::HQUploadPresignAttributed.to_string(),
+            post(upload_presign_attributed),
+        )
+        .route(&R::HQUploadList.to_string(), post(upload_list))
+        .route(&R::HQUploadDates.to_string(), post(upload_dates))
         .route(&R::Refine.to_string(), post(refine))
 }
 
@@ -60,11 +77,22 @@ async fn agent_model_cp(State(app): State<AppState>, Payload(p): Payload) -> Rep
     )
 }
 
-async fn agent_command_generate(State(app): State<AppState>, Payload(p): Payload) -> Reply {
+async fn agent_command_generate(
+    State(app): State<AppState>,
+    Ctx(ctx): Ctx,
+    Payload(p): Payload,
+) -> Reply {
+    let clients = app.clients.start(&ctx);
     reply(
-        PushInferenceSvc::new(app.repos.as_ref(), p.try_into()?, Timestamp::now())
-            .exec()
-            .await,
+        PushInferenceSvc::new(
+            app.repos.as_ref(),
+            &clients,
+            &ctx,
+            p.try_into()?,
+            Timestamp::now(),
+        )
+        .exec()
+        .await,
     )
 }
 
@@ -112,16 +140,79 @@ async fn template_read(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): P
     )
 }
 
+/// How long telling the user's websockets about an upload may hold up its url.
+const NOTIFY_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Tells `username`'s room about the upload that was just signed. Never fails the request:
+/// the upload works without anyone being told.
+async fn announce(
+    app: &AppState,
+    ctx: &Context,
+    username: &Username,
+    signed: &Result<PresignUploadResponse, DomainError>,
+) {
+    let Ok(signed) = signed else { return };
+    let clients = app.clients.start(ctx);
+    let notify = NotifyNewFile::new(
+        app.repos.as_ref(),
+        &clients,
+        username,
+        &signed.public_url,
+        Timestamp::now(),
+    );
+    match tokio::time::timeout(NOTIFY_TIMEOUT, notify.exec()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!("could not announce the upload: {e}"),
+        Err(_) => tracing::warn!("announcing the upload took too long"),
+    }
+}
+
 async fn upload_presign(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
     let clients = app.clients.start(&ctx);
+    let signed = PresignUploadSvc::new(&clients, &ctx, p.try_into()?, TimestampMS::now())
+        .exec()
+        .await;
+    if let Some(auth) = ctx.auth() {
+        announce(&app, &ctx, &auth.username, &signed).await;
+    }
+    reply(signed)
+}
+
+async fn upload_presign_attributed(
+    State(app): State<AppState>,
+    Ctx(ctx): Ctx,
+    Payload(p): Payload,
+) -> Reply {
+    let clients = app.clients.start(&ctx);
+    let payload: PresignAttributedPayload = p.try_into()?;
+    // whose folder it goes to, and so whose room: the usecase checks the proof for it
+    let username = payload.username.clone();
+    let signed = PresignAttributedSvc::new(&clients, &ctx, payload, TimestampMS::now())
+        .exec()
+        .await;
+    announce(&app, &ctx, &username, &signed).await;
+    reply(signed)
+}
+
+async fn upload_list(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    let clients = app.clients.start(&ctx);
     reply(
-        PresignUploadSvc::new(&clients, &ctx, p.try_into()?, TimestampMS::now())
+        ListUploadsSvc::new(&clients, &ctx, p.try_into()?)
             .exec()
             .await,
     )
 }
 
+async fn upload_dates(State(app): State<AppState>, Ctx(ctx): Ctx) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(ListUploadDatesSvc::new(&clients, &ctx).exec().await)
+}
+
 async fn refine(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
     let clients = app.clients.start(&ctx);
-    reply(RefineSvc::new(&clients, p.try_into()?).exec().await)
+    reply(
+        RefineSvc::new(app.repos.as_ref(), &clients, p.try_into()?)
+            .exec()
+            .await,
+    )
 }
