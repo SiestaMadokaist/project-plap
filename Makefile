@@ -88,7 +88,7 @@ package-api: build-api
 deploy-api: package-api
 	cd terraform && terraform apply -target=aws_lambda_function.api -auto-approve $(TF_VARS)
 
-# --- deploy the websocket: its function, its table, and both roles' access to them ---
+# --- deploy the websocket: its function, table, domain, and both roles' access to them ---
 # The api needs `make deploy-api` too: that is what gives it the code that pushes, and
 # WS_MANAGEMENT_ENDPOINT.
 
@@ -110,7 +110,10 @@ deploy-ws: package-ws
 		-target=aws_iam_role_policy.ws \
 		-target=aws_iam_role_policy.api \
 		-target=aws_lambda_permission.ws \
-		-target=aws_apigatewayv2_stage.ws
+		-target=aws_apigatewayv2_stage.ws \
+		-target=aws_apigatewayv2_api_mapping.ws \
+		-target=aws_route53_record.ws_a \
+		-target=aws_route53_record.ws_aaaa
 
 # --- external worker: a plain binary for the GPU machine, uploaded to S3 by hand ---
 # Built for this machine's OS/arch (use `make build-external EXTERNAL_TARGET=<triple>` to

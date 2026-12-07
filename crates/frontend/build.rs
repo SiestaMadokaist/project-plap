@@ -11,7 +11,7 @@ const KEYS: &[&str] = &[
     "PLAP_API_BASE",
     "PLAP_MODEL_BUCKET",
     "PLAP_IO_BUCKET",
-    "PLAP_ENGINE",
+    "PLAP_WS",
 ];
 
 fn main() {

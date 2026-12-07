@@ -11,6 +11,11 @@ output "ws_endpoint" {
   value = "${aws_apigatewayv2_api.ws.api_endpoint}/${var.stage}"
 }
 
+output "ws_url" {
+  description = "Public websocket url behind the custom domain: what browsers connect to."
+  value       = "wss://${var.ws_domain}"
+}
+
 output "lambda_api_arn" {
   value = aws_lambda_function.api.arn
 }

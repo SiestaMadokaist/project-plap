@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use chrono::NaiveDate;
 use domain::storage::StoragePath;
-use dto::resources::uploads::UploadedFile;
+use dto::resources::{uploads::UploadedFile, ws::ServerMessage};
 use leptos::prelude::*;
 use pkg::{auth::claims::JWT, types::strings::URL};
 use wasm_bindgen::JsCast;
@@ -15,18 +15,14 @@ use crate::{
     api::upload::UploadApi,
     components::{dash_bar::DashBar, page_title::use_page_title},
     debounce::debounced,
-    engine,
     env::ENV,
+    media::is_output,
+    notifications,
 };
 
-/// The folder (under the user and the day) that uploaded inputs, such as first
-/// frames, are stored in. Everything else on that day was generated, whichever
-/// folder the worker put it in (it is `outputs` by default).
-const INPUT_FOLDER: &str = "input";
-
-/// How long after the engine reports a job before the list is fetched again, as
-/// the files are stored by the worker a little after it finishes.
-const UPLOAD_DELAY: Duration = Duration::from_secs(3);
+/// How long after a file is announced before the list is fetched again: it is
+/// announced when its upload starts, not once it's there.
+const UPLOAD_DELAY: Duration = Duration::from_secs(2);
 
 const VIDEO_EXTENSIONS: [&str; 5] = ["mp4", "webm", "mov", "m4v", "mkv"];
 
@@ -45,13 +41,6 @@ fn landing(previous: Option<&Previous>, files: &[UploadedFile]) -> usize {
         Some(p) if !p.was_last => files.iter().position(|f| f.path == p.path).unwrap_or(last),
         _ => last,
     }
-}
-
-/// Whether `file` was generated, rather than uploaded as an input.
-fn is_output(file: &UploadedFile) -> bool {
-    // everything but the last segment is a folder
-    let mut folders = file.path.0.rsplit('/').skip(1);
-    !folders.any(|folder| folder == INPUT_FOLDER)
 }
 
 fn is_video(file: &UploadedFile) -> bool {
@@ -113,8 +102,10 @@ pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView
             }
             match reply {
                 Ok(listed) => {
-                    let generated: Vec<UploadedFile> =
-                        listed.into_iter().filter(is_output).collect();
+                    let generated: Vec<UploadedFile> = listed
+                        .into_iter()
+                        .filter(|f| is_output(&f.path.0))
+                        .collect();
                     index.try_set(landing(previous.as_ref(), &generated));
                     files.try_set(generated);
                 }
@@ -141,6 +132,11 @@ pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView
         } else {
             None
         };
+        // watching the newest file of the newest day: a file on a new day is
+        // followed there
+        let follow = stay
+            && selected.get_untracked() == dates.with_untracked(|d| d.first().copied())
+            && previous.as_ref().is_none_or(|p| p.was_last);
         let id = next_request();
         loading.set(true);
         error.set(None);
@@ -153,7 +149,7 @@ pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView
                 Ok(listed) => {
                     let keep = selected
                         .get_untracked()
-                        .filter(|date| listed.contains(date))
+                        .filter(|date| !follow && listed.contains(date))
                         .or_else(|| listed.first().copied());
                     dates.try_set(listed);
                     match keep {
@@ -174,13 +170,15 @@ pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView
     };
     load_dates(false);
 
-    // the engine says a job is done a moment before its files can be listed
-    let on_engine_output = debounced(UPLOAD_DELAY, move || {
-        if !loading.get_untracked() {
-            load_dates(true);
+    // several files announced close together are fetched once
+    let on_new_file = debounced(UPLOAD_DELAY, move || load_dates(true));
+    notifications::listen(ENV.ws, jwt.clone(), move |message| {
+        let ServerMessage::NewFile { public_url, .. } = message;
+        // an input, such as a first frame, isn't listed here
+        if is_output(&public_url) {
+            on_new_file();
         }
     });
-    engine::on_new_output(ENV.engine, on_engine_output);
 
     let count = move || files.with(Vec::len);
     let has_files = move || count() > 0;
@@ -361,7 +359,8 @@ mod tests {
     use domain::storage::StoragePath;
     use dto::resources::uploads::UploadedFile;
 
-    use super::{is_output, is_video, landing, Previous};
+    use super::{is_video, landing, Previous};
+    use crate::media::is_output;
 
     fn file(path: &str) -> UploadedFile {
         UploadedFile {
@@ -372,12 +371,12 @@ mod tests {
 
     #[test]
     fn everything_but_the_inputs_is_generated() {
-        assert!(is_output(&file("alice/2026-12-04/outputs/1-a.png")));
-        assert!(is_output(&file("alice/2026-12-04/output/1-a.png")));
-        assert!(is_output(&file("alice/2026-12-04/1-a.png")));
-        assert!(!is_output(&file("alice/2026-12-04/input/1-a.png")));
+        assert!(is_output("alice/2026-12-04/outputs/1-a.png"));
+        assert!(is_output("alice/2026-12-04/output/1-a.png"));
+        assert!(is_output("alice/2026-12-04/1-a.png"));
+        assert!(!is_output("alice/2026-12-04/input/1-a.png"));
         // a file that is only called `input` isn't a folder
-        assert!(is_output(&file("alice/2026-12-04/outputs/input")));
+        assert!(is_output("alice/2026-12-04/outputs/input"));
     }
 
     #[test]

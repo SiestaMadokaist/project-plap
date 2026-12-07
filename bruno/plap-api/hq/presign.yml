@@ -18,11 +18,18 @@ http:
     type: bearer
     token: "{{token}}"
 
+runtime:
+  variables:
+    - name: token
+      value: |
+        eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJ1c2VybmFtZSI6ImZyb250ZW5kLXJlZCIsInN1YiI6IjB4YWMxN2MxM2U1ZmZiNmE3NDQzNjFhNWUxNzRhZjVhZTFhODMzM2ZkYiIsImlhdCI6MTc5NjU2OTIxNCwiZXhwIjoxNzk2NjU1NjE0fQ.5IZHwQ1faq0MZT2xpM-K7cOg4gUhPk84SvP-NZBCuFE
+
 settings:
   encodeUrl: true
   timeout: 0
   followRedirects: true
   maxRedirects: 5
+  forwardAuthorizationHeader: true
 
 docs: |-
   Presigned PUT url for uploading one file into the output bucket.
