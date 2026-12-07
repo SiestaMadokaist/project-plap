@@ -1,30 +1,41 @@
-//! A small panel at the bottom right showing the latest generated file the server
-//! announced. It can be minimized or closed, and stays out of the way until the
-//! first file.
+//! A small version of the Outputs page, floating at the bottom right: today's
+//! generated files, jumping to each new one the server announces. It can be
+//! minimized or closed, and takes no keys from the page around it.
 
 use std::time::Duration;
 
-use domain::storyboard::inference::Medium;
-use dto::resources::ws::ServerMessage;
+use chrono::NaiveDate;
+use dto::resources::{uploads::UploadedFile, ws::ServerMessage};
 use gloo_storage::{LocalStorage, Storage};
 use leptos::prelude::*;
-use pkg::auth::claims::JWT;
+use pkg::{auth::claims::JWT, types::strings::URL};
 use wasm_bindgen_futures::{spawn_local, JsFuture};
 
-use crate::{debounce::debounced, env::ENV, media::is_output, notifications};
+use crate::{
+    api::upload::UploadApi,
+    debounce::debounced,
+    env::ENV,
+    media::{file_name, is_output, is_video},
+    notifications,
+};
 
 /// A file is announced when its upload starts, not once it's there.
 const UPLOAD_DELAY: Duration = Duration::from_secs(2);
-/// A large file may take longer than that: how often loading it is tried again.
+/// A large file may take longer than that: how often it is looked for again.
 const RETRIES: u32 = 5;
 const AUTOPLAY_KEY: &str = "plap.preview.autoplay";
 
-#[derive(Debug, Clone, PartialEq)]
-struct Item {
-    url: String,
-    medium: Medium,
-    /// counts the announcements, so that each one loads afresh, from the start
-    seq: u32,
+/// The day the server stores uploads under right now, which is the UTC one.
+fn today() -> Option<NaiveDate> {
+    let now = String::from(js_sys::Date::new_0().to_iso_string());
+    now.get(..10)?.parse().ok()
+}
+
+/// Where the announced file is in `files`.
+fn position_of(files: &[UploadedFile], public_url: &str) -> Option<usize> {
+    files
+        .iter()
+        .position(|file| public_url.ends_with(&file.path.0))
 }
 
 /// Plays `video`, without sound if the browser won't start it with sound.
@@ -40,24 +51,8 @@ fn play(video: web_sys::HtmlVideoElement) {
 }
 
 #[component]
-fn Media(item: Item, autoplay: RwSignal<bool>) -> impl IntoView {
-    let attempt = RwSignal::new(0_u32);
-    let failed = RwSignal::new(false);
+fn Media(file: UploadedFile, autoplay: RwSignal<bool>) -> impl IntoView {
     let video = NodeRef::<leptos::html::Video>::new();
-    let retry = debounced(UPLOAD_DELAY, move || attempt.update(|a| *a += 1));
-    let on_error = move || {
-        if attempt.get_untracked() < RETRIES {
-            retry();
-        } else {
-            failed.set(true);
-        }
-    };
-    // a changed address, so a failed load isn't answered from the cache
-    let url = item.url.clone();
-    let src = move || match attempt.get() {
-        0 => url.clone(),
-        n => format!("{url}?retry={n}"),
-    };
     // switching autoplay on starts the video on show
     Effect::new(move |_| {
         if let (true, Some(video)) = (autoplay.get(), video.get()) {
@@ -65,16 +60,15 @@ fn Media(item: Item, autoplay: RwSignal<bool>) -> impl IntoView {
         }
     });
 
-    let media = match item.medium {
-        Medium::Video => view! {
+    if is_video(&file.path.0) {
+        view! {
             <video
                 node_ref=video
-                src=src
+                src=file.url
                 controls=true
                 loop=true
                 playsinline=true
                 preload="auto"
-                on:error=move |_| on_error()
                 on:loadeddata=move |_| {
                     if let (true, Some(video)) = (autoplay.get_untracked(), video.get_untracked()) {
                         play(video);
@@ -82,55 +76,100 @@ fn Media(item: Item, autoplay: RwSignal<bool>) -> impl IntoView {
                 }
             ></video>
         }
-        .into_any(),
-        Medium::Image => view! {
-            <a href=item.url.clone() target="_blank" rel="noopener" title="Open original">
-                <img src=src alt="Latest generated file" on:error=move |_| on_error() />
-            </a>
-        }
-        .into_any(),
-    };
-
-    view! {
-        <div class="preview-media">{media}</div>
-        {move || {
-            failed
-                .get()
-                .then(|| view! { <p class="auth-error">"Couldn't load the file."</p> })
-        }}
+        .into_any()
+    } else {
+        let name = file_name(&file.path.0).to_string();
+        view! { <img src=file.url alt=name /> }.into_any()
     }
 }
 
 #[component]
 pub fn LivePreview(jwt: JWT) -> impl IntoView {
-    let item = RwSignal::new(None::<Item>);
+    let api = StoredValue::new(UploadApi::new(jwt.clone(), URL(ENV.api_base.into())));
+    let files = RwSignal::new(Vec::<UploadedFile>::new());
+    let index = RwSignal::new(0_usize);
+    let error = RwSignal::new(None::<String>);
     let minimized = RwSignal::new(false);
+    let closed = RwSignal::new(false);
     // something arrived while minimized
     let unseen = RwSignal::new(false);
+    // counts the announcements, so that each one loads afresh, from the start
+    let arrivals = RwSignal::new(0_u32);
     let autoplay = RwSignal::new(LocalStorage::get(AUTOPLAY_KEY).unwrap_or(true));
 
-    let announced = StoredValue::new(None::<(String, Medium)>);
-    let seq = StoredValue::new(0_u32);
-    let show = debounced(UPLOAD_DELAY, move || {
-        let Some((url, medium)) = announced.get_value() else {
-            return;
-        };
-        seq.update_value(|s| *s += 1);
-        unseen.set(minimized.get_untracked());
-        item.set(Some(Item {
-            url,
-            medium,
-            seq: seq.get_value(),
-        }));
-    });
-    notifications::listen(ENV.ws, jwt, move |message| {
-        let ServerMessage::NewFile { medium, public_url } = message;
-        // a first frame uploaded from this page is not a result
-        if is_output(&public_url) {
-            announced.set_value(Some((public_url, medium)));
-            show();
+    // the public url of an announced file that isn't listed yet
+    let awaited = StoredValue::new(None::<String>);
+    let tries = StoredValue::new(0_u32);
+    // replies to anything but the latest request are dropped
+    let latest = StoredValue::new(0_u32);
+
+    let fetch = move || {
+        let Some(date) = today() else { return };
+        latest.update_value(|id| *id += 1);
+        let id = latest.get_value();
+        spawn_local(async move {
+            let reply = api.get_value().list(date).await;
+            if latest.try_get_value() != Some(id) {
+                return;
+            }
+            let listed = match reply {
+                Ok(listed) => listed,
+                Err(e) => {
+                    error.set(Some(format!("Failed to list today's files: {e}")));
+                    return;
+                }
+            };
+            error.set(None);
+            let generated: Vec<UploadedFile> = listed
+                .into_iter()
+                .filter(|f| is_output(&f.path.0))
+                .collect();
+            let newest = generated.len().saturating_sub(1);
+            let found = awaited
+                .get_value()
+                .and_then(|url| position_of(&generated, &url));
+            // on the first fetch, and when the day has turned, show the newest
+            let showing = files.with_untracked(|f| f.get(index.get_untracked()).cloned());
+            let stay = showing.and_then(|s| generated.iter().position(|f| f.path == s.path));
+            files.set(generated);
+            index.set(found.or(stay).unwrap_or(newest));
+            if found.is_some() {
+                awaited.set_value(None);
+                arrivals.update(|a| *a += 1);
+                unseen.set(minimized.get_untracked());
+                closed.set(false);
+            }
+        });
+    };
+    fetch();
+
+    let look = debounced(UPLOAD_DELAY, fetch);
+    // looks again while the announced file still isn't there
+    Effect::new(move |_| {
+        files.track();
+        if awaited.get_value().is_some() && tries.get_value() < RETRIES {
+            tries.update_value(|t| *t += 1);
+            look();
         }
     });
+    notifications::listen(ENV.ws, jwt, move |message| {
+        let ServerMessage::NewFile { public_url, .. } = message;
+        // a first frame uploaded from this page is not a result
+        if is_output(&public_url) {
+            awaited.set_value(Some(public_url));
+            tries.set_value(0);
+            look();
+        }
+    });
+
+    let count = move || files.with(Vec::len);
+    // computed here: a `>` inside the view's attributes would end the tag early
+    let at_last = move || index.get() + 1 >= count();
+    let current = move || files.with(|f| f.get(index.get()).cloned());
+    let go = move |to: usize| index.set(to.min(count().saturating_sub(1)));
+    // changes only when another file is to be shown, so that fetching the list
+    // again doesn't restart a playing video
+    let shown = Memo::new(move |_| (current().map(|f| f.path.0), arrivals.get()));
 
     let toggle_autoplay = move |_| {
         let on = !autoplay.get_untracked();
@@ -142,9 +181,10 @@ pub fn LivePreview(jwt: JWT) -> impl IntoView {
         minimized.update(|m| *m = !*m);
         unseen.set(false);
     };
+    let visible = move || !closed.get() && (count() != 0 || error.with(Option::is_some));
 
     view! {
-        <Show when=move || item.with(Option::is_some)>
+        <Show when=visible>
             <aside class="preview" class:minimized=move || minimized.get()>
                 <header class="preview-bar">
                     <button
@@ -154,7 +194,7 @@ pub fn LivePreview(jwt: JWT) -> impl IntoView {
                         on:click=toggle_minimized
                     >
                         {move || if minimized.get() { "▴ " } else { "▾ " }}
-                        "Latest output"
+                        "Today's outputs"
                         {move || unseen.get().then(|| view! { <span class="preview-new">"new"</span> })}
                     </button>
                     <button
@@ -169,18 +209,83 @@ pub fn LivePreview(jwt: JWT) -> impl IntoView {
                         type="button"
                         class="preview-btn"
                         title="Close until the next file"
-                        on:click=move |_| item.set(None)
+                        on:click=move |_| closed.set(true)
                     >
                         "✕"
                     </button>
                 </header>
                 // removed while minimized, so nothing plays unseen
-                {move || {
-                    (!minimized.get())
-                        .then(|| item.get())
-                        .flatten()
-                        .map(|item| view! { <Media item autoplay /> })
-                }}
+                <Show when=move || !minimized.get()>
+                    {move || error.get().map(|e| view! { <p class="auth-error">{e}</p> })}
+                    {move || {
+                        current()
+                            .map(|file| {
+                                let name = file_name(&file.path.0).to_string();
+                                view! {
+                                    <div class="preview-file">
+                                        <span>{format!("{} / {}", index.get() + 1, count())}</span>
+                                        // the tooltip has the whole name when it is cut short
+                                        <span class="preview-name" title=name.clone()>
+                                            {name.clone()}
+                                        </span>
+                                        <a
+                                            class="link-btn"
+                                            href=file.url
+                                            target="_blank"
+                                            rel="noopener"
+                                        >
+                                            "Open original"
+                                        </a>
+                                    </div>
+                                }
+                            })
+                    }}
+                    <div class="preview-media">
+                        // keyed, so each file gets an element of its own
+                        <For
+                            each=move || {
+                                let key = shown.get();
+                                files
+                                    .with_untracked(|f| f.get(index.get_untracked()).cloned())
+                                    .map(|file| (key, file))
+                            }
+                            key=|(key, _)| key.clone()
+                            children=move |(_, file)| view! { <Media file autoplay /> }
+                        />
+                    </div>
+                    <div class="preview-nav">
+                        <button
+                            type="button"
+                            class="preview-btn"
+                            title="Previous"
+                            disabled=move || index.get() == 0
+                            on:click=move |_| go(index.get_untracked().saturating_sub(1))
+                        >
+                            "‹"
+                        </button>
+                        <input
+                            class="out-slider"
+                            type="range"
+                            min="0"
+                            max=move || count().saturating_sub(1).to_string()
+                            prop:value=move || index.get().to_string()
+                            on:input=move |ev| {
+                                if let Ok(to) = event_target_value(&ev).parse::<usize>() {
+                                    go(to);
+                                }
+                            }
+                        />
+                        <button
+                            type="button"
+                            class="preview-btn"
+                            title="Next"
+                            disabled=at_last
+                            on:click=move |_| go(index.get_untracked() + 1)
+                        >
+                            "›"
+                        </button>
+                    </div>
+                </Show>
             </aside>
         </Show>
     }

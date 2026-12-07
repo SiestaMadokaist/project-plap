@@ -845,7 +845,7 @@ body {
 }
 
 .out-caption {
-  margin-top: 6px;
+  margin: 0 0 8px;
   overflow-wrap: anywhere;
 }
 
@@ -1154,6 +1154,21 @@ body {
   margin-left: 8px;
   color: var(--accent);
 }
+.preview-file {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 0 12px 6px;
+  font-size: 12px;
+}
+.preview-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-dim);
+}
 .preview-media img,
 .preview-media video {
   display: block;
@@ -1161,6 +1176,24 @@ body {
   height: max(25vh, 180px);
   object-fit: contain;
   background: #000;
+}
+.preview-nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+}
+.preview-nav .out-slider {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+.preview-nav .preview-btn {
+  font-size: 20px;
+}
+.preview-nav .preview-btn:disabled {
+  opacity: 0.3;
+  cursor: default;
 }
 .preview .auth-error {
   margin: 6px;

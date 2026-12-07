@@ -16,15 +16,13 @@ use crate::{
     components::{dash_bar::DashBar, page_title::use_page_title},
     debounce::debounced,
     env::ENV,
-    media::is_output,
+    media::{file_name, is_output, is_video},
     notifications,
 };
 
 /// How long after a file is announced before the list is fetched again: it is
 /// announced when its upload starts, not once it's there.
 const UPLOAD_DELAY: Duration = Duration::from_secs(2);
-
-const VIDEO_EXTENSIONS: [&str; 5] = ["mp4", "webm", "mov", "m4v", "mkv"];
 
 /// The file that was on show before the list was fetched again.
 struct Previous {
@@ -41,21 +39,6 @@ fn landing(previous: Option<&Previous>, files: &[UploadedFile]) -> usize {
         Some(p) if !p.was_last => files.iter().position(|f| f.path == p.path).unwrap_or(last),
         _ => last,
     }
-}
-
-fn is_video(file: &UploadedFile) -> bool {
-    let name = file.path.0.rsplit('/').next().unwrap_or_default();
-    name.rsplit_once('.')
-        .is_some_and(|(_, ext)| VIDEO_EXTENSIONS.iter().any(|v| ext.eq_ignore_ascii_case(v)))
-}
-
-fn file_name(file: &UploadedFile) -> String {
-    file.path
-        .0
-        .rsplit('/')
-        .next()
-        .unwrap_or_default()
-        .to_string()
 }
 
 /// Whether the keyboard focus is somewhere that uses the arrow keys itself.
@@ -244,8 +227,8 @@ pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView
 
     let media = move || {
         current().map(|file| {
-            let name = file_name(&file);
-            if is_video(&file) {
+            let name = file_name(&file.path.0).to_string();
+            if is_video(&file.path.0) {
                 view! { <video node_ref=video src=file.url controls=true loop=true></video> }
                     .into_any()
             } else {
@@ -299,6 +282,23 @@ pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView
                 }}
 
                 <Show when=has_files>
+                    <p class="muted out-caption">
+                        {move || format!("{} / {}", index.get() + 1, count())}
+                        " · "
+                        {move || current().map(|file| file_name(&file.path.0).to_string())}
+                        " · "
+                        {move || {
+                            current()
+                                .map(|file| {
+                                    view! {
+                                        <a class="link-btn" href=file.url target="_blank" rel="noopener">
+                                            "Open original"
+                                        </a>
+                                    }
+                                })
+                        }}
+                    </p>
+
                     <div class="out-viewer">
                         <button
                             class="ghost-btn"
@@ -331,23 +331,6 @@ pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView
                             }
                         }
                     />
-
-                    <p class="muted out-caption">
-                        {move || format!("{} / {}", index.get() + 1, count())}
-                        " · "
-                        {move || current().map(|file| file_name(&file))}
-                        " · "
-                        {move || {
-                            current()
-                                .map(|file| {
-                                    view! {
-                                        <a class="link-btn" href=file.url target="_blank" rel="noopener">
-                                            "Open original"
-                                        </a>
-                                    }
-                                })
-                        }}
-                    </p>
                 </Show>
             </section>
         </main>
@@ -359,8 +342,8 @@ mod tests {
     use domain::storage::StoragePath;
     use dto::resources::uploads::UploadedFile;
 
-    use super::{is_video, landing, Previous};
-    use crate::media::is_output;
+    use super::{landing, Previous};
+    use crate::media::{is_output, is_video};
 
     fn file(path: &str) -> UploadedFile {
         UploadedFile {
@@ -381,10 +364,10 @@ mod tests {
 
     #[test]
     fn videos_are_told_by_their_extension() {
-        assert!(is_video(&file("a/b/output/1-a.mp4")));
-        assert!(is_video(&file("a/b/output/1-a.WEBM")));
-        assert!(!is_video(&file("a/b/output/1-a.png")));
-        assert!(!is_video(&file("a/b/output/mp4")));
+        assert!(is_video("a/b/output/1-a.mp4"));
+        assert!(is_video("a/b/output/1-a.WEBM"));
+        assert!(!is_video("a/b/output/1-a.png"));
+        assert!(!is_video("a/b/output/mp4"));
     }
 
     #[test]

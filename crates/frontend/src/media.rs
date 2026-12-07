@@ -12,3 +12,16 @@ pub fn is_output(path: &str) -> bool {
     let mut folders = path.rsplit('/').skip(1);
     !folders.any(|folder| folder == INPUT_FOLDER)
 }
+
+const VIDEO_EXTENSIONS: [&str; 5] = ["mp4", "webm", "mov", "m4v", "mkv"];
+
+/// The last segment of `path`.
+pub fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or_default()
+}
+
+pub fn is_video(path: &str) -> bool {
+    file_name(path)
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| VIDEO_EXTENSIONS.iter().any(|v| ext.eq_ignore_ascii_case(v)))
+}
