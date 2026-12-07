@@ -18,6 +18,8 @@ resource "aws_lambda_function" "api" {
       # api.zip bundles .env.api (not .env.${stage}) — it carries the auth/storage
       # config the other functions don't need. See the `package` target in the Makefile.
       ENV_PATH = ".env.api"
+      # where the api pushes websocket messages to (infras/push.rs)
+      WS_MANAGEMENT_ENDPOINT = "https://${aws_apigatewayv2_api.ws.id}.execute-api.${var.region}.amazonaws.com/${var.stage}"
     }
   }
 
@@ -40,10 +42,12 @@ resource "aws_lambda_function" "ws" {
 
   environment {
     variables = {
-      ENV_PATH = ".env.${var.stage}"
-      # ws and cron share .env.${stage}, so SENTRY_DSN lives there but SENTRY_ENV
-      # is set per-function here (a real process env var wins over the dotenv file).
+      # ws.zip bundles .env.ws
+      ENV_PATH = ".env.ws"
+      # set here rather than in the dotenv file (a real process env var wins over it)
       SENTRY_ENV = "ws"
+      # picks the DynamoDB tables
+      STAGE = var.stage
     }
   }
 

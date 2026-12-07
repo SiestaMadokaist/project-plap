@@ -1,7 +1,8 @@
 use crate::application::ports::clients::{
     attribution::AttributionSigner, authorizer::Authorizer, diffusions::DiffusionClient,
     inference_model_provider::InferenceModelProvider, notification::NotificationClient,
-    raws::RawsClient, refiner::RefinerClient, storage::StorageClient, translator::TranslatorClient,
+    push::PushClient, raws::RawsClient, refiner::RefinerClient, storage::StorageClient,
+    token::TokenValidator, translator::TranslatorClient, uploads::UploadClient,
 };
 
 pub trait HasTranslator {
@@ -27,6 +28,21 @@ pub trait HasOutputStorage {
 pub trait HasAttributionSigner {
     type Signer: AttributionSigner;
     fn attribution_signer(&self) -> &Self::Signer;
+}
+
+pub trait HasUploadClient {
+    type Upload: UploadClient;
+    fn upload_client(&self) -> &Self::Upload;
+}
+
+pub trait HasPush {
+    type Push: PushClient;
+    fn push(&self) -> &Self::Push;
+}
+
+pub trait HasTokenValidator {
+    type Validator: TokenValidator;
+    fn token_validator(&self) -> &Self::Validator;
 }
 
 pub trait HasRaws {

@@ -20,6 +20,10 @@ name = "worker-trusted"
 path = "src/bin/worker_trusted/main.rs"
 required-features = ["datatransfer"]
 
+[[bin]]
+name = "worker-external"
+path = "src/bin/worker_external/main.rs"
+
 [features]
 datatransfer = []
 future = []
@@ -30,7 +34,7 @@ dto = { workspace = true }
 pkg = { workspace = true }
 lambda_runtime = "0.13"
 lambda_http = "0.13"
-tokio = { version = "1", features = ["macros", "process", "rt-multi-thread", "net"] }
+tokio = { version = "1", features = ["macros", "process", "rt-multi-thread", "net", "time", "fs"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = "0.1"
@@ -38,6 +42,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 async-openai = "0.27"
 aws-config = { version = "1", features = ["behavior-version-latest"] }
 aws-sdk-dynamodb = "1"
+aws-sdk-apigatewaymanagement = "1"
 serde_dynamo = { version = "4", features = ["aws-sdk-dynamodb+1"] }
 thiserror = { workspace = true }
 chrono = { workspace = true }

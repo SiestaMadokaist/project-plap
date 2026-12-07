@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/domain", "crates/pkg", "crates/dto", "crates/backend", "crates/frontend", "crates/worker_external"]
+members = ["crates/domain", "crates/pkg", "crates/dto", "crates/backend", "crates/frontend"]
 
 [workspace.dependencies]
 domain = { path = "crates/domain" }

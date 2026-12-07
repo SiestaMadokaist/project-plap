@@ -2,12 +2,13 @@ use std::{sync::Arc, time::Duration};
 
 use crate::env::ApiEnv;
 use aws_config::SdkConfig;
+use backend::infras::push::ApiGatewayPush;
 use backend::{
     application::{
         ports::clients::{
             container::{
                 HasAttributionSigner, HasAuthValidator, HasDiffusion, HasModelStorage,
-                HasNotification, HasOutputStorage, HasRefiner,
+                HasNotification, HasOutputStorage, HasPush, HasRefiner,
             },
             diffusions::DiffusionClient,
         },
@@ -29,6 +30,7 @@ struct StaticClients {
     authorizer: EthAuth,
     refiner: OllamaRefiner,
     attribution: HmacAttribution,
+    push: ApiGatewayPush,
 }
 
 pub struct ApiClients<'a, C: ClientCtx> {
@@ -86,6 +88,7 @@ impl StaticClients {
             )
             .expect("AUTH_PRIVKEY must be a valid secp256k1 scalar"),
             attribution: HmacAttribution::new(&env.user_salt).expect("USER_SALT is not usable"),
+            push: ApiGatewayPush::new(config, env.ws_management_endpoint.as_ref()),
             refiner: OllamaRefiner::new(
                 reqwest::Client::builder()
                     .timeout(REFINER_TIMEOUT)
@@ -172,6 +175,13 @@ impl<A: ClientCtx> HasAttributionSigner for ApiClients<'_, A> {
     type Signer = HmacAttribution;
     fn attribution_signer(&self) -> &Self::Signer {
         &self.statics.attribution
+    }
+}
+
+impl<A: ClientCtx> HasPush for ApiClients<'_, A> {
+    type Push = ApiGatewayPush;
+    fn push(&self) -> &Self::Push {
+        &self.statics.push
     }
 }
 

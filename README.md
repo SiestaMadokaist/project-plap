@@ -104,6 +104,16 @@ terraform/
 | translate_deathflag | `cron(30 * * * ? *)` (hourly, :30) | `cron/translate`, novel `n4449cj` |
 | translate_re0 | `cron(0 * * * ? *)` (hourly, :00) | `cron/translate`, novel `n2267be` |
 
+## Websocket
+
+Tells a user's browser that a file is on its way into their folder.
+
+- Connect to the `ws_endpoint` terraform output with `new WebSocket(url, ["plap.v1", token])`, where `token` is the session token from login. A bad or missing token is refused (401). The room is the token's username; a client can't name one.
+- On every signed upload (`/hq/upload/presign` and `.../attributed`) the API sends everyone in that user's room `{"msg": "newFile", "type": "video" | "image", "public_url": "..."}`. The file may not be uploaded yet.
+- Clients send nothing that is acted on. API Gateway closes idle sockets after 10 minutes and any socket after 2 hours: ping, and reconnect.
+- The API pushes through API Gateway's management API, authorized by IAM. Connections are kept in `<stage>-ws_connections` and get nothing after their token expires.
+- `make deploy-ws` and `make deploy-api`. `envs/.env.ws` needs the API's `AUTH_SECRET` (and `AUTH_MIN_IAT` if the API sets it). Without `WS_MANAGEMENT_ENDPOINT` (local runs) nothing is pushed.
+
 ## Trusted worker
 
 `worker-trusted` is a plain Rust binary (not a Lambda) that runs on your own PC, with AWS access keys:
@@ -122,15 +132,15 @@ terraform/
 
 ## External worker
 
-`worker-external` (`crates/worker_external`) runs next to the GPU machine, which isn't fully trusted: it has **no AWS crates and no AWS keys**. It only logs in to the API with a wallet and uploads through URLs the API signs.
+`worker-external` (`crates/backend/src/bin/worker_external`, listener in `backend/src/trigger/output_listener.rs`) runs next to the GPU machine, which isn't fully trusted: it **needs no AWS keys** and wires no AWS client. It only logs in to the API with a wallet and uploads through URLs the API signs.
 
 - Watches `WATCH_DIR` (subfolders included) for `png`, `jpg`, `jpeg`, `webp`, `mp4`. Files already there at startup are ignored.
-- A file is uploaded only after its size and modification time stay unchanged for `SETTLE_SECONDS` (default 5), and is re-checked right before reading.
-- For `mp4`, `png` and `webp` the content must also be complete, however long the file has been idle (e.g. a writer waiting for its turn on a shared GPU): a png needs its `IEND` chunk, a webp its declared size, an mp4 its top level boxes ending exactly at the end of the file with a `moov` index. A file that fails the check is logged once and looked at again every second. `jpg`/`jpeg` only get the settle rule.
+- A file is uploaded only after its size and modification time stay unchanged for `STABLE_SECONDS` (default 1), and is re-checked right before reading.
+- For every watched type the content must also be complete, however long the file has been idle (e.g. a writer waiting for its turn on a shared GPU): a png needs its `IEND` chunk, a webp its declared size, an mp4 its top level boxes ending exactly at the end of the file with a `moov` index. A file that fails the check is logged once and looked at again every second. A jpg needs its end marker.
 - Logs in with the wallet (`/users/challenge`, `/users/login`), asks `/hq/upload/presign`, then `PUT`s the file with the headers the API signed. It refuses to upload unless `x-amz-acl: public-read` is among them, so every upload is public.
 - Failed uploads retry up to 5 times; an expired session logs in again.
 - A file named after an API proof (see the generate endpoint above) is uploaded into the folder of the user it names; any other file, or one whose proof the API refuses, goes into the worker's own folder.
-- Env (`envs/.env.external`): `PLAP_API_BASE`, `WATCH_DIR`, `WALLET_PRIVKEY` (use a throwaway wallet), optional `UPLOAD_PREFIX` (default `outputs`), `SETTLE_SECONDS`. `make watch-external` runs it.
+- Env (`envs/.env.external`): `PLAP_API_BASE`, `WATCH_DIR`, `WALLET_PRIVKEY` (use a throwaway wallet), optional `UPLOAD_PREFIX` (default `outputs`), `STABLE_SECONDS`. `make watch-external` runs it.
 - The output bucket must have ACLs enabled (not "bucket owner enforced") for `public-read` to work.
 
 ## Trying the API with Bruno

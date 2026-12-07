@@ -9,3 +9,4 @@ pub mod refiner;
 pub mod templates;
 pub mod translations;
 pub mod uploads;
+pub mod ws;
