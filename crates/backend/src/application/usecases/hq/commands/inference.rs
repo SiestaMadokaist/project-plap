@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use domain::{
     commands::command::CommandDomain,
     ctx::Context,
@@ -6,7 +8,10 @@ use domain::{
     storyboard::{inference::InferenceArgs, prepared::Prepared},
     user::User,
 };
-use dto::resources::inference::{PushInferencePayload, PushInferenceResponse};
+use dto::resources::{
+    inference::{PushInferencePayload, PushInferenceResponse},
+    workflows::WorkflowKind,
+};
 use pkg::{
     comfy::workflow::api::PromptNodes,
     macros::{trait_clients, trait_repos},
@@ -27,9 +32,7 @@ use crate::application::ports::{
     },
     usecase::UsecaseAPI,
 };
-
-/// where the i2v workflow is kept, in the model storage
-pub const I2V_WORKFLOW: &str = "workflows/i2v-LTX_2.3";
+use crate::application::usecases::hq::workflows::assert_workflow_of;
 
 trait_repos!(PushInferenceRepos, HasAgentCommand, HasUser);
 trait_clients!(
@@ -153,12 +156,11 @@ impl<'a, R: PushInferenceRepos, C: PushInferenceClients> PushInferenceSvc<'a, R,
         Ok(())
     }
 
-    async fn i2v_workflow(&self) -> Result<PromptNodes, DomainError> {
-        let path = StoragePath(I2V_WORKFLOW.into());
+    async fn read_workflow(&self, path: &StoragePath) -> Result<PromptNodes, DomainError> {
         let json = self
             .clients
             .model_storage()
-            .read(&path)
+            .read(path)
             .await
             .inspect_err(|_| tracing::error!("failed to read {path}"))?;
         Ok(serde_json::from_str(&json)?)
@@ -173,21 +175,33 @@ impl<'a, R: PushInferenceRepos, C: PushInferenceClients> PushInferenceSvc<'a, R,
             .clone()
             .filter(|name| !name.is_empty())
             .ok_or_else(|| DomainError::Prerequisite("the user has no i2v checkpoint".into()))?;
+        // everything is checked before anything is read or sent
+        let mut workflow_paths = Vec::new();
         for task in &self.payload.tasks {
             self.assert_own_image(task)?;
+            workflow_paths.push(assert_workflow_of(
+                WorkflowKind::I2v,
+                task.wf_path.as_ref(),
+            )?);
         }
-        let template = self.i2v_workflow().await?;
+        // each workflow is read once, however many tasks use it
+        let mut templates: HashMap<StoragePath, PromptNodes> = HashMap::new();
+        for path in &workflow_paths {
+            if !templates.contains_key(path) {
+                let template = self.read_workflow(path).await?;
+                templates.insert(path.clone(), template);
+            }
+        }
         let diffusion = self.clients.diffusion();
         let signer = self.clients.attribution_signer();
         let mut prompt_ids = Vec::new();
-        for task in &self.payload.tasks {
+        for (task, path) in self.payload.tasks.iter().zip(&workflow_paths) {
             let mut task = task.clone();
             task.checkpoint = checkpoint.clone();
-            task.wf_path = Some(StoragePath(I2V_WORKFLOW.into()));
             // The file ComfyUI saves is named after proof that this user asked for it, which
             // the worker that uploads it hands back, so the file ends up in their folder.
             let stem = signer.sign(&user.username, self.now).file_stem();
-            let mut workflow = template.clone();
+            let mut workflow = templates[path].clone();
             workflow.set_video_file_stem(&stem).map_err(|missing| {
                 DomainError::ValidationError(format!("the i2v workflow has no {} node", missing.0))
             })?;
@@ -390,12 +404,17 @@ mod tests {
         }))
     }
 
+    /// the workflow the i2v tasks pick, from `/workflows/list`
+    const LTX: &str = "workflows/i2v/ltx.json";
+
     fn i2v_task_from(image: Option<&str>) -> Prepared {
-        prepared(InferenceArgs::LTX(I2V {
+        let mut task = prepared(InferenceArgs::LTX(I2V {
             duration: Second(10),
             fps: Counter(20),
             image_ref: image.map(|url| URL(url.into())),
-        }))
+        }));
+        task.wf_path = Some(StoragePath(LTX.into()));
+        task
     }
 
     fn i2v_task() -> Prepared {
@@ -506,7 +525,7 @@ mod tests {
         let mut model = MockStorageClient::new();
         model
             .expect_read()
-            .withf(|path| path.0 == I2V_WORKFLOW)
+            .withf(|path| path.0 == LTX)
             .once()
             .returning(|_| Ok(LTX_TEMPLATE.into()));
         let mut output = MockStorageClient::new();
@@ -520,7 +539,7 @@ mod tests {
             .withf(|id, task, workflow| {
                 uuid::Uuid::parse_str(&id.0).is_ok()
                     && task.checkpoint == "video.safetensors"
-                    && task.wf_path.as_ref().map(|p| p.0.as_str()) == Some(I2V_WORKFLOW)
+                    && task.wf_path.as_ref().map(|p| p.0.as_str()) == Some(LTX)
                     && workflow
                         .as_ref()
                         .is_some_and(|w| w.len() == 54 && saved_as_alice(w))
@@ -603,6 +622,33 @@ mod tests {
             assert!(
                 matches!(result, Err(DomainError::ValidationError(_))),
                 "{image:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_workflow_outside_the_i2v_folder_is_refused_before_anything_is_read() {
+        let picks = [
+            None,
+            Some("workflows/t2i/anima.json"),
+            Some("workflows/i2v/../t2i/anima.json"),
+            Some("workflows/i2v-LTX_2.3"),
+            Some("users/secrets.json"),
+        ];
+        for pick in picks {
+            let repos = repos(Some(user(None, Some("video.safetensors"))), unused_queue());
+            let mut clients = Clients::unused();
+            clients
+                .output
+                .expect_public_url()
+                .returning(|path| format!("https://s3.example/bucket/outputs/{}", path.0));
+            let mut task = i2v_task();
+            task.wf_path = pick.map(|p| StoragePath(p.into()));
+            // no read or submit expectations: they panic if used
+            let result = exec(&repos, &clients, &alice(), vec![task]).await;
+            assert!(
+                matches!(result, Err(DomainError::ValidationError(_))),
+                "{pick:?}"
             );
         }
     }

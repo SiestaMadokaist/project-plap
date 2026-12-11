@@ -18,6 +18,7 @@ use dto::{
         computes::{ComputeControlPayload, ComputeListPayload},
         inference::{PushInferencePayload, PushInferenceResponse},
         models,
+        workflows::{WorkflowKind, WorkflowListPayload, WorkflowListResponse},
     },
     response::Response,
 };
@@ -67,6 +68,22 @@ impl PlapApi {
             .map_err(|x| DomainError::Serialize(x.to_string()))?;
         let resp = self.send::<models::GetListResponse>(builder).await?;
         resp.get()
+    }
+
+    /// The workflows of `kind` a task's `wf_path` may name, sorted.
+    pub async fn list_workflows(
+        &self,
+        kind: WorkflowKind,
+    ) -> Result<Vec<StoragePath>, DomainError> {
+        let url = self.host.e("/workflows/list");
+        let builder = Request::post(&url.0)
+            .json(&WorkflowListPayload { kind })
+            .map_err(|x| DomainError::Serialize(x.to_string()))?;
+        Ok(self
+            .send::<WorkflowListResponse>(builder)
+            .await?
+            .get()?
+            .workflows)
     }
 
     /// Queue an s3 -> localhost copy of `src` (a key relative to the model

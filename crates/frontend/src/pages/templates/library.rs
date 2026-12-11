@@ -3,14 +3,11 @@
 
 use std::collections::BTreeSet;
 
-use domain::{
-    storage::StoragePath,
-    storyboard::storyline::{Storyline, StorylineId, StorylineType},
-};
+use domain::storyboard::storyline::{Storyline, StorylineId, StorylineType};
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
-use super::{blank_draft, checkpoint_for, workflow_for, Doc};
+use super::{blank_draft, checkpoint_for, Doc};
 use crate::api::template::TemplateApi;
 
 #[derive(Clone, Copy)]
@@ -138,12 +135,12 @@ impl Library {
             self.error.set(problem);
             return false;
         }
-        let (_, workflow) = workflow_for(tipe);
         let storyline = Storyline {
             id: id.clone(),
             tipe,
             checkpoint: checkpoint_for(tipe).to_string(),
-            wf_path: Some(StoragePath(workflow.to_string())),
+            // the first one the server lists, once it is open
+            wf_path: None,
             scenes: vec![blank_draft(tipe)],
             params: Default::default(),
         };

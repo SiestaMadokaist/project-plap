@@ -21,6 +21,7 @@ use domain::{
         storyline::{Storyline, StorylineId, StorylineType},
     },
 };
+use dto::resources::workflows::WorkflowKind;
 use leptos::prelude::*;
 use pkg::{
     auth::claims::JWT,
@@ -60,11 +61,11 @@ const EDIT_DEBOUNCE: Duration = Duration::from_secs(1);
 /// How long the "copied" note stays up.
 const COPIED_NOTE: Duration = Duration::from_secs(2);
 
-/// The `(label, path)` of the workflow a new storyline of type `tipe` uses.
-fn workflow_for(tipe: StorylineType) -> (&'static str, &'static str) {
+/// Which folder of workflows a storyline of type `tipe` picks from.
+fn workflow_kind(tipe: StorylineType) -> WorkflowKind {
     match tipe {
-        StorylineType::T2I => ("T2I-ANIMA", "workflows/t2i-anima.json"),
-        StorylineType::I2V => ("I2V-LTX", "workflows/i2v-ltx.json"),
+        StorylineType::T2I => WorkflowKind::T2i,
+        StorylineType::I2V => WorkflowKind::I2v,
     }
 }
 
@@ -94,16 +95,10 @@ fn tipe_attr(tipe: Option<StorylineType>) -> Option<&'static str> {
     })
 }
 
-/// How a stored workflow is shown: its label if it's a known one, else the path.
-fn workflow_label(path: Option<&StoragePath>) -> String {
-    let Some(path) = path else {
-        return "(none)".to_string();
-    };
-    [StorylineType::T2I, StorylineType::I2V]
-        .map(workflow_for)
-        .into_iter()
-        .find(|(_, known)| *known == path.0)
-        .map_or_else(|| path.0.clone(), |(label, _)| label.to_string())
+/// How a workflow is shown in the picker: its file name without `.json`.
+fn workflow_label(path: &StoragePath) -> &str {
+    let name = path.0.rsplit('/').next().unwrap_or_default();
+    name.strip_suffix(".json").unwrap_or(name)
 }
 
 /// An empty scene with the default args for `tipe`.
@@ -487,21 +482,107 @@ fn ParamEditor(
     }
 }
 
-/// Storyline-wide settings: the workflow (fixed at creation) on the left, the params shared by every
-/// scene on the right.
+/// Storyline-wide settings: the workflow, picked from the ones the server has for
+/// the storyline's type, on the left; the params shared by every scene on the right.
 #[component]
-fn StorylineSettings(doc: RwSignal<Doc>, api: StoredValue<WorkerApi>) -> impl IntoView {
+fn StorylineSettings(
+    doc: RwSignal<Doc>,
+    api: StoredValue<WorkerApi>,
+    plap: StoredValue<PlapApi>,
+) -> impl IntoView {
     let progress = Memo::new(move |_| doc.with(|d| d.refine_progress));
     let rows = RwSignal::new(doc.with_untracked(|d| to_rows(&d.storyline.params)));
     let on_change = Callback::new(move |params| doc.update(|d| d.storyline.params = params));
 
-    let workflow = doc.with_untracked(|d| workflow_label(d.storyline.wf_path.as_ref()));
+    let kind = doc.with_untracked(|d| workflow_kind(d.storyline.tipe));
+    let workflows = RwSignal::new(None::<Result<Vec<StoragePath>, String>>);
+    let load = move || {
+        workflows.set(None);
+        spawn_local(async move {
+            let listed = plap.get_value().list_workflows(kind).await;
+            let listed = listed.map_err(|e| format!("Failed to list workflows: {e}"));
+            // a new storyline, or one saved before workflows were picked, takes the first
+            if let Ok(first) = listed.as_ref().map(|l| l.first().cloned()) {
+                doc.try_update(|d| {
+                    if d.storyline.wf_path.is_none() {
+                        d.storyline.wf_path = first;
+                    }
+                });
+            }
+            workflows.try_set(Some(listed));
+        });
+    };
+    load();
+
+    let picked = move || doc.with(|d| d.storyline.wf_path.clone());
+    // the picked one, when the server doesn't list it, so it stays visible
+    let missing = move || {
+        let picked = picked()?;
+        let listed = workflows.with(|w| matches!(w, Some(Ok(l)) if l.contains(&picked)));
+        (!listed).then_some(picked)
+    };
+    let on_pick = move |ev: leptos::ev::Event| {
+        let value = event_target_value(&ev);
+        doc.update(|d| d.storyline.wf_path = (!value.is_empty()).then_some(StoragePath(value)));
+    };
 
     view! {
         <div class="scene-columns">
             <div class="scene-column">
                 <label class="field-label">"Workflow"</label>
-                <input class="panel-input" readonly=true value=workflow />
+                <select class="panel-input" on:change=on_pick>
+                    <option value="" prop:selected=move || picked().is_none()>
+                        {move || match workflows.get() {
+                            None => "Loading…",
+                            Some(Ok(l)) if l.is_empty() => "— no workflows on the server —",
+                            _ => "— choose a workflow —",
+                        }}
+                    </option>
+                    {move || {
+                        missing()
+                            .map(|path| {
+                                let label = format!("{} (not on the server)", workflow_label(&path));
+                                view! {
+                                    <option value=path.0.clone() prop:selected=true>
+                                        {label}
+                                    </option>
+                                }
+                            })
+                    }}
+                    {move || {
+                        workflows
+                            .get()
+                            .and_then(Result::ok)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|path| {
+                                let label = workflow_label(&path).to_string();
+                                let this = path.clone();
+                                view! {
+                                    <option
+                                        value=path.0
+                                        prop:selected=move || picked().as_ref() == Some(&this)
+                                    >
+                                        {label}
+                                    </option>
+                                }
+                            })
+                            .collect_view()
+                    }}
+                </select>
+                {move || {
+                    workflows
+                        .get()
+                        .and_then(Result::err)
+                        .map(|e| {
+                            view! {
+                                <p class="auth-error">{e}</p>
+                                <button class="ghost-btn" on:click=move |_| load()>
+                                    "Retry"
+                                </button>
+                            }
+                        })
+                }}
             </div>
 
             <div class="scene-column">
@@ -889,7 +970,7 @@ fn StorylineView(
             <div class="tpl-body">
                 {move || sync_error().map(|e| view! { <p class="auth-error">{e}</p> })}
 
-                <StorylineSettings doc api />
+                <StorylineSettings doc api plap />
 
                 <div class="tpl-inferences">
                     <div class="tpl-inferences-head">

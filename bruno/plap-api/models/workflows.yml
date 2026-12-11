@@ -1,0 +1,28 @@
+info:
+  name: List workflows
+  type: http
+  seq: 3
+
+http:
+  method: POST
+  url: "{{baseUrl}}/workflows/list"
+  body:
+    type: json
+    data: |-
+      {
+        "kind": "t2i"
+      }
+  auth:
+    type: bearer
+    token: "{{token}}"
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  The `.json` workflows of one kind in the model storage: `kind` is `t2i` or `i2v`.
+  Answers `{"workflows": ["workflows/t2i/a.json", ...]}`, sorted, from inside MODEL_ROOTDIR:
+  each is what a task's `wf_path` takes. Subfolders are not listed.

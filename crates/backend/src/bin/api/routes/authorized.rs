@@ -15,6 +15,7 @@ use backend::application::{
                 dates::ListUploadDatesSvc, list::ListUploadsSvc, presign::PresignUploadSvc,
                 presign_attributed::PresignAttributedSvc,
             },
+            workflows::list::WorkflowListSvc,
         },
         refiner::refine::RefineSvc,
         template::{
@@ -37,6 +38,7 @@ pub fn router() -> Router<AppState> {
     use AuthorizedRoute as R;
     Router::new()
         .route(&R::ListModels.to_string(), post(list_models))
+        .route(&R::WorkflowList.to_string(), post(workflow_list))
         .route(&R::ModelPreview.to_string(), post(model_preview))
         .route(&R::AgentModelCP.to_string(), post(agent_model_cp))
         .route(
@@ -62,6 +64,11 @@ pub fn router() -> Router<AppState> {
 async fn list_models(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
     let clients = app.clients.start(&ctx);
     reply(GetListSvc::new(&clients, p.try_into()?).exec().await)
+}
+
+async fn workflow_list(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(WorkflowListSvc::new(&clients, p.try_into()?).exec().await)
 }
 
 async fn model_preview(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {

@@ -46,6 +46,6 @@ docs: |-
   args.tipe: anima (height, width, n, step) | ltx (duration, fps).
   An action_id that is already queued is rejected with 412.
   The checkpoint is the logged-in user's (t2i_checkpoint / i2v_checkpoint); `checkpoint` in the body is ignored.
-  A batch is all anima or all ltx. ltx (i2v) is not queued: it is sent to I2V_HOST with workflows/i2v-LTX_2.3,
+  A batch is all anima or all ltx. ltx (i2v) is not queued: it is sent to I2V_HOST with its `wf_path` (a .json file in workflows/i2v/, see /workflows/list),
   `image_ref` must be a file of the output storage, and the answer has `prompt_ids` (and no `command`).
   A user without an i2v_checkpoint gets 412.

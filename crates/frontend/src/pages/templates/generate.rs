@@ -48,6 +48,11 @@ impl Doc {
         if self.is_uploading(key) {
             return Err("Wait for the image to finish uploading");
         }
+        let wf_path = self
+            .storyline
+            .wf_path
+            .clone()
+            .ok_or("Choose a workflow first")?;
         let draft = self.scene(key).ok_or("The scene was deleted")?;
         let evaluated = draft
             .evaluated
@@ -55,7 +60,7 @@ impl Doc {
             .filter(|e| !e.finalized().0.trim().is_empty())
             .ok_or("The prompt is empty")?;
         Ok(Prepared {
-            wf_path: self.storyline.wf_path.clone(),
+            wf_path: Some(wf_path),
             checkpoint: self.storyline.checkpoint.clone(),
             evaluated,
             args: draft.args.clone(),
