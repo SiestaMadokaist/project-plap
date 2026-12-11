@@ -260,9 +260,16 @@ mod tests {
     };
     use crate::infras::attribution::HmacAttribution;
 
-    const LTX_TEMPLATE: &str = include_str!(
-        "../../../../../../../samples/inputs/jsons/infras/comfyui/workflows/i2v-LTX_2.3"
+    const LTX_SAMPLE: &str = include_str!(
+        "../../../../../../../samples/inputs/jsons/infras/comfyui/workflows/i2v-ltx.json"
     );
+
+    /// What the storage holds for the LTX workflow: for now the bare nodes, which is what
+    /// `read_workflow` reads. The sample wraps them in `{ "meta", "nodes" }`.
+    fn ltx_template() -> String {
+        let file: serde_json::Value = serde_json::from_str(LTX_SAMPLE).unwrap();
+        file["nodes"].to_string()
+    }
     const OWN: &str = "https://s3.example/bucket/outputs/";
 
     struct MockRepos {
@@ -527,7 +534,7 @@ mod tests {
             .expect_read()
             .withf(|path| path.0 == LTX)
             .once()
-            .returning(|_| Ok(LTX_TEMPLATE.into()));
+            .returning(|_| Ok(ltx_template()));
         let mut output = MockStorageClient::new();
         output
             .expect_public_url()

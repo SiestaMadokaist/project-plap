@@ -14,8 +14,15 @@ use serde_json::{json, Value};
 use crate::application::ports::clients::diffusions::{DiffusionClient, PromptId, PromptStatus};
 
 /// used by tasks without a `wf_path`
-const DEFAULT_WORKFLOW: &str = include_str!("../../../../../workflows/t2i-anima.json");
+const DEFAULT_WORKFLOW: &str =
+    include_str!("../../../../../samples/inputs/jsons/infras/comfyui/workflows/t2i-anima.json");
 const CLIENT_ID: &str = "worker-trusted";
+
+/// The nodes of the built-in workflow: the file wraps them in `{ "meta", "nodes" }`.
+fn default_workflow() -> Result<PromptNodes, DomainError> {
+    let mut file: Value = serde_json::from_str(DEFAULT_WORKFLOW)?;
+    Ok(serde_json::from_value(file["nodes"].take())?)
+}
 /// the largest image an i2v task may start from, like the largest upload
 const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 
@@ -163,7 +170,7 @@ fn fill_t2i(
 
     let mut filled: PromptNodes = match workflow {
         Some(w) => w.clone(),
-        None => serde_json::from_str(DEFAULT_WORKFLOW)?,
+        None => default_workflow()?,
     };
     if !params.checkpoint.is_empty() {
         filled.set_checkpoint(&params.checkpoint).map_err(missing)?;
@@ -371,7 +378,7 @@ mod tests {
 
     #[test]
     fn empty_checkpoint_keeps_the_workflow_one() -> Result<(), DomainError> {
-        let default: Value = serde_json::from_str(DEFAULT_WORKFLOW)?;
+        let default = serde_json::to_value(default_workflow()?)?;
         let filled = serde_json::to_value(fill(&id(), &task(""), &None, None)?)?;
         assert_eq!(
             filled["1"]["inputs"]["unet_name"],
@@ -381,7 +388,7 @@ mod tests {
     }
 
     const LTX_TEMPLATE: &str =
-        include_str!("../../../../../samples/inputs/jsons/infras/comfyui/workflows/i2v-LTX_2.3");
+        include_str!("../../../../../samples/inputs/jsons/infras/comfyui/workflows/i2v-ltx.json");
 
     fn i2v_task(checkpoint: &str) -> Prepared {
         Prepared {
@@ -396,8 +403,10 @@ mod tests {
         }
     }
 
+    /// the nodes of the LTX sample, which wraps them in `{ "meta", "nodes" }`
     fn ltx() -> Option<PromptNodes> {
-        Some(serde_json::from_str(LTX_TEMPLATE).expect("sample is a workflow"))
+        let mut file: Value = serde_json::from_str(LTX_TEMPLATE).expect("sample is json");
+        Some(serde_json::from_value(file["nodes"].take()).expect("sample is a workflow"))
     }
 
     #[test]
@@ -428,7 +437,7 @@ mod tests {
         // no image on the server
         assert!(refused(&i2v_task("m.safetensors"), &ltx(), None));
         // a t2i workflow has none of the nodes
-        let t2i: Option<PromptNodes> = serde_json::from_str(DEFAULT_WORKFLOW).ok();
+        let t2i: Option<PromptNodes> = default_workflow().ok();
         assert!(refused(&i2v_task("m.safetensors"), &t2i, Some("x.png")));
     }
 

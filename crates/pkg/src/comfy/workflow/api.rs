@@ -294,13 +294,19 @@ mod tests {
 
     const LTX: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../samples/inputs/jsons/infras/comfyui/workflows/i2v-LTX_2.3"
+        "/../../samples/inputs/jsons/infras/comfyui/workflows/i2v-ltx.json"
     );
+
+    /// the nodes of the LTX sample: the file wraps them in `{ "meta", "nodes" }`
+    fn ltx_nodes() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        let file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(LTX)?)?;
+        Ok(file["nodes"].clone())
+    }
 
     #[test]
     fn the_ltx_template_survives_being_read_and_written() -> Result<(), Box<dyn std::error::Error>>
     {
-        let original: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(LTX)?)?;
+        let original = ltx_nodes()?;
         let nodes: PromptNodes = serde_json::from_value(original.clone())?;
         assert_eq!(nodes.len(), 54);
         assert_eq!(serde_json::to_value(&nodes)?, original);
@@ -309,7 +315,7 @@ mod tests {
 
     #[test]
     fn fills_in_an_ltx_template() -> Result<(), Box<dyn std::error::Error>> {
-        let mut nodes: PromptNodes = serde_json::from_str(&std::fs::read_to_string(LTX)?)?;
+        let mut nodes: PromptNodes = serde_json::from_value(ltx_nodes()?)?;
         nodes.set_ltx_checkpoint("mine.safetensors").unwrap();
         nodes.set_input_image("photo.png").unwrap();
         nodes.set_video_prompt("a dog runs").unwrap();
@@ -334,7 +340,7 @@ mod tests {
         );
         assert_eq!(
             v["320:317"]["inputs"]["text_encoder"],
-            "ltxav_text_encoder_loader.safetensors"
+            "gemma-3-12b-it-heretic-v2.safetensors"
         );
         Ok(())
     }
@@ -342,7 +348,7 @@ mod tests {
     #[test]
     fn the_video_is_saved_under_the_given_name_in_the_same_folder(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let mut nodes: PromptNodes = serde_json::from_str(&std::fs::read_to_string(LTX)?)?;
+        let mut nodes: PromptNodes = serde_json::from_value(ltx_nodes()?)?;
         let before = serde_json::to_value(&nodes)?;
         assert_eq!(
             before["75"]["inputs"]["filename_prefix"],
