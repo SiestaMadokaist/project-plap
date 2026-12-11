@@ -7,7 +7,7 @@ use domain::storyboard::storyline::{Storyline, StorylineId, StorylineType};
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
-use super::{blank_draft, checkpoint_for, Doc};
+use super::{blank_draft, Doc};
 use crate::api::template::TemplateApi;
 
 #[derive(Clone, Copy)]
@@ -138,7 +138,8 @@ impl Library {
         let storyline = Storyline {
             id: id.clone(),
             tipe,
-            checkpoint: checkpoint_for(tipe).to_string(),
+            // picked per slot once the workflow is known
+            models: Default::default(),
             // the first one the server lists, once it is open
             wf_path: None,
             scenes: vec![blank_draft(tipe)],

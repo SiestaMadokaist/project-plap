@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use pkg::{
     id_type,
     prompt::base::Params,
@@ -30,8 +32,9 @@ pub struct Storyline {
     /// storylines saved before this field existed are text-to-image
     #[serde(default)]
     pub tipe: StorylineType,
-    /// default: ""
-    pub checkpoint: String,
+    /// the model picked for each model slot of the workflow, by slot name
+    #[serde(default)]
+    pub models: BTreeMap<String, String>,
     pub wf_path: Option<StoragePath>,
     pub scenes: Vec<Draft>,
     pub params: Params,
@@ -96,7 +99,7 @@ mod tests {
 
         Storyline {
             tipe: StorylineType::T2I,
-            checkpoint: String::new(),
+            models: Default::default(),
             wf_path: None,
             id: StorylineId("story".to_string()),
             scenes: vec![scene; SCENES],

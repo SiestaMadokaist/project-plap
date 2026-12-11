@@ -13,7 +13,7 @@ use dto::resources::{
     workflows::WorkflowKind,
 };
 use pkg::{
-    comfy::workflow::api::PromptNodes,
+    comfy::workflow::template::WorkflowFile,
     macros::{trait_clients, trait_repos},
     types::time::Timestamp,
 };
@@ -32,7 +32,9 @@ use crate::application::ports::{
     },
     usecase::UsecaseAPI,
 };
-use crate::application::usecases::hq::workflows::assert_workflow_of;
+use crate::application::usecases::hq::workflows::{
+    assert_models, assert_workflow_of, parse_workflow,
+};
 
 trait_repos!(PushInferenceRepos, HasAgentCommand, HasUser);
 trait_clients!(
@@ -102,21 +104,44 @@ impl<'a, R: PushInferenceRepos, C: PushInferenceClients> PushInferenceSvc<'a, R,
         Ok(self.repos.user().get(&auth.username).await?)
     }
 
-    /// The tasks, each with the checkpoint its user picked for that kind of inference. What
-    /// the client put in `checkpoint` is ignored: the model to run is the user's to choose,
-    /// not the request's. A user who picked none leaves it empty, so the workflow's own
-    /// checkpoint is used.
-    async fn tasks_with_user_checkpoint(&self) -> Result<Vec<Prepared>, DomainError> {
-        let user = self.user().await?;
-        let mut tasks = self.payload.tasks.clone();
-        for task in &mut tasks {
-            task.checkpoint = user.checkpoint_for(&task.args).unwrap_or_default().into();
+    /// The workflow of every task, read once each, after checking that each names a workflow
+    /// of `kind` and picks, for every model slot, one of the user's models that fits it.
+    /// Nothing else is read or sent before all of them pass.
+    async fn checked_workflows(
+        &self,
+        kind: WorkflowKind,
+        user: &User,
+    ) -> Result<Vec<(Prepared, WorkflowFile)>, DomainError> {
+        let mut paths = Vec::new();
+        for task in &self.payload.tasks {
+            self.assert_own_image(task)?;
+            paths.push(assert_workflow_of(kind, task.wf_path.as_ref())?);
         }
-        Ok(tasks)
+        let mut workflows: HashMap<StoragePath, WorkflowFile> = HashMap::new();
+        for path in &paths {
+            if !workflows.contains_key(path) {
+                let workflow = self.read_workflow(path).await?;
+                workflows.insert(path.clone(), workflow);
+            }
+        }
+        let mut checked = Vec::new();
+        for (task, path) in self.payload.tasks.iter().zip(&paths) {
+            let workflow = &workflows[path];
+            assert_models(user, &workflow.meta, &task.models)?;
+            checked.push((task.clone(), workflow.clone()));
+        }
+        Ok(checked)
     }
 
     async fn queue(&self) -> Result<PushInferenceResponse, DomainError> {
-        let tasks = self.tasks_with_user_checkpoint().await?;
+        let user = self.user().await?;
+        // the worker reads the workflows again when it runs them
+        let tasks = self
+            .checked_workflows(WorkflowKind::T2i, &user)
+            .await?
+            .into_iter()
+            .map(|(task, _)| task)
+            .collect();
         let command = CommandDomain::inference(
             self.payload.action_id.clone(),
             tasks,
@@ -156,57 +181,39 @@ impl<'a, R: PushInferenceRepos, C: PushInferenceClients> PushInferenceSvc<'a, R,
         Ok(())
     }
 
-    async fn read_workflow(&self, path: &StoragePath) -> Result<PromptNodes, DomainError> {
+    async fn read_workflow(&self, path: &StoragePath) -> Result<WorkflowFile, DomainError> {
         let json = self
             .clients
             .model_storage()
             .read(path)
             .await
             .inspect_err(|_| tracing::error!("failed to read {path}"))?;
-        Ok(serde_json::from_str(&json)?)
+        parse_workflow(path, &json)
     }
 
     /// Every task is sent as it is read, so a failure in the middle leaves the earlier ones
     /// running: they can't be taken back.
     async fn send_i2v(&self) -> Result<PushInferenceResponse, DomainError> {
         let user = self.user().await?;
-        let checkpoint = user
-            .i2v_checkpoint
-            .clone()
-            .filter(|name| !name.is_empty())
-            .ok_or_else(|| DomainError::Prerequisite("the user has no i2v checkpoint".into()))?;
-        // everything is checked before anything is read or sent
-        let mut workflow_paths = Vec::new();
-        for task in &self.payload.tasks {
-            self.assert_own_image(task)?;
-            workflow_paths.push(assert_workflow_of(
-                WorkflowKind::I2v,
-                task.wf_path.as_ref(),
-            )?);
-        }
-        // each workflow is read once, however many tasks use it
-        let mut templates: HashMap<StoragePath, PromptNodes> = HashMap::new();
-        for path in &workflow_paths {
-            if !templates.contains_key(path) {
-                let template = self.read_workflow(path).await?;
-                templates.insert(path.clone(), template);
-            }
-        }
+        let checked = self.checked_workflows(WorkflowKind::I2v, &user).await?;
         let diffusion = self.clients.diffusion();
         let signer = self.clients.attribution_signer();
         let mut prompt_ids = Vec::new();
-        for (task, path) in self.payload.tasks.iter().zip(&workflow_paths) {
-            let mut task = task.clone();
-            task.checkpoint = checkpoint.clone();
+        for (task, mut workflow) in checked {
             // The file ComfyUI saves is named after proof that this user asked for it, which
             // the worker that uploads it hands back, so the file ends up in their folder.
             let stem = signer.sign(&user.username, self.now).file_stem();
-            let mut workflow = templates[path].clone();
-            workflow.set_video_file_stem(&stem).map_err(|missing| {
-                DomainError::ValidationError(format!("the i2v workflow has no {} node", missing.0))
-            })?;
+            workflow
+                .nodes
+                .set_video_file_stem(&stem)
+                .map_err(|missing| {
+                    DomainError::ValidationError(format!(
+                        "the i2v workflow has no {} node",
+                        missing.0
+                    ))
+                })?;
             let id = PromptId(uuid::Uuid::new_v4().to_string());
-            diffusion.submit(&id, &task, &Some(workflow)).await?;
+            diffusion.submit(&id, &task, &workflow).await?;
             prompt_ids.push(id.0);
         }
         Ok(PushInferenceResponse {
@@ -229,14 +236,16 @@ impl<R: PushInferenceRepos, C: PushInferenceClients> UsecaseAPI<PushInferenceRes
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::{collections::BTreeMap, sync::Arc};
 
     use domain::{
         commands::command::{Action, ActionId},
         storyboard::inference::{I2V, T2I},
+        user::AllowedModel,
     };
     use pkg::{
         auth::claims::{AuthClaims, Username},
+        comfy::workflow::{api::PromptNodes, template::Loader},
         id::{TraceFlag, TraceId},
         prompt::{base::Compiled, evaluated::Evaluated},
         types::{
@@ -248,28 +257,29 @@ mod tests {
     };
 
     use super::*;
-    use crate::application::ports::{
-        clients::{
-            diffusions::{DiffusionClient, MockDiffusionClient},
-            storage::MockStorageClient,
+    use crate::{
+        application::ports::{
+            clients::{
+                diffusions::{DiffusionClient, MockDiffusionClient},
+                storage::MockStorageClient,
+            },
+            repository::{
+                agent_command::MockAgentCommandRepository, error::RepositoryError,
+                user::MockUserRepository,
+            },
         },
-        repository::{
-            agent_command::MockAgentCommandRepository, error::RepositoryError,
-            user::MockUserRepository,
-        },
+        infras::attribution::HmacAttribution,
     };
-    use crate::infras::attribution::HmacAttribution;
 
+    const T2I_SAMPLE: &str = include_str!(
+        "../../../../../../../samples/inputs/jsons/infras/comfyui/workflows/t2i-anima.json"
+    );
     const LTX_SAMPLE: &str = include_str!(
         "../../../../../../../samples/inputs/jsons/infras/comfyui/workflows/i2v-ltx.json"
     );
-
-    /// What the storage holds for the LTX workflow: for now the bare nodes, which is what
-    /// `read_workflow` reads. The sample wraps them in `{ "meta", "nodes" }`.
-    fn ltx_template() -> String {
-        let file: serde_json::Value = serde_json::from_str(LTX_SAMPLE).unwrap();
-        file["nodes"].to_string()
-    }
+    /// where the tasks find them, as `/workflows/list` gives them
+    const T2I: &str = "workflows/t2i/anima.json";
+    const LTX: &str = "workflows/i2v/ltx.json";
     const OWN: &str = "https://s3.example/bucket/outputs/";
 
     struct MockRepos {
@@ -303,6 +313,26 @@ mod tests {
     }
 
     impl Clients {
+        /// The model storage holds the two sample workflows; nothing is sent anywhere.
+        fn with_workflows() -> Self {
+            let mut model = MockStorageClient::new();
+            model.expect_read().returning(|path| match path.0.as_str() {
+                T2I => Ok(T2I_SAMPLE.into()),
+                LTX => Ok(LTX_SAMPLE.into()),
+                _ => Err(DomainError::NotFound),
+            });
+            let mut output = MockStorageClient::new();
+            output
+                .expect_public_url()
+                .returning(|path| format!("{OWN}{}", path.0));
+            Self {
+                diffusion: Arc::new(MockDiffusionClient::new()),
+                model,
+                output,
+                signer: signer(),
+            }
+        }
+
         /// clients that panic if they are used
         fn unused() -> Self {
             Self {
@@ -355,15 +385,27 @@ mod tests {
         Context::new(claims, trace_id())
     }
 
-    fn user(t2i_checkpoint: Option<&str>, i2v_checkpoint: Option<&str>) -> User {
+    fn allowed(file: &str, loader: Loader, family: &str) -> AllowedModel {
+        AllowedModel {
+            file: file.into(),
+            loader,
+            family: family.into(),
+        }
+    }
+
+    /// alice may run one anima diffusion model, one LTX checkpoint and one SDXL checkpoint
+    fn user() -> User {
         User {
             username: Username("alice".into()),
             activated_at: Some(Timestamp(1)),
             address: Eth0x::eth("0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266").unwrap(),
             created_at: Timestamp(1),
             last_login: None,
-            t2i_checkpoint: t2i_checkpoint.map(Into::into),
-            i2v_checkpoint: i2v_checkpoint.map(Into::into),
+            models: vec![
+                allowed("anima.safetensors", Loader::Unet, "anima"),
+                allowed("ltx.safetensors", Loader::Checkpoint, "ltx"),
+                allowed("sdxl.safetensors", Loader::Checkpoint, "sdxl"),
+            ],
         }
     }
 
@@ -383,57 +425,46 @@ mod tests {
         }
     }
 
-    /// repos that panic if the queue or the users are used
-    fn unused_repos() -> MockRepos {
-        MockRepos {
-            agent_command: MockAgentCommandRepository::new(),
-            user: MockUserRepository::new(),
-        }
+    fn unused_queue() -> MockAgentCommandRepository {
+        let mut queue = MockAgentCommandRepository::new();
+        queue.expect_insert_new().never();
+        queue
     }
 
-    fn prepared(args: InferenceArgs) -> Prepared {
+    fn picked(slot: &str, file: &str) -> BTreeMap<String, String> {
+        BTreeMap::from([(slot.to_string(), file.to_string())])
+    }
+
+    fn t2i_task(model: &str) -> Prepared {
         Prepared {
-            wf_path: None,
-            // what a client may send: it is not used
-            checkpoint: "client-picked.safetensors".into(),
+            wf_path: Some(StoragePath(T2I.into())),
+            models: picked("image", model),
             evaluated: Evaluated::new(Compiled("a scene".into())),
-            args,
+            args: InferenceArgs::Anima(T2I {
+                height: Px(512),
+                width: Px(512),
+                n: Counter(1),
+                step: Counter(1),
+                image_ref: None,
+            }),
         }
     }
-
-    fn task() -> Prepared {
-        prepared(InferenceArgs::Anima(T2I {
-            height: Px(512),
-            width: Px(512),
-            n: Counter(1),
-            step: Counter(1),
-            image_ref: None,
-        }))
-    }
-
-    /// the workflow the i2v tasks pick, from `/workflows/list`
-    const LTX: &str = "workflows/i2v/ltx.json";
 
     fn i2v_task_from(image: Option<&str>) -> Prepared {
-        let mut task = prepared(InferenceArgs::LTX(I2V {
-            duration: Second(10),
-            fps: Counter(20),
-            image_ref: image.map(|url| URL(url.into())),
-        }));
-        task.wf_path = Some(StoragePath(LTX.into()));
-        task
+        Prepared {
+            wf_path: Some(StoragePath(LTX.into())),
+            models: picked("video", "ltx.safetensors"),
+            evaluated: Evaluated::new(Compiled("a scene".into())),
+            args: InferenceArgs::LTX(I2V {
+                duration: Second(10),
+                fps: Counter(20),
+                image_ref: image.map(|url| URL(url.into())),
+            }),
+        }
     }
 
     fn i2v_task() -> Prepared {
         i2v_task_from(Some(&format!("{OWN}alice/2026-12-06/video/photo.png")))
-    }
-
-    fn payload(tasks: Vec<Prepared>) -> PushInferencePayload {
-        PushInferencePayload {
-            action_id: ActionId("action".into()),
-            tasks,
-            priority: 1,
-        }
     }
 
     async fn exec(
@@ -442,75 +473,154 @@ mod tests {
         ctx: &Context,
         tasks: Vec<Prepared>,
     ) -> Result<PushInferenceResponse, DomainError> {
-        PushInferenceSvc::new(repos, clients, ctx, payload(tasks), Timestamp(100))
+        let payload = PushInferencePayload {
+            action_id: ActionId("action".into()),
+            tasks,
+            priority: 1,
+        };
+        PushInferenceSvc::new(repos, clients, ctx, payload, Timestamp(100))
             .exec()
             .await
-    }
-
-    /// a queue that takes one command, whose tasks all have `checkpoint`
-    fn queue_expecting(checkpoint: &'static str, tasks: usize) -> MockAgentCommandRepository {
-        let mut agent_command = MockAgentCommandRepository::new();
-        agent_command
-            .expect_insert_new()
-            .times(1)
-            .withf(move |command| match &command.action {
-                Action::InferenceT2I(args) => {
-                    args.tasks.len() == tasks
-                        && args.tasks.iter().all(|t| t.checkpoint == checkpoint)
-                }
-                _ => false,
-            })
-            .returning(|command| Ok(command.action_id));
-        agent_command
     }
 
     // --- text to image: the queue
 
     #[tokio::test]
-    async fn queues_one_step_per_task_with_the_users_checkpoint() -> Result<(), DomainError> {
-        let queue = queue_expecting("mine.safetensors", 2);
-        let repos = repos(Some(user(Some("mine.safetensors"), None)), queue);
-        let sent = exec(&repos, &Clients::unused(), &alice(), vec![task(), task()]).await?;
+    async fn queues_one_step_per_task_with_the_picked_models() -> Result<(), DomainError> {
+        let mut queue = MockAgentCommandRepository::new();
+        queue
+            .expect_insert_new()
+            .once()
+            .withf(|command| match &command.action {
+                Action::InferenceT2I(args) => {
+                    args.tasks.len() == 2
+                        && args
+                            .tasks
+                            .iter()
+                            .all(|t| t.models == picked("image", "anima.safetensors"))
+                }
+                _ => false,
+            })
+            .returning(|command| Ok(command.action_id));
+        let repos = repos(Some(user()), queue);
+        let tasks = vec![t2i_task("anima.safetensors"), t2i_task("anima.safetensors")];
+        let sent = exec(&repos, &Clients::with_workflows(), &alice(), tasks).await?;
         let command = sent.command.expect("queued");
         assert!(sent.prompt_ids.is_empty());
         let value = serde_json::to_value(&command)?;
         assert_eq!(value["progress"]["total"], serde_json::json!(Index0(2)));
-        assert_eq!(value["progress"]["progress"], serde_json::json!(Index0(0)));
         assert_eq!(command.created_at, Timestamp(100));
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_user_without_a_checkpoint_leaves_the_workflows_own() -> Result<(), DomainError> {
-        for none in [None, Some("")] {
-            let repos = repos(Some(user(none, None)), queue_expecting("", 1));
-            exec(&repos, &Clients::unused(), &alice(), vec![task()]).await?;
+    async fn a_pick_she_may_not_run_in_that_slot_is_refused_before_queueing() {
+        let cases = [
+            // hers, but a checkpoint of another family, for a diffusion model slot
+            ("sdxl.safetensors", true),
+            // not one of hers
+            ("someone-elses.safetensors", true),
+        ];
+        for (model, not_allowed) in cases {
+            let repos = repos(Some(user()), unused_queue());
+            let result = exec(
+                &repos,
+                &Clients::with_workflows(),
+                &alice(),
+                vec![t2i_task(model)],
+            )
+            .await;
+            assert_eq!(
+                matches!(result, Err(DomainError::NotAllowed(_))),
+                not_allowed,
+                "{model}"
+            );
         }
-        Ok(())
+        // no pick at all, or a pick for a slot the workflow doesn't have
+        let mut unpicked = t2i_task("anima.safetensors");
+        unpicked.models.clear();
+        let mut extra = t2i_task("anima.safetensors");
+        extra
+            .models
+            .insert("video".into(), "ltx.safetensors".into());
+        for task in [unpicked, extra] {
+            let repos = repos(Some(user()), unused_queue());
+            let result = exec(&repos, &Clients::with_workflows(), &alice(), vec![task]).await;
+            assert!(matches!(result, Err(DomainError::ValidationError(_))));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_t2i_task_must_name_a_t2i_workflow() {
+        for path in [None, Some(LTX), Some("workflows/t2i-anima.json")] {
+            let mut task = t2i_task("anima.safetensors");
+            task.wf_path = path.map(|p| StoragePath(p.into()));
+            // no storage expectations: nothing may be read
+            let repos = repos(Some(user()), unused_queue());
+            let result = exec(&repos, &Clients::unused(), &alice(), vec![task]).await;
+            assert!(
+                matches!(result, Err(DomainError::ValidationError(_))),
+                "{path:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_workflow_without_its_meta_is_refused() {
+        let mut clients = Clients::unused();
+        let bare = serde_json::to_string(
+            &serde_json::from_str::<serde_json::Value>(T2I_SAMPLE).unwrap()["nodes"],
+        )
+        .unwrap();
+        clients
+            .model
+            .expect_read()
+            .returning(move |_| Ok(bare.clone()));
+        let repos = repos(Some(user()), unused_queue());
+        let result = exec(
+            &repos,
+            &clients,
+            &alice(),
+            vec![t2i_task("anima.safetensors")],
+        )
+        .await;
+        assert!(matches!(result, Err(DomainError::ValidationError(_))));
     }
 
     #[tokio::test]
     async fn rejects_empty_tasks() {
-        let mut queue = MockAgentCommandRepository::new();
-        queue.expect_insert_new().never();
-        let repos = repos(Some(user(None, None)), queue);
+        let repos = repos(Some(user()), unused_queue());
         let result = exec(&repos, &Clients::unused(), &alice(), vec![]).await;
         assert!(matches!(result, Err(DomainError::ValidationError(_))));
     }
 
     #[tokio::test]
     async fn a_guest_cannot_queue() {
+        let repos = MockRepos {
+            agent_command: unused_queue(),
+            user: MockUserRepository::new(),
+        };
         let guest = Context::guest(trace_id());
-        let result = exec(&unused_repos(), &Clients::unused(), &guest, vec![task()]).await;
+        let result = exec(
+            &repos,
+            &Clients::unused(),
+            &guest,
+            vec![t2i_task("anima.safetensors")],
+        )
+        .await;
         assert!(matches!(result, Err(DomainError::NotAllowed(_))));
     }
 
     #[tokio::test]
     async fn an_unknown_user_cannot_queue() {
-        let mut queue = MockAgentCommandRepository::new();
-        queue.expect_insert_new().never();
-        let repos = repos(None, queue);
-        let result = exec(&repos, &Clients::unused(), &alice(), vec![task()]).await;
+        let repos = repos(None, unused_queue());
+        let result = exec(
+            &repos,
+            &Clients::unused(),
+            &alice(),
+            vec![t2i_task("anima.safetensors")],
+        )
+        .await;
         assert!(matches!(result, Err(DomainError::NotFound)));
     }
 
@@ -520,45 +630,18 @@ mod tests {
         queue
             .expect_insert_new()
             .returning(|_| Err(RepositoryError::Conflict("taken".into())));
-        let repos = repos(Some(user(None, None)), queue);
-        let result = exec(&repos, &Clients::unused(), &alice(), vec![task()]).await;
+        let repos = repos(Some(user()), queue);
+        let result = exec(
+            &repos,
+            &Clients::with_workflows(),
+            &alice(),
+            vec![t2i_task("anima.safetensors")],
+        )
+        .await;
         assert!(matches!(result, Err(DomainError::Prerequisite(_))));
     }
 
     // --- i2v: sent directly
-
-    /// clients for a request that gets as far as the i2v server
-    fn i2v_clients(submits: usize) -> Clients {
-        let mut model = MockStorageClient::new();
-        model
-            .expect_read()
-            .withf(|path| path.0 == LTX)
-            .once()
-            .returning(|_| Ok(ltx_template()));
-        let mut output = MockStorageClient::new();
-        output
-            .expect_public_url()
-            .returning(|path| format!("https://s3.example/bucket/outputs/{}", path.0));
-        let mut diffusion = MockDiffusionClient::new();
-        diffusion
-            .expect_submit()
-            .times(submits)
-            .withf(|id, task, workflow| {
-                uuid::Uuid::parse_str(&id.0).is_ok()
-                    && task.checkpoint == "video.safetensors"
-                    && task.wf_path.as_ref().map(|p| p.0.as_str()) == Some(LTX)
-                    && workflow
-                        .as_ref()
-                        .is_some_and(|w| w.len() == 54 && saved_as_alice(w))
-            })
-            .returning(|_, _, _| Ok(()));
-        Clients {
-            diffusion: Arc::new(diffusion),
-            model,
-            output,
-            signer: signer(),
-        }
-    }
 
     /// The video is saved under a name that proves alice asked for it, in the folder the
     /// template already used.
@@ -578,10 +661,21 @@ mod tests {
 
     #[tokio::test]
     async fn i2v_is_sent_to_the_server_not_queued() -> Result<(), DomainError> {
-        let mut queue = MockAgentCommandRepository::new();
-        queue.expect_insert_new().never();
-        let repos = repos(Some(user(None, Some("video.safetensors"))), queue);
-        let clients = i2v_clients(2);
+        let repos = repos(Some(user()), unused_queue());
+        let mut clients = Clients::with_workflows();
+        let mut diffusion = MockDiffusionClient::new();
+        diffusion
+            .expect_submit()
+            .times(2)
+            .withf(|id, task, workflow| {
+                uuid::Uuid::parse_str(&id.0).is_ok()
+                    && task.models == picked("video", "ltx.safetensors")
+                    && task.wf_path.as_ref().map(|p| p.0.as_str()) == Some(LTX)
+                    && workflow.meta.label == "LTX 2.3 I2V"
+                    && saved_as_alice(&workflow.nodes)
+            })
+            .returning(|_, _, _| Ok(()));
+        clients.diffusion = Arc::new(diffusion);
         let sent = exec(&repos, &clients, &alice(), vec![i2v_task(), i2v_task()]).await?;
         assert!(sent.command.is_none());
         assert_eq!(sent.prompt_ids.len(), 2);
@@ -590,42 +684,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_user_without_an_i2v_checkpoint_gets_an_error_and_nothing_is_sent() {
-        for none in [None, Some("")] {
-            let repos = repos(Some(user(Some("image.safetensors"), none)), unused_queue());
-            // no storage or server expectations: they panic if used
-            let result = exec(&repos, &Clients::unused(), &alice(), vec![i2v_task()]).await;
-            assert!(
-                matches!(result, Err(DomainError::Prerequisite(_))),
-                "{none:?}"
-            );
+    async fn an_i2v_pick_she_may_not_run_is_refused_and_nothing_is_sent() {
+        for model in ["sdxl.safetensors", "anima.safetensors", "other.safetensors"] {
+            let mut task = i2v_task();
+            task.models = picked("video", model);
+            // no submit expectations: sending panics
+            let repos = repos(Some(user()), unused_queue());
+            let result = exec(&repos, &Clients::with_workflows(), &alice(), vec![task]).await;
+            assert!(matches!(result, Err(DomainError::NotAllowed(_))), "{model}");
         }
     }
 
-    fn unused_queue() -> MockAgentCommandRepository {
-        let mut queue = MockAgentCommandRepository::new();
-        queue.expect_insert_new().never();
-        queue
-    }
-
     #[tokio::test]
-    async fn an_image_that_is_not_ours_is_refused_before_anything_is_sent() {
+    async fn an_image_that_is_not_ours_is_refused_before_anything_is_read() {
         let foreign = [
-            Some("https://evil.example/photo.png"),
-            // looks like ours, but walks out of it
-            Some(&format!("{OWN}../../other-bucket/photo.png") as &str),
-            // not ours by prefix
-            Some("https://s3.example/bucket/outputs-other/photo.png"),
+            Some("https://evil.example/photo.png".to_string()),
+            Some(format!("{OWN}../../other-bucket/photo.png")),
+            Some("https://s3.example/bucket/outputs-other/photo.png".to_string()),
             None,
         ];
         for image in foreign {
-            let repos = repos(Some(user(None, Some("video.safetensors"))), unused_queue());
+            let repos = repos(Some(user()), unused_queue());
             let mut clients = Clients::unused();
             clients
                 .output
                 .expect_public_url()
-                .returning(|path| format!("https://s3.example/bucket/outputs/{}", path.0));
-            let result = exec(&repos, &clients, &alice(), vec![i2v_task_from(image)]).await;
+                .returning(|path| format!("{OWN}{}", path.0));
+            let task = i2v_task_from(image.as_deref());
+            let result = exec(&repos, &clients, &alice(), vec![task]).await;
             assert!(
                 matches!(result, Err(DomainError::ValidationError(_))),
                 "{image:?}"
@@ -637,21 +723,20 @@ mod tests {
     async fn a_workflow_outside_the_i2v_folder_is_refused_before_anything_is_read() {
         let picks = [
             None,
-            Some("workflows/t2i/anima.json"),
+            Some(T2I),
             Some("workflows/i2v/../t2i/anima.json"),
             Some("workflows/i2v-LTX_2.3"),
             Some("users/secrets.json"),
         ];
         for pick in picks {
-            let repos = repos(Some(user(None, Some("video.safetensors"))), unused_queue());
+            let repos = repos(Some(user()), unused_queue());
             let mut clients = Clients::unused();
             clients
                 .output
                 .expect_public_url()
-                .returning(|path| format!("https://s3.example/bucket/outputs/{}", path.0));
+                .returning(|path| format!("{OWN}{}", path.0));
             let mut task = i2v_task();
             task.wf_path = pick.map(|p| StoragePath(p.into()));
-            // no read or submit expectations: they panic if used
             let result = exec(&repos, &clients, &alice(), vec![task]).await;
             assert!(
                 matches!(result, Err(DomainError::ValidationError(_))),
@@ -662,21 +747,19 @@ mod tests {
 
     #[tokio::test]
     async fn a_batch_cannot_mix_i2v_with_text_to_image() {
-        // nothing is looked up, queued or sent
-        let result = exec(
-            &unused_repos(),
-            &Clients::unused(),
-            &alice(),
-            vec![task(), i2v_task()],
-        )
-        .await;
+        let repos = MockRepos {
+            agent_command: unused_queue(),
+            user: MockUserRepository::new(),
+        };
+        let tasks = vec![t2i_task("anima.safetensors"), i2v_task()];
+        let result = exec(&repos, &Clients::unused(), &alice(), tasks).await;
         assert!(matches!(result, Err(DomainError::ValidationError(_))));
     }
 
     #[tokio::test]
     async fn a_server_that_cannot_be_reached_is_an_error() {
-        let repos = repos(Some(user(None, Some("video.safetensors"))), unused_queue());
-        let mut clients = i2v_clients(0);
+        let repos = repos(Some(user()), unused_queue());
+        let mut clients = Clients::with_workflows();
         let mut diffusion = MockDiffusionClient::new();
         diffusion
             .expect_submit()

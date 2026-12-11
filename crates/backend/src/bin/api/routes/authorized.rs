@@ -15,7 +15,8 @@ use backend::application::{
                 dates::ListUploadDatesSvc, list::ListUploadsSvc, presign::PresignUploadSvc,
                 presign_attributed::PresignAttributedSvc,
             },
-            workflows::list::WorkflowListSvc,
+            users::models::UserModelsSvc,
+            workflows::{list::WorkflowListSvc, meta::WorkflowMetaSvc},
         },
         refiner::refine::RefineSvc,
         template::{
@@ -39,6 +40,8 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route(&R::ListModels.to_string(), post(list_models))
         .route(&R::WorkflowList.to_string(), post(workflow_list))
+        .route(&R::WorkflowMeta.to_string(), post(workflow_meta))
+        .route(&R::UserModels.to_string(), post(user_models))
         .route(&R::ModelPreview.to_string(), post(model_preview))
         .route(&R::AgentModelCP.to_string(), post(agent_model_cp))
         .route(
@@ -69,6 +72,15 @@ async fn list_models(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Pay
 async fn workflow_list(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
     let clients = app.clients.start(&ctx);
     reply(WorkflowListSvc::new(&clients, p.try_into()?).exec().await)
+}
+
+async fn workflow_meta(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(WorkflowMetaSvc::new(&clients, p.try_into()?).exec().await)
+}
+
+async fn user_models(State(app): State<AppState>, Ctx(ctx): Ctx) -> Reply {
+    reply(UserModelsSvc::new(app.repos.as_ref(), &ctx).exec().await)
 }
 
 async fn model_preview(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {

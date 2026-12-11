@@ -9,6 +9,7 @@ use domain::{
     errors::DomainError,
     storage::{StorageBucket, StoragePath, StoragePrefix},
     storyboard::{prepared::Prepared, storyline::StorylineId},
+    user::AllowedModel,
 };
 use dto::{
     resources::{
@@ -18,13 +19,17 @@ use dto::{
         computes::{ComputeControlPayload, ComputeListPayload},
         inference::{PushInferencePayload, PushInferenceResponse},
         models,
-        workflows::{WorkflowKind, WorkflowListPayload, WorkflowListResponse},
+        workflows::{
+            UserModelsResponse, WorkflowKind, WorkflowListPayload, WorkflowListResponse,
+            WorkflowMetaPayload, WorkflowMetaResponse,
+        },
     },
     response::Response,
 };
 use gloo_net::http::Request;
 use pkg::{
     auth::claims::JWT,
+    comfy::workflow::template::WorkflowMeta,
     id::InferenceModelId,
     types::{strings::URL, time::Second},
 };
@@ -84,6 +89,28 @@ impl PlapApi {
             .await?
             .get()?
             .workflows)
+    }
+
+    /// The model slots of the workflow at `path`, one of those `list_workflows` gives.
+    pub async fn workflow_meta(&self, path: StoragePath) -> Result<WorkflowMeta, DomainError> {
+        let url = self.host.e("/workflows/meta");
+        let builder = Request::post(&url.0)
+            .json(&WorkflowMetaPayload { path })
+            .map_err(|x| DomainError::Serialize(x.to_string()))?;
+        Ok(self.send::<WorkflowMetaResponse>(builder).await?.get()?.0)
+    }
+
+    /// The models the logged-in user may run.
+    pub async fn user_models(&self) -> Result<Vec<AllowedModel>, DomainError> {
+        let url = self.host.e("/users/models");
+        let builder = Request::post(&url.0)
+            .build()
+            .map_err(|x| DomainError::Serialize(x.to_string()))?;
+        Ok(self
+            .send::<UserModelsResponse>(builder)
+            .await?
+            .get()?
+            .models)
     }
 
     /// Queue an s3 -> localhost copy of `src` (a key relative to the model

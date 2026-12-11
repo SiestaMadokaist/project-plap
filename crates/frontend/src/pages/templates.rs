@@ -5,6 +5,7 @@ mod args;
 mod generate;
 mod image;
 mod library;
+mod models;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -23,6 +24,7 @@ use domain::{
 };
 use dto::resources::workflows::WorkflowKind;
 use leptos::prelude::*;
+use pkg::comfy::workflow::template::ModelSlot;
 use pkg::{
     auth::claims::JWT,
     prompt::{
@@ -47,6 +49,7 @@ use self::{
     image::ImageState,
     image::SceneImage,
     library::Library,
+    models::{load_user_models, ModelSlots, UserModels},
 };
 use crate::{
     api::{plap::PlapApi, template::TemplateApi, upload::UploadApi, worker::WorkerApi},
@@ -66,16 +69,6 @@ fn workflow_kind(tipe: StorylineType) -> WorkflowKind {
     match tipe {
         StorylineType::T2I => WorkflowKind::T2i,
         StorylineType::I2V => WorkflowKind::I2v,
-    }
-}
-
-/// The checkpoint a new storyline of type `tipe` uses. Empty leaves the one the
-/// workflow names.
-fn checkpoint_for(tipe: StorylineType) -> &'static str {
-    match tipe {
-        StorylineType::T2I => "Diving-Anima_v9.0.safetensors",
-        // StorylineType::T2I => "rinfanima7030.safetensors",
-        StorylineType::I2V => "",
     }
 }
 
@@ -147,6 +140,8 @@ struct Doc {
     images: HashMap<usize, ImageState>,
     /// the last request to generate each scene, by scene key
     generations: HashMap<usize, Generation>,
+    /// the model slots of the picked workflow, `None` until they are known
+    slots: Option<Vec<ModelSlot>>,
 }
 
 impl Doc {
@@ -165,6 +160,7 @@ impl Doc {
             refine_progress: None,
             images: HashMap::new(),
             generations: HashMap::new(),
+            slots: None,
         }
     }
 
@@ -489,6 +485,7 @@ fn StorylineSettings(
     doc: RwSignal<Doc>,
     api: StoredValue<WorkerApi>,
     plap: StoredValue<PlapApi>,
+    user_models: UserModels,
 ) -> impl IntoView {
     let progress = Memo::new(move |_| doc.with(|d| d.refine_progress));
     let rows = RwSignal::new(doc.with_untracked(|d| to_rows(&d.storyline.params)));
@@ -521,9 +518,21 @@ fn StorylineSettings(
         let listed = workflows.with(|w| matches!(w, Some(Ok(l)) if l.contains(&picked)));
         (!listed).then_some(picked)
     };
+    // a memo: as a plain closure it would notify on every edit of the storyline
+    let listed = Memo::new(move |_| {
+        let picked = picked();
+        workflows.with(|w| matches!((w, picked), (Some(Ok(l)), Some(p)) if l.contains(&p)))
+    });
+    // a path saved before the workflows moved, or one taken off the server
+    let unlisted = move || workflows.with(|w| matches!(w, Some(Ok(_)))) && missing().is_some();
     let on_pick = move |ev: leptos::ev::Event| {
         let value = event_target_value(&ev);
-        doc.update(|d| d.storyline.wf_path = (!value.is_empty()).then_some(StoragePath(value)));
+        doc.update(|d| {
+            d.storyline.wf_path = (!value.is_empty()).then_some(StoragePath(value));
+            // the picks were for the slots of the workflow before
+            d.storyline.models.clear();
+            d.slots = None;
+        });
     };
 
     view! {
@@ -583,6 +592,17 @@ fn StorylineSettings(
                             }
                         })
                 }}
+                {move || {
+                    unlisted()
+                        .then(|| {
+                            view! {
+                                <p class="auth-error">
+                                    "This workflow isn't available any more. Pick another one."
+                                </p>
+                            }
+                        })
+                }}
+                <ModelSlots doc plap user_models listed=listed.into() />
             </div>
 
             <div class="scene-column">
@@ -920,6 +940,7 @@ fn StorylineView(
     uploads: StoredValue<UploadApi>,
     plap: StoredValue<PlapApi>,
     library: Library,
+    user_models: UserModels,
 ) -> impl IntoView {
     let tipe = doc.with_untracked(|d| d.storyline.tipe);
     let id = doc.with_untracked(|d| d.storyline.id.to_string());
@@ -970,7 +991,7 @@ fn StorylineView(
             <div class="tpl-body">
                 {move || sync_error().map(|e| view! { <p class="auth-error">{e}</p> })}
 
-                <StorylineSettings doc api plap />
+                <StorylineSettings doc api plap user_models />
 
                 <div class="tpl-inferences">
                     <div class="tpl-inferences-head">
@@ -1009,6 +1030,7 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
     ));
     let library = Library::new(TemplateApi::new(jwt, host));
     library.refresh();
+    let user_models = load_user_models(plap);
 
     // the picker is coloured by the type of what's open
     let picked_tipe = move || {
@@ -1110,7 +1132,7 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
                 <For
                     each=move || library.current()
                     key=|(id, _)| id.clone()
-                    children=move |(_, doc)| view! { <StorylineView doc api uploads plap library /> }
+                    children=move |(_, doc)| view! { <StorylineView doc api uploads plap library user_models /> }
                 />
             </section>
         </main>

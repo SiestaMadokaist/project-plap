@@ -1,10 +1,17 @@
 use pkg::{
     auth::claims::Username,
+    comfy::workflow::template::{Loader, ModelSlot},
     types::{crypto::Eth0x, time::Timestamp},
 };
 use serde::{Deserialize, Serialize};
 
-use crate::storyboard::inference::InferenceArgs;
+/// A model a user may run: a file, how it is loaded, and which workflows it fits.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AllowedModel {
+    pub file: String,
+    pub loader: Loader,
+    pub family: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct User {
@@ -15,70 +22,74 @@ pub struct User {
     pub created_at: Timestamp,
     /// `None` until the first successful login.
     pub last_login: Option<Timestamp>,
-    pub t2i_checkpoint: Option<String>,
-    pub i2v_checkpoint: Option<String>,
+    /// The only models this user may run. Kept by hand for now.
+    #[serde(default)]
+    pub models: Vec<AllowedModel>,
 }
 
 impl User {
-    /// The checkpoint this user picked for the kind of inference `args` is. `None` when
-    /// they picked none, which leaves the one the workflow names.
-    pub fn checkpoint_for(&self, args: &InferenceArgs) -> Option<&str> {
-        let picked = match args {
-            InferenceArgs::Anima(_) => &self.t2i_checkpoint,
-            InferenceArgs::LTX(_) => &self.i2v_checkpoint,
-        };
-        picked.as_deref().filter(|name| !name.is_empty())
+    /// Whether `file` is one of this user's models, and fits `slot`.
+    pub fn may_use(&self, slot: &ModelSlot, file: &str) -> bool {
+        self.models
+            .iter()
+            .any(|m| m.file == file && m.loader == slot.loader && m.family == slot.family)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use pkg::types::unit::{Counter, Px};
-
     use super::*;
-    use crate::storyboard::inference::{I2V, T2I};
 
-    fn user(t2i: Option<&str>, i2v: Option<&str>) -> User {
+    fn model(file: &str, loader: Loader, family: &str) -> AllowedModel {
+        AllowedModel {
+            file: file.into(),
+            loader,
+            family: family.into(),
+        }
+    }
+
+    fn user(models: Vec<AllowedModel>) -> User {
         User {
             username: Username("alice".into()),
             activated_at: None,
             address: Eth0x::eth("0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266").unwrap(),
             created_at: Timestamp(1),
             last_login: None,
-            t2i_checkpoint: t2i.map(Into::into),
-            i2v_checkpoint: i2v.map(Into::into),
+            models,
         }
     }
 
-    fn t2i() -> InferenceArgs {
-        InferenceArgs::Anima(T2I {
-            height: Px(1),
-            width: Px(1),
-            n: Counter(1),
-            step: Counter(1),
-            image_ref: None,
-        })
-    }
-
-    fn i2v() -> InferenceArgs {
-        InferenceArgs::LTX(I2V {
-            duration: pkg::types::time::Second(1),
-            fps: Counter(1),
-            image_ref: None,
-        })
+    fn slot(loader: Loader, family: &str) -> ModelSlot {
+        ModelSlot {
+            slot: "video".into(),
+            titles: vec!["Load Checkpoint".into()],
+            loader,
+            family: family.into(),
+        }
     }
 
     #[test]
-    fn each_kind_of_inference_uses_its_own_checkpoint() {
-        let user = user(Some("image.safetensors"), Some("video.safetensors"));
-        assert_eq!(user.checkpoint_for(&t2i()), Some("image.safetensors"));
-        assert_eq!(user.checkpoint_for(&i2v()), Some("video.safetensors"));
+    fn a_model_fits_by_file_loader_and_family() {
+        let alice = user(vec![
+            model("ltx.safetensors", Loader::Checkpoint, "ltx"),
+            model("sdxl.safetensors", Loader::Checkpoint, "sdxl"),
+        ]);
+        let ltx = slot(Loader::Checkpoint, "ltx");
+        assert!(alice.may_use(&ltx, "ltx.safetensors"));
+        // hers, but another family; the right family, but loaded another way; not hers
+        assert!(!alice.may_use(&ltx, "sdxl.safetensors"));
+        assert!(!alice.may_use(&slot(Loader::Unet, "ltx"), "ltx.safetensors"));
+        assert!(!alice.may_use(&ltx, "other.safetensors"));
     }
 
     #[test]
-    fn nothing_picked_is_none() {
-        let user = user(None, Some(""));
-        assert_eq!(user.checkpoint_for(&t2i()), None);
-        assert_eq!(user.checkpoint_for(&i2v()), None);
+    fn a_user_kept_before_models_existed_may_use_none() {
+        let stored = serde_json::json!({
+            "username": "alice", "activated_at": null, "created_at": 1, "last_login": null,
+            "address": "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266",
+            "t2i_checkpoint": "old.safetensors"
+        });
+        let alice: User = serde_json::from_value(stored).unwrap();
+        assert!(alice.models.is_empty());
     }
 }

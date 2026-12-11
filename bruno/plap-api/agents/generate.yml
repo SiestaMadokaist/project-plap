@@ -14,8 +14,8 @@ http:
         "priority": 1760000000000,
         "tasks": [
           {
-            "wf_path": null,
-            "checkpoint": "diving-anima-v7.0.safetensors",
+            "wf_path": "workflows/t2i/t2i-anima.json",
+            "models": { "image": "Diving-Anima_v9.0.safetensors" },
             "evaluated": {
               "original": "1girl, solo, on stage, playing piano",
               "refined": null
@@ -45,7 +45,7 @@ docs: |-
   Queue a batch of prepared tasks as one inference command.
   args.tipe: anima (height, width, n, step) | ltx (duration, fps).
   An action_id that is already queued is rejected with 412.
-  The checkpoint is the logged-in user's (t2i_checkpoint / i2v_checkpoint); `checkpoint` in the body is ignored.
+  `wf_path` must come from /workflows/list for the task's kind; `models` picks a model for every slot in that workflow's meta.
+  Each pick must be one of the user's own models with the slot's loader and family, or the request is refused (403).
   A batch is all anima or all ltx. ltx (i2v) is not queued: it is sent to I2V_HOST with its `wf_path` (a .json file in workflows/i2v/, see /workflows/list),
   `image_ref` must be a file of the output storage, and the answer has `prompt_ids` (and no `command`).
-  A user without an i2v_checkpoint gets 412.

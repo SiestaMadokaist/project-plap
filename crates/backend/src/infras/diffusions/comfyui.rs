@@ -6,23 +6,17 @@ use domain::{
     },
 };
 use pkg::{
-    comfy::workflow::api::{MissingNode, PromptNodes},
+    comfy::workflow::{
+        api::{MissingNode, PromptNodes},
+        template::{SlotError, WorkflowFile},
+    },
     types::strings::URL,
 };
 use serde_json::{json, Value};
 
 use crate::application::ports::clients::diffusions::{DiffusionClient, PromptId, PromptStatus};
 
-/// used by tasks without a `wf_path`
-const DEFAULT_WORKFLOW: &str =
-    include_str!("../../../../../samples/inputs/jsons/infras/comfyui/workflows/t2i-anima.json");
 const CLIENT_ID: &str = "worker-trusted";
-
-/// The nodes of the built-in workflow: the file wraps them in `{ "meta", "nodes" }`.
-fn default_workflow() -> Result<PromptNodes, DomainError> {
-    let mut file: Value = serde_json::from_str(DEFAULT_WORKFLOW)?;
-    Ok(serde_json::from_value(file["nodes"].take())?)
-}
 /// the largest image an i2v task may start from, like the largest upload
 const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 
@@ -130,20 +124,32 @@ fn seed(id: &PromptId) -> Result<u64, DomainError> {
     Ok((uuid.as_u128() as u64) >> 12)
 }
 
+fn slot_error(e: SlotError) -> DomainError {
+    invalid(e.to_string())
+}
+
+/// The workflow's nodes with the task's models in their slots. Nothing else of the workflow is
+/// changed: every other model stays the one it names.
+fn with_models(params: &Prepared, workflow: &WorkflowFile) -> Result<PromptNodes, DomainError> {
+    let mut filled = workflow.clone();
+    filled.set_models(&params.models).map_err(slot_error)?;
+    Ok(filled.nodes)
+}
+
 /// the workflow with the values of this task filled in. `image` is the name the input image
 /// has on the server, for the tasks that start from one.
 fn fill(
     id: &PromptId,
     params: &Prepared,
-    workflow: &Option<PromptNodes>,
+    workflow: &WorkflowFile,
     image: Option<&str>,
 ) -> Result<PromptNodes, DomainError> {
+    let nodes = with_models(params, workflow)?;
     match &params.args {
-        InferenceArgs::Anima(_) => fill_t2i(id, params, workflow),
+        InferenceArgs::Anima(_) => fill_t2i(id, params, nodes),
         InferenceArgs::LTX(args) => {
-            let template = i2v_template(params, workflow)?;
             let image = image.ok_or_else(|| invalid("i2v needs its input image"))?;
-            fill_i2v(id, params, args, template, image)
+            fill_i2v(id, params, args, nodes, image)
         }
     }
 }
@@ -151,7 +157,7 @@ fn fill(
 fn fill_t2i(
     id: &PromptId,
     params: &Prepared,
-    workflow: &Option<PromptNodes>,
+    mut filled: PromptNodes,
 ) -> Result<PromptNodes, DomainError> {
     let InferenceArgs::Anima(args) = &params.args else {
         return Err(DomainError::NotImplemented);
@@ -167,14 +173,6 @@ fn fill_t2i(
         .ok()
         .filter(|n| *n > 0)
         .ok_or_else(|| invalid("n must be between 1 and 255"))?;
-
-    let mut filled: PromptNodes = match workflow {
-        Some(w) => w.clone(),
-        None => default_workflow()?,
-    };
-    if !params.checkpoint.is_empty() {
-        filled.set_checkpoint(&params.checkpoint).map_err(missing)?;
-    }
     filled
         .set_positive(&params.evaluated.finalized().0)
         .map_err(missing)?;
@@ -183,33 +181,16 @@ fn fill_t2i(
     Ok(filled)
 }
 
-/// what an i2v task is filled into: there is no default one, and no default checkpoint
-fn i2v_template<'a>(
-    params: &Prepared,
-    workflow: &'a Option<PromptNodes>,
-) -> Result<&'a PromptNodes, DomainError> {
-    if params.checkpoint.is_empty() {
-        return Err(invalid("i2v needs a checkpoint"));
-    }
-    workflow
-        .as_ref()
-        .ok_or_else(|| invalid("i2v needs a workflow"))
-}
-
 fn fill_i2v(
     id: &PromptId,
     params: &Prepared,
     args: &I2V,
-    template: &PromptNodes,
+    mut filled: PromptNodes,
     image: &str,
 ) -> Result<PromptNodes, DomainError> {
     if args.duration.0 <= 0 || args.fps.0 <= 0 {
         return Err(invalid("duration and fps must be positive"));
     }
-    let mut filled = template.clone();
-    filled
-        .set_ltx_checkpoint(&params.checkpoint)
-        .map_err(missing)?;
     filled.set_input_image(image).map_err(missing)?;
     filled
         .set_video_prompt(&params.evaluated.finalized().0)
@@ -275,12 +256,10 @@ impl DiffusionClient for ComfyUI {
         &self,
         id: &PromptId,
         params: &Prepared,
-        workflow: &Option<PromptNodes>,
+        workflow: &WorkflowFile,
     ) -> Result<(), DomainError> {
         // what can be refused is refused before an image is moved
-        if matches!(params.args, InferenceArgs::LTX(_)) {
-            i2v_template(params, workflow)?;
-        }
+        with_models(params, workflow)?;
         let image = match &params.args {
             InferenceArgs::LTX(args) => Some(self.upload_image(id, args).await?),
             InferenceArgs::Anima(_) => None,
@@ -344,10 +323,28 @@ mod tests {
         PromptId(uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, b"task").to_string())
     }
 
-    fn task(checkpoint: &str) -> Prepared {
+    const T2I_SAMPLE: &str =
+        include_str!("../../../../../samples/inputs/jsons/infras/comfyui/workflows/t2i-anima.json");
+    const LTX_SAMPLE: &str =
+        include_str!("../../../../../samples/inputs/jsons/infras/comfyui/workflows/i2v-ltx.json");
+
+    fn workflow(sample: &str) -> WorkflowFile {
+        serde_json::from_str(sample).expect("sample is a workflow file")
+    }
+
+    /// `slot` picks `file`, unless `file` is empty
+    fn picked(slot: &str, file: &str) -> std::collections::BTreeMap<String, String> {
+        let mut picked = std::collections::BTreeMap::new();
+        if !file.is_empty() {
+            picked.insert(slot.to_string(), file.to_string());
+        }
+        picked
+    }
+
+    fn task(model: &str) -> Prepared {
         Prepared {
             wf_path: None,
-            checkpoint: checkpoint.into(),
+            models: picked("image", model),
             evaluated: Evaluated::new(Compiled("original".into()))
                 .refined(Compiled("refined".into())),
             args: InferenceArgs::Anima(T2I {
@@ -361,8 +358,9 @@ mod tests {
     }
 
     #[test]
-    fn fills_the_default_workflow() -> Result<(), DomainError> {
-        let filled = serde_json::to_value(fill(&id(), &task("model.safetensors"), &None, None)?)?;
+    fn fills_the_t2i_workflow() -> Result<(), DomainError> {
+        let t2i = workflow(T2I_SAMPLE);
+        let filled = serde_json::to_value(fill(&id(), &task("model.safetensors"), &t2i, None)?)?;
         let node = |n: &str| filled[n]["inputs"].clone();
         assert_eq!(node("1")["unet_name"], "model.safetensors");
         assert_eq!(node("4")["text"], "refined");
@@ -371,29 +369,23 @@ mod tests {
         assert_eq!(node("6")["batch_size"], 2);
         assert_eq!(node("8")["steps"], 4);
         assert_eq!(node("8")["seed"], seed(&id())?);
-        // inputs we don't set survive
+        // inputs we don't set survive, other models too
         assert_eq!(node("8")["sampler_name"], "res_multistep");
+        let template = serde_json::to_value(&t2i.nodes)?;
+        assert_eq!(node("2")["clip_name"], template["2"]["inputs"]["clip_name"]);
         Ok(())
     }
 
     #[test]
-    fn empty_checkpoint_keeps_the_workflow_one() -> Result<(), DomainError> {
-        let default = serde_json::to_value(default_workflow()?)?;
-        let filled = serde_json::to_value(fill(&id(), &task(""), &None, None)?)?;
-        assert_eq!(
-            filled["1"]["inputs"]["unet_name"],
-            default["1"]["inputs"]["unet_name"]
-        );
-        Ok(())
+    fn a_model_slot_without_a_pick_is_refused() {
+        let result = fill(&id(), &task(""), &workflow(T2I_SAMPLE), None);
+        assert!(matches!(result, Err(DomainError::ValidationError(_))));
     }
 
-    const LTX_TEMPLATE: &str =
-        include_str!("../../../../../samples/inputs/jsons/infras/comfyui/workflows/i2v-ltx.json");
-
-    fn i2v_task(checkpoint: &str) -> Prepared {
+    fn i2v_task(model: &str) -> Prepared {
         Prepared {
             wf_path: None,
-            checkpoint: checkpoint.into(),
+            models: picked("video", model),
             evaluated: Evaluated::new(Compiled("a dog runs".into())),
             args: InferenceArgs::LTX(I2V {
                 duration: pkg::types::time::Second(6),
@@ -403,42 +395,47 @@ mod tests {
         }
     }
 
-    /// the nodes of the LTX sample, which wraps them in `{ "meta", "nodes" }`
-    fn ltx() -> Option<PromptNodes> {
-        let mut file: Value = serde_json::from_str(LTX_TEMPLATE).expect("sample is json");
-        Some(serde_json::from_value(file["nodes"].take()).expect("sample is a workflow"))
-    }
-
     #[test]
-    fn fills_the_i2v_template() -> Result<(), DomainError> {
+    fn fills_the_i2v_workflow() -> Result<(), DomainError> {
         let task = i2v_task("mine.safetensors");
-        let filled = serde_json::to_value(fill(&id(), &task, &ltx(), Some("plap-x.webp"))?)?;
-        assert_eq!(filled["320:316"]["inputs"]["ckpt_name"], "mine.safetensors");
+        let ltx = workflow(LTX_SAMPLE);
+        let filled = serde_json::to_value(fill(&id(), &task, &ltx, Some("plap-x.webp"))?)?;
+        for slot_node in ["320:316", "320:279", "320:317"] {
+            assert_eq!(filled[slot_node]["inputs"]["ckpt_name"], "mine.safetensors");
+        }
         assert_eq!(filled["269"]["inputs"]["image"], "plap-x.webp");
         assert_eq!(filled["320:319"]["inputs"]["value"], "a dog runs");
         assert_eq!(filled["320:301"]["inputs"]["value"], 6);
         assert_eq!(filled["320:300"]["inputs"]["value"], 24);
         assert_eq!(filled["320:276"]["inputs"]["noise_seed"], seed(&id())?);
+        // a model outside the slot is the workflow's own
+        let template = serde_json::to_value(&ltx.nodes)?;
+        assert_eq!(
+            filled["320:311"]["inputs"]["model_name"],
+            template["320:311"]["inputs"]["model_name"]
+        );
         Ok(())
     }
 
     #[test]
     fn i2v_is_refused_without_what_it_cannot_do_without() {
-        let refused = |task: &Prepared, wf: &Option<PromptNodes>, image: Option<&str>| {
+        let refused = |task: &Prepared, wf: &WorkflowFile, image: Option<&str>| {
             matches!(
                 fill(&id(), task, wf, image),
                 Err(DomainError::ValidationError(_))
             )
         };
-        // no checkpoint: there is no default one
-        assert!(refused(&i2v_task(""), &ltx(), Some("x.png")));
-        // no workflow: there is no default one
-        assert!(refused(&i2v_task("m.safetensors"), &None, Some("x.png")));
+        let ltx = workflow(LTX_SAMPLE);
+        // no model picked for its slot
+        assert!(refused(&i2v_task(""), &ltx, Some("x.png")));
         // no image on the server
-        assert!(refused(&i2v_task("m.safetensors"), &ltx(), None));
-        // a t2i workflow has none of the nodes
-        let t2i: Option<PromptNodes> = default_workflow().ok();
-        assert!(refused(&i2v_task("m.safetensors"), &t2i, Some("x.png")));
+        assert!(refused(&i2v_task("m.safetensors"), &ltx, None));
+        // a t2i workflow has no `video` slot
+        assert!(refused(
+            &i2v_task("m.safetensors"),
+            &workflow(T2I_SAMPLE),
+            Some("x.png")
+        ));
     }
 
     #[test]

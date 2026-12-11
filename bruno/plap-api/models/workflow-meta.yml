@@ -1,0 +1,28 @@
+info:
+  name: Workflow meta
+  type: http
+  seq: 5
+
+http:
+  method: POST
+  url: "{{baseUrl}}/workflows/meta"
+  body:
+    type: json
+    data: |-
+      {
+        "path": "workflows/i2v/i2v-ltx.json"
+      }
+  auth:
+    type: bearer
+    token: "{{token}}"
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  The label and model slots of one workflow, for the slot dropdowns:
+  `{"label": "LTX 2.3 I2V", "models": [{"slot": "video", "titles": [...], "loader": "checkpoint", "family": "ltx"}]}`.
+  `path` must be one `/workflows/list` gives (a .json directly in workflows/t2i/ or workflows/i2v/). Never returns the nodes.

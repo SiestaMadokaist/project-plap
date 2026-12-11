@@ -1,0 +1,23 @@
+info:
+  name: List my models
+  type: http
+  seq: 4
+
+http:
+  method: POST
+  url: "{{baseUrl}}/users/models"
+  auth:
+    type: bearer
+    token: "{{token}}"
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  The models the logged-in user may run, e.g.
+  `{"models": [{"file": "LTX_2_3.safetensors", "loader": "checkpoint", "family": "ltx"}]}`.
+  No body: always the user of the token. A model slot's dropdown shows the ones with the
+  slot's `loader` and `family` (from the workflow's `meta`); the generate request refuses anything else.

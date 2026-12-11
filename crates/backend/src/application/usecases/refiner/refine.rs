@@ -128,7 +128,7 @@ mod tests {
     fn running_command() -> CommandDomain {
         let task = Prepared {
             wf_path: None,
-            checkpoint: String::new(),
+            models: Default::default(),
             evaluated: Evaluated::new(Compiled("a scene".into())),
             args: InferenceArgs::Anima(T2I {
                 height: Px(512),

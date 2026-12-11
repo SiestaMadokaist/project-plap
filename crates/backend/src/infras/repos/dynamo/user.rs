@@ -9,7 +9,7 @@ use crate::application::ports::repository::{
     error::RepositoryError,
     user::{UserError, UserRepository},
 };
-use domain::user::User;
+use domain::user::{AllowedModel, User};
 use pkg::{
     auth::claims::Username,
     types::{
@@ -48,11 +48,9 @@ struct UserItem {
     activated_at: Option<TimestampMS>,
     #[serde(rename = "lastLogin", default, skip_serializing_if = "Option::is_none")]
     last_login: Option<TimestampMS>,
-    // the checkpoints the user picked; absent until they pick one
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    t2i_checkpoint: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    i2v_checkpoint: Option<String>,
+    // the models the user may run, kept by hand: a list of `{ file, loader, family }` maps
+    #[serde(default)]
+    models: Vec<AllowedModel>,
 }
 
 impl From<&User> for UserItem {
@@ -63,8 +61,7 @@ impl From<&User> for UserItem {
             created_at: to_ms(u.created_at),
             activated_at: u.activated_at.map(to_ms),
             last_login: u.last_login.map(to_ms),
-            t2i_checkpoint: u.t2i_checkpoint.clone(),
-            i2v_checkpoint: u.i2v_checkpoint.clone(),
+            models: u.models.clone(),
         }
     }
 }
@@ -77,8 +74,7 @@ impl From<UserItem> for User {
             created_at: to_secs(item.created_at),
             activated_at: item.activated_at.map(to_secs),
             last_login: item.last_login.map(to_secs),
-            t2i_checkpoint: item.t2i_checkpoint,
-            i2v_checkpoint: item.i2v_checkpoint,
+            models: item.models,
         }
     }
 }

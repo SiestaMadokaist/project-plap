@@ -5,6 +5,7 @@ use domain::{
     storyboard::{prepared::Prepared, storyline::StorylineId},
 };
 use leptos::prelude::*;
+use pkg::comfy::workflow::template::ModelSlot;
 
 use super::Doc;
 use crate::api::plap::PlapApi;
@@ -53,6 +54,20 @@ impl Doc {
             .wf_path
             .clone()
             .ok_or("Choose a workflow first")?;
+        let slots = self
+            .slots
+            .as_ref()
+            .ok_or("Wait for the workflow's models to load")?;
+        let unpicked = |slot: &ModelSlot| {
+            !self
+                .storyline
+                .models
+                .get(&slot.slot)
+                .is_some_and(|file| !file.is_empty())
+        };
+        if slots.iter().any(unpicked) {
+            return Err("Pick a model for every slot of the workflow");
+        }
         let draft = self.scene(key).ok_or("The scene was deleted")?;
         let evaluated = draft
             .evaluated
@@ -61,7 +76,7 @@ impl Doc {
             .ok_or("The prompt is empty")?;
         Ok(Prepared {
             wf_path: Some(wf_path),
-            checkpoint: self.storyline.checkpoint.clone(),
+            models: self.storyline.models.clone(),
             evaluated,
             args: draft.args.clone(),
         })

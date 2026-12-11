@@ -1,12 +1,15 @@
 use std::time::Duration;
 
 use domain::{errors::DomainError, storyboard::prepared::Prepared};
-use pkg::{comfy, macros::trait_clients};
+use pkg::{comfy::workflow::template::WorkflowFile, macros::trait_clients};
 
-use crate::application::ports::clients::{
-    container::{HasDiffusion, HasModelStorage},
-    diffusions::{PromptId, PromptStatus},
-    storage::StorageClient,
+use crate::application::{
+    ports::clients::{
+        container::{HasDiffusion, HasModelStorage},
+        diffusions::{PromptId, PromptStatus},
+        storage::StorageClient,
+    },
+    usecases::hq::workflows::parse_workflow,
 };
 
 /// how often a prompt may be sent again after the server forgot about it
@@ -32,9 +35,12 @@ impl<'a, C: HandleInferenceClients> HandleInference<'a, C> {
         }
     }
 
-    async fn workflow(&self) -> Result<Option<comfy::workflow::api::PromptNodes>, DomainError> {
+    /// The task's workflow. The api checked its models when it was queued.
+    async fn workflow(&self) -> Result<WorkflowFile, DomainError> {
         let Some(wf_path) = &self.task.wf_path else {
-            return Ok(None);
+            return Err(DomainError::ValidationError(
+                "the task names no workflow".into(),
+            ));
         };
         let json = self
             .clients
@@ -42,7 +48,7 @@ impl<'a, C: HandleInferenceClients> HandleInference<'a, C> {
             .read(wf_path)
             .await
             .inspect_err(|_| tracing::error!("failed to read {}", wf_path))?;
-        Ok(Some(serde_json::from_str(&json)?))
+        parse_workflow(wf_path, &json)
     }
 
     /// The prompt is only submitted if the server doesn't know it yet, so calling

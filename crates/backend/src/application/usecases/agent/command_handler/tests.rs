@@ -73,17 +73,28 @@ fn diffusion(statuses: Vec<PromptStatus>, submits: usize) -> MockDiffusionClient
     client
 }
 
+/// the workflow every task names, as the model storage holds it
+const T2I: &str = "workflows/t2i/anima.json";
+const T2I_SAMPLE: &str = include_str!(
+    "../../../../../../../samples/inputs/jsons/infras/comfyui/workflows/t2i-anima.json"
+);
+
 fn clients(diffusion: MockDiffusionClient) -> Clients {
+    let mut storage = MockStorageClient::new();
+    storage
+        .expect_read()
+        .withf(|path| path.0 == T2I)
+        .returning(|_| Ok(T2I_SAMPLE.into()));
     Clients {
         diffusion: Arc::new(diffusion),
-        storage: MockStorageClient::new(),
+        storage,
     }
 }
 
 fn command(tasks: usize) -> CommandDomain {
     let task = Prepared {
-        wf_path: None,
-        checkpoint: String::new(),
+        wf_path: Some(domain::storage::StoragePath(T2I.into())),
+        models: [("image".to_string(), "anima.safetensors".to_string())].into(),
         evaluated: Evaluated::new(Compiled("a scene".into())),
         args: InferenceArgs::Anima(T2I {
             height: Px(512),

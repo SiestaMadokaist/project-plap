@@ -7,6 +7,10 @@ pub enum AuthorizedRoute {
     ListModels,
     #[serde(rename = "/workflows/list")]
     WorkflowList,
+    #[serde(rename = "/workflows/meta")]
+    WorkflowMeta,
+    #[serde(rename = "/users/models")]
+    UserModels,
     #[serde(rename = "/models/preview")]
     ModelPreview,
     #[serde(rename = "/agents/command/cp")]
