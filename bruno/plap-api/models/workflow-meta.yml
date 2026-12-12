@@ -10,7 +10,8 @@ http:
     type: json
     data: |-
       {
-        "path": "workflows/i2v/i2v-ltx.json"
+        "kind": "i2v",
+        "name": "ltx"
       }
   auth:
     type: bearer
@@ -25,4 +26,5 @@ settings:
 docs: |-
   The label and model slots of one workflow, for the slot dropdowns:
   `{"label": "LTX 2.3 I2V", "models": [{"slot": "video", "titles": [...], "loader": "checkpoint", "family": "ltx"}]}`.
-  `path` must be one `/workflows/list` gives (a .json directly in workflows/t2i/ or workflows/i2v/). Never returns the nodes.
+  `kind` and `name` are as `/workflows/list` gives them. The path is built from them (`workflows/<kind>/<name>.json`),
+  so nothing else can be read. Never returns the nodes.

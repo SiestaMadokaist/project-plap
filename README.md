@@ -104,6 +104,13 @@ terraform/
 | translate_deathflag | `cron(30 * * * ? *)` (hourly, :30) | `cron/translate`, novel `n4449cj` |
 | translate_re0 | `cron(0 * * * ? *)` (hourly, :00) | `cron/translate`, novel `n2267be` |
 
+## Stories
+
+Saved storylines are kept per user and theme: `<username>/<theme>/<name>.json` in the template storage, where `name` is `<base>.t2i` or `<base>.i2v` (so `alice/beach-vacation/v1.t2i.json` and `alice/beach-vacation/v1.i2v.json` are two stories of one theme). A story's id is `{ "theme", "name" }`; the kind in the name must match its `tipe`.
+
+- `POST /story/themes` gives the caller's themes, `POST /story/templates {theme}` the stories of one theme (loaded per theme, since you mostly stay in one). A new theme exists once a story is saved in it.
+- Stories saved without a theme (the old flat layout) are not listed.
+
 ## Websocket
 
 Tells a user's browser that a file is on its way into their folder.
@@ -121,11 +128,11 @@ Tells a user's browser that a file is on its way into their folder.
 - Polls the `agent_commands` DynamoDB table and works on the unfinished command with the lowest `priority`.
 - An inference command is a batch: one task is sent to ComfyUI (`INFERENCE_HOST`) at a time, and the queue is read again after each one.
 - A workflow file is `{ "meta": { "label", "models": [{ "slot", "titles", "loader", "family" }] }, "nodes": <ComfyUI API export> }` (samples in `samples/inputs/jsons/infras/comfyui/workflows/`). A bare export is refused.
-- A task names its workflow (`wf_path`, from `/workflows/list`) and picks a model for each slot (`models: { "<slot>": "<file>" }`). The API refuses the request unless each pick is in the user's `models` list (`{ file, loader, family }`, kept by hand in the users table) with the slot's `loader` and `family`. The worker puts each pick into the nodes titled in its slot (`unet_name` or `ckpt_name`); every other model stays the workflow's own.
-- i2v (video) tasks never reach the queue: the API sends them straight to the ComfyUI at `I2V_HOST` (set in `envs/.env.api`), with the workflow the task names in `wf_path`: a `.json` file directly in `workflows/i2v/` of the model storage (see `/workflows/list`); anything else is refused. The API copies the task's `image_ref` (it must be a file of the output storage) onto that server first. The answer has `prompt_ids` instead of a `command`.
+- Workflows are general, not tied to a story: the model storage holds them as `workflows/<kind>/<name>.json` (`workflows/t2i/portrait.json`, `workflows/i2v/ltx.json`), with a plain name (lowercase letters, digits, `_` and `-`). `/workflows/list {kind}` gives the names of one kind. A task names its workflow as `"workflow": "portrait"`, never as a path; the kind is the one its arguments have (anima → t2i, ltx → i2v), so it can only use a workflow of its own kind. It also picks a model for each slot (`models: { "<slot>": "<file>" }`). The API refuses the request unless each pick is in the user's `models` list (`{ file, loader, family }`, kept by hand in the users table) with the slot's `loader` and `family`. The worker puts each pick into the nodes titled in its slot (`unet_name` or `ckpt_name`); every other model stays the workflow's own.
+- i2v (video) tasks never reach the queue: the API sends them straight to the ComfyUI at `I2V_HOST` (set in `envs/.env.api`), with the workflow the task names: an `.i2v` one (see `/workflows/list`); a `.t2i` one is refused. The API copies the task's `image_ref` (it must be a file of the output storage) onto that server first. The answer has `prompt_ids` instead of a `command`.
 - The API names the video ComfyUI saves after a proof that the user asked for it: `<username>-<issued_at>-<mac>_<counter>_.mp4`, where the mac is an HMAC-SHA256 made with `USER_SALT` (`envs/.env.api`, at least 16 characters, never given to a worker). `worker-external` reads the proof from the file name and asks `POST /hq/upload/presign/attributed`; the API checks the mac and that the proof is at most 5 minutes old, and signs an upload into that user's folder. A file with no proof, or one the API refuses (expired, invalid), is uploaded into the worker's own folder.
 - Usernames are lowercase letters, digits, `_` and `-` only, checked wherever one is read (token, database, request).
-- A task without `wf_path` uses [`workflows/t2i-anima.json`](workflows/t2i-anima.json). Only Anima (text to image) is supported so far.
+- A task must name its workflow: there is no built-in default.
 - A rejected, failed or interrupted prompt fails its command. If ComfyUI or DynamoDB is unreachable, the command stays queued.
 - Generated files stay in ComfyUI's output folder; the worker doesn't upload them.
 - Copies models from / to S3 using the `datatransfer` feature described above.

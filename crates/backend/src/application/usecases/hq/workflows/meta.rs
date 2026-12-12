@@ -1,8 +1,8 @@
 use domain::errors::DomainError;
-use dto::resources::workflows::{WorkflowKind, WorkflowMetaPayload, WorkflowMetaResponse};
+use dto::resources::workflows::{WorkflowMetaPayload, WorkflowMetaResponse};
 use pkg::macros::trait_clients;
 
-use super::{is_workflow_of, parse_workflow};
+use super::parse_workflow;
 use crate::application::ports::{
     clients::{container::HasModelStorage, storage::StorageClient},
     usecase::UsecaseAPI,
@@ -24,25 +24,15 @@ impl<'a, C: WorkflowMetaClients> WorkflowMetaSvc<'a, C> {
 
 impl<C: WorkflowMetaClients> UsecaseAPI<WorkflowMetaResponse> for WorkflowMetaSvc<'_, C> {
     async fn exec(&self) -> Result<WorkflowMetaResponse, DomainError> {
-        let path = &self.payload.path;
-        // only what `/workflows/list` would list: no other file of the storage is read
-        let listed = [WorkflowKind::T2i, WorkflowKind::I2v]
-            .into_iter()
-            .any(|kind| is_workflow_of(kind, path));
-        if !listed {
-            return Err(DomainError::ValidationError(format!(
-                "{path} is not a workflow"
-            )));
-        }
-        let json = self.clients.model_storage().read(path).await?;
-        Ok(WorkflowMetaResponse(parse_workflow(path, &json)?.meta))
+        // the path is built from the kind and the validated name: no other file can be read
+        let path = self.payload.name.path(self.payload.kind);
+        let json = self.clients.model_storage().read(&path).await?;
+        Ok(WorkflowMetaResponse(parse_workflow(&path, &json)?.meta))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use domain::storage::StoragePath;
-
     use super::*;
     use crate::application::ports::clients::storage::MockStorageClient;
 
@@ -61,11 +51,11 @@ mod tests {
 
     async fn meta(
         storage: MockStorageClient,
-        path: &str,
+        kind: &str,
+        name: &str,
     ) -> Result<WorkflowMetaResponse, DomainError> {
-        let payload = WorkflowMetaPayload {
-            path: StoragePath(path.into()),
-        };
+        let payload = serde_json::from_value(serde_json::json!({"kind": kind, "name": name}))
+            .map_err(|e| DomainError::ValidationError(e.to_string()))?;
         WorkflowMetaSvc::new(&Clients(storage), payload)
             .exec()
             .await
@@ -79,7 +69,7 @@ mod tests {
             .withf(|path| path.0 == "workflows/i2v/ltx.json")
             .once()
             .returning(|_| Ok(LTX_SAMPLE.into()));
-        let found = meta(storage, "workflows/i2v/ltx.json").await?;
+        let found = meta(storage, "i2v", "ltx").await?;
         let wire = serde_json::to_value(&found)?;
         assert_eq!(wire["label"], "LTX 2.3 I2V");
         assert_eq!(wire["models"][0]["slot"], "video");
@@ -90,19 +80,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn nothing_but_a_listed_workflow_is_read() {
-        for path in [
-            "users/secrets.json",
-            "workflows/i2v/../../secrets.json",
-            "workflows/t2i/sub/x.json",
-            "workflows/t2i-anima.json",
-            "workflows/i2v/ltx",
+    async fn a_name_that_is_not_a_workflow_reads_nothing() {
+        for (kind, name) in [
+            ("t2i", ".."),
+            ("t2i", "a/b"),
+            ("i2v", "../x"),
+            ("i2v", "x.json"),
+            ("video", "x"),
+            ("t2i", ""),
         ] {
             // a storage without expectations panics if read
-            let result = meta(MockStorageClient::new(), path).await;
+            let result = meta(MockStorageClient::new(), kind, name).await;
             assert!(
                 matches!(result, Err(DomainError::ValidationError(_))),
-                "{path}"
+                "{kind}/{name}"
             );
         }
     }
@@ -113,7 +104,7 @@ mod tests {
         storage
             .expect_read()
             .returning(|_| Ok(r#"{"1": {"class_type": "KSampler", "inputs": {}}}"#.into()));
-        let result = meta(storage, "workflows/t2i/old.json").await;
+        let result = meta(storage, "t2i", "old").await;
         assert!(matches!(result, Err(DomainError::ValidationError(_))));
     }
 }

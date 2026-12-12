@@ -9,7 +9,7 @@ http:
   body:
     type: json
     data: |-
-      "boy-meets-boy"
+      { "theme": "beach-vacation", "name": "v1.t2i" }
   auth:
     type: bearer
     token: "{{token}}"
@@ -21,4 +21,4 @@ settings:
   maxRedirects: 5
 
 docs: |-
-  Body is the bare template id as a JSON string.
+  Body is the story id: its `theme` and `name`, as `/story/templates` gives them.

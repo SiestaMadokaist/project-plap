@@ -343,7 +343,7 @@ mod tests {
 
     fn task(model: &str) -> Prepared {
         Prepared {
-            wf_path: None,
+            workflow: None,
             models: picked("image", model),
             evaluated: Evaluated::new(Compiled("original".into()))
                 .refined(Compiled("refined".into())),
@@ -384,7 +384,7 @@ mod tests {
 
     fn i2v_task(model: &str) -> Prepared {
         Prepared {
-            wf_path: None,
+            workflow: None,
             models: picked("video", model),
             evaluated: Evaluated::new(Compiled("a dog runs".into())),
             args: InferenceArgs::LTX(I2V {

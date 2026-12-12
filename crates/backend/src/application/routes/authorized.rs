@@ -33,6 +33,8 @@ pub enum AuthorizedRoute {
     HQUploadDates,
     #[serde(rename = "/story/templates")]
     TemplateList,
+    #[serde(rename = "/story/themes")]
+    TemplateThemes,
     #[serde(rename = "/story/templates/create")]
     TemplateWrite,
     #[serde(rename = "/story/templates/delete")]

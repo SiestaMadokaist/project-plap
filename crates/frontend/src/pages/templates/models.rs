@@ -63,27 +63,28 @@ pub(super) fn ModelSlots(
     user_models: UserModels,
     listed: Signal<bool>,
 ) -> impl IntoView {
-    let wf_path = Memo::new(move |_| doc.with(|d| d.storyline.wf_path.clone()));
+    let kind = doc.with_untracked(|d| d.storyline.tipe.kind());
+    let workflow = Memo::new(move |_| doc.with(|d| d.storyline.workflow.clone()));
     let meta = RwSignal::new(None::<Result<WorkflowMeta, String>>);
     // replies to anything but the latest request are dropped
     let latest = StoredValue::new(0_u32);
 
     // a memo, so that it changes only with the path: `listed` and `wf_path` are
     // worked out again on every edit of the storyline, picking a model included
-    let wanted = Memo::new(move |_| wf_path.get().filter(|_| listed.get()));
+    let wanted = Memo::new(move |_| workflow.get().filter(|_| listed.get()));
     Effect::new(move |_| {
-        let path = wanted.get();
+        let workflow = wanted.get();
         latest.update_value(|id| *id += 1);
         meta.set(None);
         doc.update_untracked(|d| d.slots = None);
-        let Some(path) = path else { return };
+        let Some(workflow) = workflow else { return };
         let id = latest.get_value();
         spawn_local(async move {
-            let reply = plap.get_value().workflow_meta(path.clone()).await;
+            let reply = plap.get_value().workflow_meta(kind, workflow.clone()).await;
             if latest.try_get_value() != Some(id) {
                 return;
             }
-            let reply = reply.map_err(|e| format!("Failed to read {path}: {e}"));
+            let reply = reply.map_err(|e| format!("Failed to read {workflow}: {e}"));
             meta.try_set(Some(reply));
         });
     });

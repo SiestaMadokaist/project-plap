@@ -281,8 +281,8 @@ fn ImageModal(source: String, open: RwSignal<bool>) -> impl IntoView {
     });
 
     view! {
-        <div class="modal" on:click=move |_| open.set(false)>
-            <button class="modal-close" title="Close (Esc)" on:click=move |_| open.set(false)>
+        <div class="lightbox" on:click=move |_| open.set(false)>
+            <button class="lightbox-close" title="Close (Esc)" on:click=move |_| open.set(false)>
                 "✕"
             </button>
             <img

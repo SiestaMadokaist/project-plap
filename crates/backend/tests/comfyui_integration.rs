@@ -76,7 +76,7 @@ async fn submits_and_tracks_prompts() {
     let client = ComfyUI::new(reqwest::Client::new(), URL(url));
     let workflow = preview_workflow();
     let mut task = Prepared {
-        wf_path: None,
+        workflow: None,
         models: [("image".to_string(), model(&workflow))].into(),
         evaluated: Evaluated::new(Compiled("1girl, playing piano".into())),
         args: InferenceArgs::Anima(T2I {

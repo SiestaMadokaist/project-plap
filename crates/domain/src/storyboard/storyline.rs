@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 
 use pkg::{
-    id_type,
     prompt::base::Params,
     types::{
         range::{RangeError, RangeSlice},
@@ -10,12 +9,45 @@ use pkg::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    storage::StoragePath,
-    storyboard::{draft::Draft, preset::Preset},
+use crate::storyboard::{
+    draft::Draft,
+    preset::Preset,
+    workflow::{KindedName, Theme, WorkflowKind, WorkflowName},
 };
 
-id_type!(StorylineId);
+/// Where a story is kept, below its owner's folder: `<theme>/<name>.json`. The kind in the name
+/// is the story's own (`StorylineType`), so `v1.t2i` and `v1.i2v` are two stories of one theme.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct StorylineId {
+    pub theme: Theme,
+    pub name: KindedName,
+}
+
+impl StorylineId {
+    pub fn kind(&self) -> WorkflowKind {
+        self.name.kind()
+    }
+
+    /// `<theme>/<name>.json`
+    pub fn file(&self) -> String {
+        format!("{}/{}.json", self.theme, self.name)
+    }
+
+    /// The story a `<theme>/<name>.json` is, or `None` if it isn't named like one.
+    pub fn from_file(file: &str) -> Option<Self> {
+        let (theme, name) = file.split_once('/')?;
+        Some(Self {
+            theme: Theme::try_from(theme.to_string()).ok()?,
+            name: KindedName::try_from(name.strip_suffix(".json")?.to_string()).ok()?,
+        })
+    }
+}
+
+impl std::fmt::Display for StorylineId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.theme, self.name)
+    }
+}
 
 /// What a storyline generates. Chosen when it's created and never changed.
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, Default, PartialEq, Eq)]
@@ -24,6 +56,16 @@ pub enum StorylineType {
     #[default]
     T2I,
     I2V,
+}
+
+impl StorylineType {
+    /// the kind its id and its workflow have
+    pub fn kind(self) -> WorkflowKind {
+        match self {
+            StorylineType::T2I => WorkflowKind::T2i,
+            StorylineType::I2V => WorkflowKind::I2v,
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -35,7 +77,8 @@ pub struct Storyline {
     /// the model picked for each model slot of the workflow, by slot name
     #[serde(default)]
     pub models: BTreeMap<String, String>,
-    pub wf_path: Option<StoragePath>,
+    #[serde(default)]
+    pub workflow: Option<WorkflowName>,
     pub scenes: Vec<Draft>,
     pub params: Params,
 }
@@ -77,6 +120,7 @@ mod tests {
         draft::Draft,
         preset::{Preset, PresetId},
         storyline::{Storyline, StorylineId, StorylineType},
+        workflow::WorkflowKind,
     };
 
     const SCENES: usize = 10;
@@ -100,8 +144,8 @@ mod tests {
         Storyline {
             tipe: StorylineType::T2I,
             models: Default::default(),
-            wf_path: None,
-            id: StorylineId("story".to_string()),
+            workflow: None,
+            id: StorylineId::from_file("beach/story.t2i.json").unwrap(),
             scenes: vec![scene; SCENES],
             params: Params::new(),
         }
@@ -178,5 +222,36 @@ mod tests {
             Err(RangeError::Overflow(Index1(10), Index1(11)))
         ));
         assert!(applied(&story).is_empty());
+    }
+
+    #[test]
+    fn an_id_is_a_theme_and_a_kinded_name_and_is_kept_as_a_file() {
+        let id = StorylineId::from_file("beach-vacation/v1.i2v.json").unwrap();
+        assert_eq!(id.file(), "beach-vacation/v1.i2v.json");
+        assert_eq!(id.kind(), WorkflowKind::I2v);
+        assert_eq!(id.to_string(), "beach-vacation/v1.i2v");
+        let wire = serde_json::to_value(&id).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({"theme": "beach-vacation", "name": "v1.i2v"})
+        );
+        assert_eq!(serde_json::from_value::<StorylineId>(wire).unwrap(), id);
+        for bad in [
+            "v1.t2i.json",
+            "beach/v1.t2i",
+            "beach/sub/v1.t2i.json",
+            "Beach/v1.t2i.json",
+            "../v1.t2i.json",
+            "beach/v1.json",
+            "",
+        ] {
+            assert!(StorylineId::from_file(bad).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_storyline_type_has_its_kind() {
+        assert_eq!(StorylineType::T2I.kind(), WorkflowKind::T2i);
+        assert_eq!(StorylineType::I2V.kind(), WorkflowKind::I2v);
     }
 }

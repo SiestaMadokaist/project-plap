@@ -37,18 +37,19 @@ impl<'a, C: HandleInferenceClients> HandleInference<'a, C> {
 
     /// The task's workflow. The api checked its models when it was queued.
     async fn workflow(&self) -> Result<WorkflowFile, DomainError> {
-        let Some(wf_path) = &self.task.wf_path else {
+        let Some(workflow) = &self.task.workflow else {
             return Err(DomainError::ValidationError(
                 "the task names no workflow".into(),
             ));
         };
+        let wf_path = workflow.path(self.task.args.workflow_kind());
         let json = self
             .clients
             .model_storage()
-            .read(wf_path)
+            .read(&wf_path)
             .await
             .inspect_err(|_| tracing::error!("failed to read {}", wf_path))?;
-        parse_workflow(wf_path, &json)
+        parse_workflow(&wf_path, &json)
     }
 
     /// The prompt is only submitted if the server doesn't know it yet, so calling

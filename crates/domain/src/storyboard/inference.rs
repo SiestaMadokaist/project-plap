@@ -1,6 +1,8 @@
 use pkg::types::{strings::URL, time::Second, unit};
 use serde::{Deserialize, Serialize};
 
+use crate::storyboard::workflow::WorkflowKind;
+
 /// What a generation produces.
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -17,6 +19,14 @@ pub enum InferenceArgs {
 }
 
 impl InferenceArgs {
+    /// the kind of workflow these arguments are for
+    pub fn workflow_kind(&self) -> WorkflowKind {
+        match self {
+            InferenceArgs::Anima(_) => WorkflowKind::T2i,
+            InferenceArgs::LTX(_) => WorkflowKind::I2v,
+        }
+    }
+
     pub fn medium(&self) -> Medium {
         match self {
             InferenceArgs::Anima(_) => Medium::Image,

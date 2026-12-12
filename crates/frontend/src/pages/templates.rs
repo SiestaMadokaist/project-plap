@@ -6,6 +6,8 @@ mod generate;
 mod image;
 mod library;
 mod models;
+mod save_as;
+mod workflow;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -15,14 +17,14 @@ use std::{
 
 use domain::{
     errors::DomainError,
-    storage::{StorageBucket, StoragePath},
+    storage::StorageBucket,
     storyboard::{
         draft::Draft,
         inference::{InferenceArgs, Medium, I2V, T2I},
         storyline::{Storyline, StorylineId, StorylineType},
+        workflow::Theme,
     },
 };
-use dto::resources::workflows::WorkflowKind;
 use leptos::prelude::*;
 use pkg::comfy::workflow::template::ModelSlot;
 use pkg::{
@@ -49,7 +51,9 @@ use self::{
     image::ImageState,
     image::SceneImage,
     library::Library,
-    models::{load_user_models, ModelSlots, UserModels},
+    models::{load_user_models, UserModels},
+    save_as::SaveAs,
+    workflow::WorkflowPicker,
 };
 use crate::{
     api::{plap::PlapApi, template::TemplateApi, upload::UploadApi, worker::WorkerApi},
@@ -63,14 +67,6 @@ use crate::{
 const EDIT_DEBOUNCE: Duration = Duration::from_secs(1);
 /// How long the "copied" note stays up.
 const COPIED_NOTE: Duration = Duration::from_secs(2);
-
-/// Which folder of workflows a storyline of type `tipe` picks from.
-fn workflow_kind(tipe: StorylineType) -> WorkflowKind {
-    match tipe {
-        StorylineType::T2I => WorkflowKind::T2i,
-        StorylineType::I2V => WorkflowKind::I2v,
-    }
-}
 
 /// The short name of a storyline type, as shown on the page and in the tab.
 fn tipe_label(tipe: StorylineType) -> &'static str {
@@ -86,12 +82,6 @@ fn tipe_attr(tipe: Option<StorylineType>) -> Option<&'static str> {
         StorylineType::T2I => "t2i",
         StorylineType::I2V => "i2v",
     })
-}
-
-/// How a workflow is shown in the picker: its file name without `.json`.
-fn workflow_label(path: &StoragePath) -> &str {
-    let name = path.0.rsplit('/').next().unwrap_or_default();
-    name.strip_suffix(".json").unwrap_or(name)
 }
 
 /// An empty scene with the default args for `tipe`.
@@ -491,118 +481,10 @@ fn StorylineSettings(
     let rows = RwSignal::new(doc.with_untracked(|d| to_rows(&d.storyline.params)));
     let on_change = Callback::new(move |params| doc.update(|d| d.storyline.params = params));
 
-    let kind = doc.with_untracked(|d| workflow_kind(d.storyline.tipe));
-    let workflows = RwSignal::new(None::<Result<Vec<StoragePath>, String>>);
-    let load = move || {
-        workflows.set(None);
-        spawn_local(async move {
-            let listed = plap.get_value().list_workflows(kind).await;
-            let listed = listed.map_err(|e| format!("Failed to list workflows: {e}"));
-            // a new storyline, or one saved before workflows were picked, takes the first
-            if let Ok(first) = listed.as_ref().map(|l| l.first().cloned()) {
-                doc.try_update(|d| {
-                    if d.storyline.wf_path.is_none() {
-                        d.storyline.wf_path = first;
-                    }
-                });
-            }
-            workflows.try_set(Some(listed));
-        });
-    };
-    load();
-
-    let picked = move || doc.with(|d| d.storyline.wf_path.clone());
-    // the picked one, when the server doesn't list it, so it stays visible
-    let missing = move || {
-        let picked = picked()?;
-        let listed = workflows.with(|w| matches!(w, Some(Ok(l)) if l.contains(&picked)));
-        (!listed).then_some(picked)
-    };
-    // a memo: as a plain closure it would notify on every edit of the storyline
-    let listed = Memo::new(move |_| {
-        let picked = picked();
-        workflows.with(|w| matches!((w, picked), (Some(Ok(l)), Some(p)) if l.contains(&p)))
-    });
-    // a path saved before the workflows moved, or one taken off the server
-    let unlisted = move || workflows.with(|w| matches!(w, Some(Ok(_)))) && missing().is_some();
-    let on_pick = move |ev: leptos::ev::Event| {
-        let value = event_target_value(&ev);
-        doc.update(|d| {
-            d.storyline.wf_path = (!value.is_empty()).then_some(StoragePath(value));
-            // the picks were for the slots of the workflow before
-            d.storyline.models.clear();
-            d.slots = None;
-        });
-    };
-
     view! {
         <div class="scene-columns">
             <div class="scene-column">
-                <label class="field-label">"Workflow"</label>
-                <select class="panel-input" on:change=on_pick>
-                    <option value="" prop:selected=move || picked().is_none()>
-                        {move || match workflows.get() {
-                            None => "Loading…",
-                            Some(Ok(l)) if l.is_empty() => "— no workflows on the server —",
-                            _ => "— choose a workflow —",
-                        }}
-                    </option>
-                    {move || {
-                        missing()
-                            .map(|path| {
-                                let label = format!("{} (not on the server)", workflow_label(&path));
-                                view! {
-                                    <option value=path.0.clone() prop:selected=true>
-                                        {label}
-                                    </option>
-                                }
-                            })
-                    }}
-                    {move || {
-                        workflows
-                            .get()
-                            .and_then(Result::ok)
-                            .unwrap_or_default()
-                            .into_iter()
-                            .map(|path| {
-                                let label = workflow_label(&path).to_string();
-                                let this = path.clone();
-                                view! {
-                                    <option
-                                        value=path.0
-                                        prop:selected=move || picked().as_ref() == Some(&this)
-                                    >
-                                        {label}
-                                    </option>
-                                }
-                            })
-                            .collect_view()
-                    }}
-                </select>
-                {move || {
-                    workflows
-                        .get()
-                        .and_then(Result::err)
-                        .map(|e| {
-                            view! {
-                                <p class="auth-error">{e}</p>
-                                <button class="ghost-btn" on:click=move |_| load()>
-                                    "Retry"
-                                </button>
-                            }
-                        })
-                }}
-                {move || {
-                    unlisted()
-                        .then(|| {
-                            view! {
-                                <p class="auth-error">
-                                    "This workflow isn't available any more. Pick another one."
-                                </p>
-                            }
-                        })
-                }}
-                <ModelSlots doc plap user_models listed=listed.into() />
+                <WorkflowPicker doc plap user_models />
             </div>
 
             <div class="scene-column">
@@ -961,6 +843,7 @@ fn StorylineView(
     };
 
     let on_add = move |_| doc.update(|d| d.push(blank_draft(tipe)));
+    let save_as_open = RwSignal::new(false);
 
     view! {
         <section class="panel template-panel" data-tipe=tipe_label(tipe).to_lowercase()>
@@ -984,6 +867,14 @@ fn StorylineView(
                         on:click=move |_| library.save(doc)
                     >
                         {move || if saving.get() { "Saving…" } else { "Save" }}
+                    </button>
+                    <button
+                        class="ghost-btn"
+                        title="Keep a copy under another theme, name or kind"
+                        disabled=move || saving.get() || deleting.get()
+                        on:click=move |_| save_as_open.set(true)
+                    >
+                        "Save as…"
                     </button>
                 </div>
             </header>
@@ -1011,6 +902,7 @@ fn StorylineView(
                     </ul>
                 </div>
             </div>
+            <SaveAs doc library open=save_as_open />
         </section>
     }
 }
@@ -1035,7 +927,7 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
     // the picker is coloured by the type of what's open
     let picked_tipe = move || {
         let selected = library.selected.get()?;
-        tipe_attr(library.tipe_of(&selected))
+        tipe_attr(Some(Library::tipe_of(&selected)))
     };
 
     // the tab says which kind of storyline is open
@@ -1049,9 +941,14 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
 
     let new_name = RwSignal::new(String::new());
 
+    let on_theme = move |ev: leptos::ev::Event| {
+        let value = event_target_value(&ev);
+        library.open_theme(Theme::try_from(value).ok());
+    };
+
     let on_select = move |ev: leptos::ev::Event| {
         let value = event_target_value(&ev);
-        library.open((!value.is_empty()).then_some(StorylineId(value)));
+        library.open(StorylineId::from_file(&format!("{value}.json")));
     };
 
     let on_new = move |tipe: StorylineType| {
@@ -1079,9 +976,33 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
                 {move || library.error.get().map(|e| view! { <p class="auth-error">{e}</p> })}
 
                 <div class="tpl-picker">
+                    <select class="panel-input tpl-select" on:change=on_theme>
+                        <option value="" prop:selected=move || library.theme.get().is_none()>
+                            "— choose a theme —"
+                        </option>
+                        <For
+                            each=move || library.themes()
+                            key=|theme| theme.clone()
+                            children=move |theme| {
+                                let this = theme.clone();
+                                let label = theme.0.clone();
+                                view! {
+                                    <option
+                                        value=theme.0
+                                        prop:selected=move || {
+                                            library.theme.get().as_ref() == Some(&this)
+                                        }
+                                    >
+                                        {label}
+                                    </option>
+                                }
+                            }
+                        />
+                    </select>
                     <select
                         class="panel-input tpl-select"
                         data-tipe=picked_tipe
+                        disabled=move || library.theme.get().is_none()
                         on:change=on_select
                     >
                         <option value="" prop:selected=move || library.selected.get().is_none()>
@@ -1091,13 +1012,13 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
                             each=move || library.ids()
                             key=|id| id.clone()
                             children=move |id| {
-                                let value = id.0.clone();
-                                let label = id.0.clone();
-                                let of = id.clone();
+                                let value = id.to_string();
+                                let label = id.name.0.clone();
+                                let tipe = tipe_attr(Some(Library::tipe_of(&id)));
                                 view! {
                                     <option
                                         value=value
-                                        data-tipe=move || tipe_attr(library.tipe_of(&of))
+                                        data-tipe=tipe
                                         prop:selected=move || {
                                             library.selected.get().as_ref() == Some(&id)
                                         }
@@ -1110,7 +1031,7 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
                     </select>
                     <input
                         class="panel-input tpl-select"
-                        placeholder="new storyline name"
+                        placeholder="new name, or theme/name"
                         prop:value=move || new_name.get()
                         on:input=move |ev| new_name.set(event_target_value(&ev))
                     />

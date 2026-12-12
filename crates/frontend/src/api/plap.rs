@@ -8,7 +8,7 @@ use domain::{
     },
     errors::DomainError,
     storage::{StorageBucket, StoragePath, StoragePrefix},
-    storyboard::{prepared::Prepared, storyline::StorylineId},
+    storyboard::{prepared::Prepared, storyline::StorylineId, workflow::WorkflowName},
     user::AllowedModel,
 };
 use dto::{
@@ -75,11 +75,11 @@ impl PlapApi {
         resp.get()
     }
 
-    /// The workflows of `kind` a task's `wf_path` may name, sorted.
+    /// The workflows of `kind` a task may name, sorted.
     pub async fn list_workflows(
         &self,
         kind: WorkflowKind,
-    ) -> Result<Vec<StoragePath>, DomainError> {
+    ) -> Result<Vec<WorkflowName>, DomainError> {
         let url = self.host.e("/workflows/list");
         let builder = Request::post(&url.0)
             .json(&WorkflowListPayload { kind })
@@ -91,11 +91,15 @@ impl PlapApi {
             .workflows)
     }
 
-    /// The model slots of the workflow at `path`, one of those `list_workflows` gives.
-    pub async fn workflow_meta(&self, path: StoragePath) -> Result<WorkflowMeta, DomainError> {
+    /// The model slots of the workflow `name` of `kind`, one of those `list_workflows` gives.
+    pub async fn workflow_meta(
+        &self,
+        kind: WorkflowKind,
+        name: WorkflowName,
+    ) -> Result<WorkflowMeta, DomainError> {
         let url = self.host.e("/workflows/meta");
         let builder = Request::post(&url.0)
-            .json(&WorkflowMetaPayload { path })
+            .json(&WorkflowMetaPayload { kind, name })
             .map_err(|x| DomainError::Serialize(x.to_string()))?;
         Ok(self.send::<WorkflowMetaResponse>(builder).await?.get()?.0)
     }
@@ -213,7 +217,10 @@ impl PlapApi {
     ) -> Result<PushInferenceResponse, DomainError> {
         let now = js_sys::Date::now() as u64;
         // unique per request, so generating a scene again queues another command
-        let action_id = ActionId(format!("Inference-{storyline}-{now}"));
+        let action_id = ActionId(format!(
+            "Inference-{}-{}-{now}",
+            storyline.theme, storyline.name
+        ));
         let payload = PushInferencePayload {
             action_id,
             tasks: vec![task],

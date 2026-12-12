@@ -21,7 +21,7 @@ use backend::application::{
         refiner::refine::RefineSvc,
         template::{
             delete::TemplateDeleteSvc, list::TemplateListSvc, read::TemplateReadSvc,
-            write::TemplateWriteSvc,
+            themes::TemplateThemesSvc, write::TemplateWriteSvc,
         },
         ws::notify::NotifyNewFile,
     },
@@ -51,6 +51,7 @@ pub fn router() -> Router<AppState> {
         .route(&R::CommandList.to_string(), post(command_list))
         .route(&R::CommandDelete.to_string(), post(command_delete))
         .route(&R::TemplateList.to_string(), post(template_list))
+        .route(&R::TemplateThemes.to_string(), post(template_themes))
         .route(&R::TemplateWrite.to_string(), post(template_write))
         .route(&R::TemplateDelete.to_string(), post(template_delete))
         .route(&R::TemplateRead.to_string(), post(template_read))
@@ -131,8 +132,20 @@ async fn command_delete(State(app): State<AppState>, Payload(p): Payload) -> Rep
     )
 }
 
-async fn template_list(State(app): State<AppState>, Ctx(ctx): Ctx) -> Reply {
-    reply(TemplateListSvc::new(app.repos.as_ref(), &ctx).exec().await)
+async fn template_list(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    reply(
+        TemplateListSvc::new(app.repos.as_ref(), &ctx, p.try_into()?)
+            .exec()
+            .await,
+    )
+}
+
+async fn template_themes(State(app): State<AppState>, Ctx(ctx): Ctx) -> Reply {
+    reply(
+        TemplateThemesSvc::new(app.repos.as_ref(), &ctx)
+            .exec()
+            .await,
+    )
 }
 
 async fn template_write(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {

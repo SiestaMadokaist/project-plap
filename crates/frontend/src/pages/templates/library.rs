@@ -1,10 +1,12 @@
 //! The storylines the templates page knows about, and their trips to and from the
 //! template API.
 
-use std::collections::BTreeSet;
-
-use domain::storyboard::storyline::{Storyline, StorylineId, StorylineType};
+use domain::storyboard::{
+    storyline::{Storyline, StorylineId, StorylineType},
+    workflow::{KindedName, Theme, WorkflowKind},
+};
 use leptos::prelude::*;
+use pkg::types::error::FormatError;
 use wasm_bindgen_futures::spawn_local;
 
 use super::{blank_draft, Doc};
@@ -15,7 +17,11 @@ pub(super) struct Library {
     api: StoredValue<TemplateApi>,
     /// owns the storyline signals, including the ones made outside of rendering
     owner: StoredValue<Option<Owner>>,
-    /// ids stored on the server
+    /// the themes the user keeps templates in
+    themes: RwSignal<Vec<Theme>>,
+    /// the theme whose templates are listed
+    pub theme: RwSignal<Option<Theme>>,
+    /// ids stored on the server, of the themes opened so far
     saved: RwSignal<Vec<StorylineId>>,
     /// storylines opened or created in this session
     opened: RwSignal<Vec<(StorylineId, RwSignal<Doc>)>>,
@@ -30,6 +36,8 @@ impl Library {
         Self {
             api: StoredValue::new(api),
             owner: StoredValue::new(Owner::current()),
+            themes: RwSignal::new(Vec::new()),
+            theme: RwSignal::new(None),
             saved: RwSignal::new(Vec::new()),
             opened: RwSignal::new(Vec::new()),
             selected: RwSignal::new(None),
@@ -37,25 +45,40 @@ impl Library {
         }
     }
 
-    /// Every id that can be selected, sorted.
-    pub fn ids(&self) -> Vec<StorylineId> {
-        let mut ids: BTreeSet<String> = self
-            .saved
-            .with(|s| s.iter().map(|id| id.0.clone()).collect());
-        self.opened
-            .with(|o| ids.extend(o.iter().map(|(id, _)| id.0.clone())));
-        ids.into_iter().map(StorylineId).collect()
+    /// Every theme that can be selected: the user's, and the ones started here.
+    pub fn themes(&self) -> Vec<Theme> {
+        let mut themes = self.themes.get();
+        for id in self
+            .opened
+            .with(|o| o.iter().map(|(id, _)| id.theme.clone()).collect::<Vec<_>>())
+        {
+            if !themes.contains(&id) {
+                themes.push(id);
+            }
+        }
+        themes.sort();
+        themes
     }
 
-    /// The type of storyline `id`: known for sure once it's opened, otherwise
-    /// guessed from its name. `None` for a name without a type prefix.
-    pub fn tipe_of(&self, id: &StorylineId) -> Option<StorylineType> {
-        let opened = self
-            .opened
-            .with(|o| o.iter().find(|(x, _)| x == id).map(|(_, doc)| *doc));
-        match opened {
-            Some(doc) => Some(doc.with(|d| d.storyline.tipe)),
-            None => tipe_from_name(&id.0),
+    /// Every id of the selected theme that can be selected, sorted.
+    pub fn ids(&self) -> Vec<StorylineId> {
+        let Some(theme) = self.theme.get() else {
+            return Vec::new();
+        };
+        let mut ids: Vec<StorylineId> = self.saved.get();
+        self.opened
+            .with(|o| ids.extend(o.iter().map(|(id, _)| id.clone())));
+        ids.retain(|id| id.theme == theme);
+        ids.sort_by(|a, b| a.name.cmp(&b.name));
+        ids.dedup();
+        ids
+    }
+
+    /// The type of storyline `id`, which its name says.
+    pub fn tipe_of(id: &StorylineId) -> StorylineType {
+        match id.kind() {
+            WorkflowKind::T2i => StorylineType::T2I,
+            WorkflowKind::I2v => StorylineType::I2V,
         }
     }
 
@@ -66,19 +89,48 @@ impl Library {
             .with(|o| o.iter().find(|(id, _)| *id == selected).cloned())
     }
 
-    /// Fetches the saved ids.
+    /// Fetches the themes.
     pub fn refresh(self) {
         let api = self.api.get_value();
         spawn_local(async move {
-            match api.list().await {
-                Ok(ids) => {
-                    let ids: Vec<StorylineId> = ids.into_iter().map(StorylineId).collect();
-                    // merged, so a save that finished first isn't lost
-                    self.saved.try_update(|s| s.extend(ids));
+            match api.themes().await {
+                Ok(themes) => {
+                    self.themes.try_set(themes);
                 }
                 Err(e) => {
                     self.error
-                        .try_set(Some(format!("Failed to list storylines: {e}")));
+                        .try_set(Some(format!("Failed to list themes: {e}")));
+                }
+            }
+        });
+    }
+
+    /// Shows the templates of `theme`, fetching their ids. The storyline on show stays
+    /// only if it is of that theme.
+    pub fn open_theme(self, theme: Option<Theme>) {
+        self.error.set(None);
+        if self
+            .selected
+            .get_untracked()
+            .is_some_and(|id| Some(&id.theme) != theme.as_ref())
+        {
+            self.selected.set(None);
+        }
+        self.theme.set(theme.clone());
+        let Some(theme) = theme else { return };
+        let api = self.api.get_value();
+        spawn_local(async move {
+            match api.list(theme.clone()).await {
+                // merged, so a save that finished first isn't lost
+                Ok(ids) => {
+                    self.saved.try_update(|s| {
+                        s.extend(ids);
+                        s.dedup();
+                    });
+                }
+                Err(e) => {
+                    self.error
+                        .try_set(Some(format!("Failed to list {theme}: {e}")));
                 }
             }
         });
@@ -118,37 +170,82 @@ impl Library {
         });
     }
 
-    /// Starts an unsaved storyline called `name`, prefixed with its type. Returns
-    /// whether it was created.
-    pub fn create(self, name: &str, tipe: StorylineType) -> bool {
-        let named = prefixed_name(name, tipe);
-        let id = StorylineId(named.clone().unwrap_or_default());
-        // the id is the last segment of the storage key, and saving overwrites
-        let problem = if named.is_none() || id.0.contains('/') {
-            Some("A name is required and can't contain `/`".to_string())
-        } else if untrack(|| self.ids()).contains(&id) {
-            Some(format!("{id} already exists"))
-        } else {
-            None
+    /// Starts an unsaved storyline named by `input` (`name`, or `theme/name` for any theme),
+    /// of the selected theme if there is no theme in it. Returns whether it was created.
+    pub fn create(self, input: &str, tipe: StorylineType) -> bool {
+        let theme = self.theme.get_untracked();
+        let id = match new_id(input, theme.as_ref(), tipe) {
+            Ok(id) if untrack(|| self.ids_of(&id.theme)).contains(&id) => {
+                self.error.set(Some(format!("{id} already exists")));
+                return false;
+            }
+            Ok(id) => id,
+            Err(problem) => {
+                self.error.set(Some(problem));
+                return false;
+            }
         };
-        if problem.is_some() {
-            self.error.set(problem);
-            return false;
-        }
         let storyline = Storyline {
             id: id.clone(),
             tipe,
             // picked per slot once the workflow is known
             models: Default::default(),
             // the first one the server lists, once it is open
-            wf_path: None,
+            workflow: None,
             scenes: vec![blank_draft(tipe)],
             params: Default::default(),
         };
         self.error.set(None);
         self.insert(id.clone(), storyline, None);
+        self.theme.set(Some(id.theme.clone()));
         self.selected.set(Some(id));
         true
+    }
+
+    /// Keeps a copy of `doc`'s storyline under the id `input` names (`theme/name`), opens it and
+    /// saves it. A storyline of another kind starts over with that kind's defaults. Nothing
+    /// is overwritten: the id has to be new.
+    pub fn save_as(
+        self,
+        doc: RwSignal<Doc>,
+        input: &str,
+        tipe: StorylineType,
+    ) -> Result<(), String> {
+        let id = new_id(input, None, tipe)?;
+        if untrack(|| self.ids_of(&id.theme)).contains(&id) {
+            return Err(format!("{id} already exists"));
+        }
+        let mut storyline = doc.with_untracked(|d| d.storyline.clone());
+        if storyline.tipe != tipe {
+            // what a scene's parameters and the workflow mean depends on the kind
+            storyline.tipe = tipe;
+            storyline.workflow = None;
+            storyline.models.clear();
+            for scene in &mut storyline.scenes {
+                scene.args = blank_draft(tipe).args;
+            }
+        }
+        storyline.id = id.clone();
+        self.error.set(None);
+        self.insert(id.clone(), storyline, None);
+        self.theme.set(Some(id.theme.clone()));
+        self.selected.set(Some(id.clone()));
+        let copy = self
+            .opened
+            .with_untracked(|o| o.iter().find(|(x, _)| *x == id).map(|(_, doc)| *doc));
+        if let Some(copy) = copy {
+            self.save(copy);
+        }
+        Ok(())
+    }
+
+    /// The ids known for `theme`, of the server or started here.
+    fn ids_of(&self, theme: &Theme) -> Vec<StorylineId> {
+        let mut ids: Vec<StorylineId> = self.saved.get_untracked();
+        self.opened
+            .with_untracked(|o| ids.extend(o.iter().map(|(id, _)| id.clone())));
+        ids.retain(|id| &id.theme == theme);
+        ids
     }
 
     /// Writes the storyline as it is now. Edits made while the request is in
@@ -235,78 +332,83 @@ impl Library {
     }
 }
 
-const STORYLINE_TYPES: [StorylineType; 2] = [StorylineType::T2I, StorylineType::I2V];
-
-/// What new storylines of type `tipe` have in front of their names.
-fn name_prefix(tipe: StorylineType) -> &'static str {
-    match tipe {
-        StorylineType::T2I => "t2i-",
-        StorylineType::I2V => "i2v-",
-    }
-}
-
-/// The type a storyline's name says it is, for ones that weren't opened yet.
-fn tipe_from_name(name: &str) -> Option<StorylineType> {
-    STORYLINE_TYPES.into_iter().find(|tipe| {
-        let prefix = name_prefix(*tipe);
-        name.get(..prefix.len())
-            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
-    })
-}
-
-/// `name` behind its type's prefix, e.g. `t2i-forest`. A prefix that was typed
-/// in isn't repeated. `None` if there's no name besides the prefix.
-fn prefixed_name(name: &str, tipe: StorylineType) -> Option<String> {
-    let prefix = name_prefix(tipe);
-    let mut rest = name.trim();
-    while let Some((head, tail)) = rest.split_at_checked(prefix.len()) {
-        if !head.eq_ignore_ascii_case(prefix) {
-            break;
-        }
-        rest = tail.trim_start();
-    }
-    (!rest.is_empty()).then(|| format!("{prefix}{rest}"))
+/// The id for `input`: a name, or `theme/name`. The name gets the type's kind (`v1` is `v1.t2i`
+/// for a T2I storyline), and one typed in isn't repeated.
+fn new_id(input: &str, theme: Option<&Theme>, tipe: StorylineType) -> Result<StorylineId, String> {
+    let reason = |e: FormatError| match e {
+        FormatError::InvalidPrefix(why) | FormatError::InvalidContent(why) => why,
+    };
+    let input = input.trim();
+    let (theme, base) = match input.split_once('/') {
+        Some((theme, base)) => (
+            Theme::try_from(theme.trim().to_string()).map_err(reason)?,
+            base.trim(),
+        ),
+        None => (
+            theme
+                .cloned()
+                .ok_or("Choose a theme first, or write the name as theme/name")?,
+            input,
+        ),
+    };
+    let suffix = tipe.kind().suffix();
+    let base = base.strip_suffix(&format!(".{suffix}")).unwrap_or(base);
+    let name = KindedName::try_from(format!("{base}.{suffix}")).map_err(reason)?;
+    Ok(StorylineId { theme, name })
 }
 
 #[cfg(test)]
 mod tests {
-    use domain::storyboard::storyline::StorylineType;
+    use domain::storyboard::{storyline::StorylineType, workflow::Theme};
 
-    use super::{prefixed_name, tipe_from_name};
+    use super::new_id;
 
-    fn t2i(name: &str) -> Option<String> {
-        prefixed_name(name, StorylineType::T2I)
+    fn theme(name: &str) -> Theme {
+        Theme::try_from(name.to_string()).unwrap()
+    }
+
+    fn id(input: &str, tipe: StorylineType) -> Result<String, String> {
+        new_id(input, Some(&theme("beach")), tipe).map(|id| id.to_string())
     }
 
     #[test]
-    fn names_get_the_type_prefix() {
-        assert_eq!(t2i(" forest ").as_deref(), Some("t2i-forest"));
+    fn a_name_gets_the_kind_of_its_type_in_the_selected_theme() {
         assert_eq!(
-            prefixed_name("forest", StorylineType::I2V).as_deref(),
-            Some("i2v-forest")
+            id(" v1 ", StorylineType::T2I).as_deref(),
+            Ok("beach/v1.t2i")
         );
-        assert_eq!(t2i("é").as_deref(), Some("t2i-é"));
+        assert_eq!(id("v1", StorylineType::I2V).as_deref(), Ok("beach/v1.i2v"));
     }
 
     #[test]
-    fn a_typed_prefix_is_not_repeated() {
-        for name in ["t2i-forest", "T2I-forest", "t2i-t2i-forest"] {
-            assert_eq!(t2i(name).as_deref(), Some("t2i-forest"), "{name}");
-        }
+    fn a_typed_kind_is_not_repeated() {
+        assert_eq!(
+            id("v1.t2i", StorylineType::T2I).as_deref(),
+            Ok("beach/v1.t2i")
+        );
+        // another kind than the type's is not the type's name
+        assert!(id("v1.i2v", StorylineType::T2I).is_err());
     }
 
     #[test]
-    fn the_type_is_read_from_the_name() {
-        assert_eq!(tipe_from_name("t2i-forest"), Some(StorylineType::T2I));
-        assert_eq!(tipe_from_name("I2V-forest"), Some(StorylineType::I2V));
-        assert_eq!(tipe_from_name("forest"), None);
-        assert_eq!(tipe_from_name("é"), None);
+    fn a_theme_can_be_written_in_front() {
+        assert_eq!(
+            id("city/night", StorylineType::T2I).as_deref(),
+            Ok("city/night.t2i")
+        );
+        assert!(id("Bad/night", StorylineType::T2I).is_err());
     }
 
     #[test]
-    fn a_name_is_required() {
-        for name in ["", "  ", "t2i-", "t2i- "] {
-            assert_eq!(t2i(name), None, "{name:?}");
+    fn a_theme_is_needed_from_somewhere() {
+        assert!(new_id("v1", None, StorylineType::T2I).is_err());
+        assert!(new_id("city/v1", None, StorylineType::T2I).is_ok());
+    }
+
+    #[test]
+    fn a_name_is_required_and_plain() {
+        for name in ["", "  ", ".t2i", "A", "a b", "a/b/c", "../x"] {
+            assert!(id(name, StorylineType::T2I).is_err(), "{name:?}");
         }
     }
 }

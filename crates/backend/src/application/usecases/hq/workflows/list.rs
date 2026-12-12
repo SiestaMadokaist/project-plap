@@ -1,8 +1,7 @@
-use domain::{errors::DomainError, storage::StoragePath};
+use domain::{errors::DomainError, storage::StoragePrefix, storyboard::workflow::WorkflowName};
 use dto::resources::workflows::{WorkflowListPayload, WorkflowListResponse};
 use pkg::macros::trait_clients;
 
-use super::{folder, is_workflow_of};
 use crate::application::ports::{
     clients::{container::HasModelStorage, storage::StorageClient},
     usecase::UsecaseAPI,
@@ -10,7 +9,7 @@ use crate::application::ports::{
 
 trait_clients!(WorkflowListClients, HasModelStorage);
 
-/// The workflow files of one kind, in the model storage.
+/// The workflows of one kind: general, any task of that kind can use any of them.
 pub struct WorkflowListSvc<'a, C: WorkflowListClients> {
     clients: &'a C,
     payload: WorkflowListPayload,
@@ -24,24 +23,24 @@ impl<'a, C: WorkflowListClients> WorkflowListSvc<'a, C> {
 
 impl<C: WorkflowListClients> UsecaseAPI<WorkflowListResponse> for WorkflowListSvc<'_, C> {
     async fn exec(&self) -> Result<WorkflowListResponse, DomainError> {
-        let folder = folder(self.payload.kind);
-        // only the folder itself, not its subfolders. Paths come back from inside the storage's
-        // root folder (`MODEL_ROOTDIR`), so they start with `folder`.
+        let kind = self.payload.kind;
+        // paths come inside the storage's root folder (`MODEL_ROOTDIR`), as a task's are read
+        let folder = StoragePrefix(WorkflowName::folder(kind));
         let tree = self.clients.model_storage().ls(&folder, false).await?;
-        let mut workflows: Vec<StoragePath> = tree
+        // whatever isn't a `.json` with a plain name directly in the folder is not a workflow
+        let mut workflows: Vec<WorkflowName> = tree
             .paths
-            .into_iter()
-            .filter(|path| is_workflow_of(self.payload.kind, path))
+            .iter()
+            .filter_map(|path| WorkflowName::from_path(kind, path))
             .collect();
-        workflows.sort_by(|a, b| a.0.cmp(&b.0));
+        workflows.sort();
         Ok(WorkflowListResponse { workflows })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use domain::storage::DirTree;
-
+    use domain::storage::{DirTree, StoragePath};
     use dto::resources::workflows::WorkflowKind;
 
     use super::*;
@@ -57,7 +56,7 @@ mod tests {
     }
 
     async fn list(kind: WorkflowKind, found: &'static [&'static str]) -> Vec<String> {
-        let expected = folder(kind).0;
+        let expected = WorkflowName::folder(kind);
         let mut storage = MockStorageClient::new();
         storage
             .expect_ls()
@@ -69,40 +68,28 @@ mod tests {
                     prefixes: vec![],
                 })
             });
-        let payload = WorkflowListPayload { kind };
-        let listed = WorkflowListSvc::new(&Clients(storage), payload)
+        let listed = WorkflowListSvc::new(&Clients(storage), WorkflowListPayload { kind })
             .exec()
             .await
             .unwrap();
-        listed.workflows.into_iter().map(|p| p.0).collect()
+        listed.workflows.into_iter().map(|n| n.0).collect()
     }
 
     #[tokio::test]
-    async fn lists_the_json_files_of_the_kind_as_wf_paths() {
+    async fn lists_the_workflows_of_the_kind_by_name_sorted() {
         let found = &[
             "workflows/t2i/b.json",
             "workflows/t2i/a.json",
             "workflows/t2i/notes.txt",
             "workflows/t2i/old",
+            "workflows/t2i/Bad Name.json",
             "workflows/t2i/",
         ];
-        assert_eq!(
-            list(WorkflowKind::T2i, found).await,
-            vec!["workflows/t2i/a.json", "workflows/t2i/b.json"]
-        );
+        assert_eq!(list(WorkflowKind::T2i, found).await, vec!["a", "b"]);
     }
 
     #[tokio::test]
-    async fn each_kind_has_its_own_folder() {
-        let found = &["workflows/i2v/ltx.json"];
-        assert_eq!(
-            list(WorkflowKind::I2v, found).await,
-            vec!["workflows/i2v/ltx.json"]
-        );
-    }
-
-    #[tokio::test]
-    async fn nothing_outside_the_folder_is_returned() {
+    async fn nothing_outside_the_folder_of_the_kind_is_listed() {
         // whatever the storage gives back, only direct files of the folder pass
         let found = &[
             "workflows/i2v/ltx.json",
@@ -110,6 +97,7 @@ mod tests {
             "comfyui/workflows/t2i/x.json",
         ];
         assert!(list(WorkflowKind::T2i, found).await.is_empty());
+        assert_eq!(list(WorkflowKind::I2v, found).await, vec!["ltx"]);
     }
 
     #[test]

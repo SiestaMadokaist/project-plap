@@ -49,9 +49,9 @@ impl Doc {
         if self.is_uploading(key) {
             return Err("Wait for the image to finish uploading");
         }
-        let wf_path = self
+        let workflow = self
             .storyline
-            .wf_path
+            .workflow
             .clone()
             .ok_or("Choose a workflow first")?;
         let slots = self
@@ -75,7 +75,7 @@ impl Doc {
             .filter(|e| !e.finalized().0.trim().is_empty())
             .ok_or("The prompt is empty")?;
         Ok(Prepared {
-            wf_path: Some(wf_path),
+            workflow: Some(workflow),
             models: self.storyline.models.clone(),
             evaluated,
             args: draft.args.clone(),

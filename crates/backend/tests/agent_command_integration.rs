@@ -75,7 +75,7 @@ async fn create_table(client: &Client, table: &str) {
 
 async fn scenario(repo: &DDBAgentCommandRepository) {
     let task = Prepared {
-        wf_path: None,
+        workflow: None,
         models: Default::default(),
         evaluated: Evaluated::new(Compiled("a scene".into())),
         args: InferenceArgs::Anima(T2I {

@@ -32,9 +32,7 @@ use crate::application::ports::{
     },
     usecase::UsecaseAPI,
 };
-use crate::application::usecases::hq::workflows::{
-    assert_models, assert_workflow_of, parse_workflow,
-};
+use crate::application::usecases::hq::workflows::{assert_models, parse_workflow, workflow_path};
 
 trait_repos!(PushInferenceRepos, HasAgentCommand, HasUser);
 trait_clients!(
@@ -115,7 +113,7 @@ impl<'a, R: PushInferenceRepos, C: PushInferenceClients> PushInferenceSvc<'a, R,
         let mut paths = Vec::new();
         for task in &self.payload.tasks {
             self.assert_own_image(task)?;
-            paths.push(assert_workflow_of(kind, task.wf_path.as_ref())?);
+            paths.push(workflow_path(kind, task.workflow.as_ref())?);
         }
         let mut workflows: HashMap<StoragePath, WorkflowFile> = HashMap::new();
         for path in &paths {
@@ -240,7 +238,10 @@ mod tests {
 
     use domain::{
         commands::command::{Action, ActionId},
-        storyboard::inference::{I2V, T2I},
+        storyboard::{
+            inference::{I2V, T2I},
+            workflow::{WorkflowKind, WorkflowName},
+        },
         user::AllowedModel,
     };
     use pkg::{
@@ -278,8 +279,13 @@ mod tests {
         "../../../../../../../samples/inputs/jsons/infras/comfyui/workflows/i2v-ltx.json"
     );
     /// where the tasks find them, as `/workflows/list` gives them
-    const T2I: &str = "workflows/t2i/anima.json";
+    const T2I: &str = "workflows/t2i/portrait.json";
     const LTX: &str = "workflows/i2v/ltx.json";
+
+    /// a workflow, by the name a task gives it
+    fn workflow(name: &str) -> WorkflowName {
+        WorkflowName(name.into())
+    }
     const OWN: &str = "https://s3.example/bucket/outputs/";
 
     struct MockRepos {
@@ -437,7 +443,7 @@ mod tests {
 
     fn t2i_task(model: &str) -> Prepared {
         Prepared {
-            wf_path: Some(StoragePath(T2I.into())),
+            workflow: Some(workflow("portrait")),
             models: picked("image", model),
             evaluated: Evaluated::new(Compiled("a scene".into())),
             args: InferenceArgs::Anima(T2I {
@@ -452,7 +458,7 @@ mod tests {
 
     fn i2v_task_from(image: Option<&str>) -> Prepared {
         Prepared {
-            wf_path: Some(StoragePath(LTX.into())),
+            workflow: Some(workflow("ltx")),
             models: picked("video", "ltx.safetensors"),
             evaluated: Evaluated::new(Compiled("a scene".into())),
             args: InferenceArgs::LTX(I2V {
@@ -551,18 +557,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_t2i_task_must_name_a_t2i_workflow() {
-        for path in [None, Some(LTX), Some("workflows/t2i-anima.json")] {
-            let mut task = t2i_task("anima.safetensors");
-            task.wf_path = path.map(|p| StoragePath(p.into()));
-            // no storage expectations: nothing may be read
-            let repos = repos(Some(user()), unused_queue());
-            let result = exec(&repos, &Clients::unused(), &alice(), vec![task]).await;
-            assert!(
-                matches!(result, Err(DomainError::ValidationError(_))),
-                "{path:?}"
-            );
-        }
+    async fn a_t2i_task_must_name_a_workflow() {
+        let mut task = t2i_task("anima.safetensors");
+        task.workflow = None;
+        // no storage expectations: nothing may be read
+        let repos = repos(Some(user()), unused_queue());
+        let result = exec(&repos, &Clients::unused(), &alice(), vec![task]).await;
+        assert!(matches!(result, Err(DomainError::ValidationError(_))));
+    }
+
+    #[tokio::test]
+    async fn a_t2i_task_runs_its_workflow_from_the_t2i_folder() {
+        // the same name in the other kind's folder is another file: the task asks for t2i's
+        let mut task = t2i_task("anima.safetensors");
+        task.workflow = Some(workflow("ltx"));
+        let repos = repos(Some(user()), unused_queue());
+        // the storage has portrait.json and ltx.json, but under workflows/t2i/ only the first
+        let result = exec(&repos, &Clients::with_workflows(), &alice(), vec![task]).await;
+        assert!(matches!(result, Err(DomainError::NotFound)), "{result:?}");
     }
 
     #[tokio::test]
@@ -670,7 +682,8 @@ mod tests {
             .withf(|id, task, workflow| {
                 uuid::Uuid::parse_str(&id.0).is_ok()
                     && task.models == picked("video", "ltx.safetensors")
-                    && task.wf_path.as_ref().map(|p| p.0.as_str()) == Some(LTX)
+                    && task.workflow.as_ref().map(|w| w.path(WorkflowKind::I2v).0)
+                        == Some(LTX.to_string())
                     && workflow.meta.label == "LTX 2.3 I2V"
                     && saved_as_alice(&workflow.nodes)
             })
@@ -720,29 +733,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_workflow_outside_the_i2v_folder_is_refused_before_anything_is_read() {
-        let picks = [
-            None,
-            Some(T2I),
-            Some("workflows/i2v/../t2i/anima.json"),
-            Some("workflows/i2v-LTX_2.3"),
-            Some("users/secrets.json"),
-        ];
-        for pick in picks {
-            let repos = repos(Some(user()), unused_queue());
-            let mut clients = Clients::unused();
-            clients
-                .output
-                .expect_public_url()
-                .returning(|path| format!("{OWN}{}", path.0));
-            let mut task = i2v_task();
-            task.wf_path = pick.map(|p| StoragePath(p.into()));
-            let result = exec(&repos, &clients, &alice(), vec![task]).await;
-            assert!(
-                matches!(result, Err(DomainError::ValidationError(_))),
-                "{pick:?}"
-            );
-        }
+    async fn an_i2v_task_must_name_a_workflow_before_anything_is_read() {
+        let repos = repos(Some(user()), unused_queue());
+        let mut clients = Clients::unused();
+        clients
+            .output
+            .expect_public_url()
+            .returning(|path| format!("{OWN}{}", path.0));
+        let mut task = i2v_task();
+        task.workflow = None;
+        let result = exec(&repos, &clients, &alice(), vec![task]).await;
+        assert!(matches!(result, Err(DomainError::ValidationError(_))));
     }
 
     #[tokio::test]

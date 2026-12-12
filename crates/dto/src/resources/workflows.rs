@@ -1,18 +1,10 @@
-use domain::storage::StoragePath;
+use domain::storyboard::workflow::WorkflowName;
 use pkg::json_type;
 use serde::{Deserialize, Serialize};
 
 use crate::response::DTO;
 
-/// Which kind of workflow: each has its own folder.
-#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum WorkflowKind {
-    /// text to image
-    T2i,
-    /// image to video
-    I2v,
-}
+pub use domain::storyboard::workflow::WorkflowKind;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct WorkflowListPayload {
@@ -22,11 +14,26 @@ json_type!(WorkflowListPayload);
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct WorkflowListResponse {
-    /// e.g. `workflows/t2i/anima.json`: what a task's `wf_path` takes. Sorted.
-    pub workflows: Vec<StoragePath>,
+    /// the workflows of the asked kind, by name (`portrait`), sorted: any of them can be used by a
+    /// task of that kind
+    pub workflows: Vec<WorkflowName>,
 }
 json_type!(WorkflowListResponse);
 impl DTO for WorkflowListResponse {}
+
+/// `{ "kind": "t2i", "name": "portrait" }`, as `/workflows/list` gives them
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct WorkflowMetaPayload {
+    pub kind: WorkflowKind,
+    pub name: WorkflowName,
+}
+json_type!(WorkflowMetaPayload);
+
+/// What a workflow needs picked: its label and model slots. Never its nodes.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct WorkflowMetaResponse(pub pkg::comfy::workflow::template::WorkflowMeta);
+json_type!(WorkflowMetaResponse);
+impl DTO for WorkflowMetaResponse {}
 
 /// The models the logged-in user may run: what a model slot's dropdown chooses from.
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -36,16 +43,3 @@ pub struct UserModelsResponse {
 }
 json_type!(UserModelsResponse);
 impl DTO for UserModelsResponse {}
-
-#[derive(Debug, Serialize, Deserialize, Clone)]
-pub struct WorkflowMetaPayload {
-    /// one of the paths `/workflows/list` gives
-    pub path: StoragePath,
-}
-json_type!(WorkflowMetaPayload);
-
-/// What a workflow needs picked: its label and model slots. Never its nodes.
-#[derive(Debug, Serialize, Deserialize, Clone)]
-pub struct WorkflowMetaResponse(pub pkg::comfy::workflow::template::WorkflowMeta);
-json_type!(WorkflowMetaResponse);
-impl DTO for WorkflowMetaResponse {}
