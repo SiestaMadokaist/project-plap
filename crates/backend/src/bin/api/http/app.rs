@@ -104,6 +104,25 @@ fn client_ip(source_ip: Option<&str>, forwarded: Option<&str>) -> Option<IpAddr>
         .and_then(|s| s.trim().parse::<IpAddr>().ok())
 }
 
+/// Request body as JSON. An absent or empty body is treated as `{}`, so the
+/// usecases' `payload.try_into()?` sees the same thing it did behind API Gateway.
+pub struct Payload(pub serde_json::Value);
+
+impl<S: Send + Sync> FromRequest<S> for Payload {
+    type Rejection = ApiError;
+    async fn from_request(req: Request, state: &S) -> Result<Self, ApiError> {
+        let bytes = Bytes::from_request(req, state)
+            .await
+            .map_err(|e| ApiError(DomainError::Serialize(e.to_string())))?;
+        if bytes.is_empty() {
+            return Ok(Payload(serde_json::json!({})));
+        }
+        serde_json::from_slice(&bytes)
+            .map(Payload)
+            .map_err(|e| ApiError(DomainError::Serialize(e.to_string())))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::client_ip;
@@ -149,24 +168,5 @@ mod tests {
         assert_eq!(client_ip(None, None), None);
         // a gateway address that isn't one does not fall back to the header
         assert_eq!(client_ip(Some("nonsense"), Some("203.0.113.7")), None);
-    }
-}
-
-/// Request body as JSON. An absent or empty body is treated as `{}`, so the
-/// usecases' `payload.try_into()?` sees the same thing it did behind API Gateway.
-pub struct Payload(pub serde_json::Value);
-
-impl<S: Send + Sync> FromRequest<S> for Payload {
-    type Rejection = ApiError;
-    async fn from_request(req: Request, state: &S) -> Result<Self, ApiError> {
-        let bytes = Bytes::from_request(req, state)
-            .await
-            .map_err(|e| ApiError(DomainError::Serialize(e.to_string())))?;
-        if bytes.is_empty() {
-            return Ok(Payload(serde_json::json!({})));
-        }
-        serde_json::from_slice(&bytes)
-            .map(Payload)
-            .map_err(|e| ApiError(DomainError::Serialize(e.to_string())))
     }
 }

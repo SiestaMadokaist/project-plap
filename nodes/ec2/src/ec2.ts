@@ -83,7 +83,7 @@ export class SdkEc2 implements Ec2Port {
 
   async run(spec: RunSpec): Promise<InstanceView> {
     const { tagKey, tagValue, instanceProfile } = this.config;
-    if (!instanceProfile) throw new Error('IAM_INSTANCE_PROFILE is not set');
+    if (!spec.launchTemplate && !instanceProfile) throw new Error('IAM_INSTANCE_PROFILE is not set');
     const out = await this.client.send(
       new RunInstancesCommand({
         MinCount: 1,
@@ -94,7 +94,9 @@ export class SdkEc2 implements Ec2Port {
           ? { LaunchTemplate: { LaunchTemplateId: spec.launchTemplate.id, Version: spec.launchTemplate.version } }
           : {}),
         ...(spec.spot ? { InstanceMarketOptions: { MarketType: 'spot' as const } } : {}),
-        IamInstanceProfile: { Name: instanceProfile },
+        // a launch template brings its own profile: sending one as well is refused when the
+        // template names it by ARN. Which role may be passed is still limited by our IAM policy.
+        ...(spec.launchTemplate ? {} : { IamInstanceProfile: { Name: instanceProfile } }),
         TagSpecifications: [{ ResourceType: 'instance', Tags: [{ Key: tagKey, Value: tagValue }] }],
       }),
     );

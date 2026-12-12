@@ -98,6 +98,7 @@ fn blank_draft(tipe: StorylineType) -> Draft {
             duration: Second(10),
             fps: Counter(20),
             image_ref: None,
+            megapixels: None,
         }),
     };
     Draft {

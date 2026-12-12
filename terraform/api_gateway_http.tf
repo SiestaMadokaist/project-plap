@@ -3,11 +3,11 @@ resource "aws_apigatewayv2_api" "http" {
   protocol_type = "HTTP"
 
   # API Gateway answers the OPTIONS preflight itself (never invokes the Lambda) and
-  # injects these headers on every response. Scoped to the frontend origin, which
-  # API Gateway echoes back on a match. `authorization` must be listed explicitly —
+  # injects these headers on every response. Scoped to the frontend origin and the
+  # local dev one (`trunk serve`), which API Gateway echoes back on a match. `authorization` must be listed explicitly —
   # the Fetch spec doesn't let `*` cover it.
   cors_configuration {
-    allow_origins = ["https://${var.frontend_domain}"]
+    allow_origins = ["https://${var.frontend_domain}", "http://localhost:8080"]
     allow_methods = ["*"]
     allow_headers = ["authorization", "content-type"]
     max_age       = 86400

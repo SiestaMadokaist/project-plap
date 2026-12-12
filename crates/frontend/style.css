@@ -650,6 +650,24 @@ body {
   align-items: end;
 }
 
+/* i2v size: the slider takes what the button leaves */
+.mp-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+.mp-label {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mp-slider {
+  width: 100%;
+}
+
 .args-pair {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

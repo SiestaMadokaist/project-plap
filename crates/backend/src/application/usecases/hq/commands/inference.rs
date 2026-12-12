@@ -99,6 +99,9 @@ pub async fn check_tasks<C: InferenceChecks>(
     let mut paths = Vec::new();
     for task in tasks {
         assert_own_image(clients, task)?;
+        if let InferenceArgs::LTX(args) = &task.args {
+            args.checked_megapixels()?;
+        }
         paths.push(workflow_path(
             task.args.workflow_kind(),
             task.workflow.as_ref(),
@@ -318,6 +321,7 @@ pub mod fixtures {
                 duration: Second(10),
                 fps: Counter(20),
                 image_ref: image.map(|url| URL(url.into())),
+                megapixels: None,
             }),
         }
     }

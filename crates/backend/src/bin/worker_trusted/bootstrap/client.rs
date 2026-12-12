@@ -4,11 +4,13 @@ use aws_config::SdkConfig;
 use domain::ctx;
 use reqwest::header::{HeaderMap, HeaderValue};
 
-use crate::env::DiffusionEnv;
+use crate::env::{DiffusionEnv, RemoteEnv};
 use backend::{
     application::{
         ports::clients::{
-            container::{HasCivitai, HasDiffusion, HasModelStorage},
+            container::{
+                HasCivitai, HasDiffusion, HasModelStorage, HasNotification, HasUploadClient,
+            },
             diffusions::DiffusionClient,
             inference_model_provider::InferenceModelProvider,
         },
@@ -16,7 +18,7 @@ use backend::{
     },
     infras::{
         civitai::client::CivitaiAPI, diffusions::comfyui::ComfyUI, http::internal_builder,
-        storage::s3::S3Storage,
+        notifications::discord::Discord, plap::uploads::PlapUploads, storage::s3::S3Storage,
     },
 };
 
@@ -89,6 +91,19 @@ impl HasDiffusion for EC2DiffusionClients<'_, ctx::Context> {
     }
 }
 
+/// only a remote worker with a webhook says anything
+impl HasNotification for EC2DiffusionClients<'_, ctx::Context> {
+    type Notification = Option<Discord>;
+    fn notification(&self) -> Self::Notification {
+        let discord = self.env.remote.as_ref()?.discord.as_ref()?;
+        Some(Discord::new(
+            reqwest::Client::new(),
+            discord.username.clone(),
+            discord.webhook_url.clone(),
+        ))
+    }
+}
+
 impl HasCivitai for EC2DiffusionClients<'_, ctx::Context> {
     fn civitai(&self) -> Box<dyn InferenceModelProvider> {
         let mut additional = HeaderMap::new();
@@ -103,5 +118,30 @@ impl HasCivitai for EC2DiffusionClients<'_, ctx::Context> {
             self.env.civitai_host(),
             self.env.workdir.clone(),
         ))
+    }
+}
+
+/// What uploads finished outputs: the api, logged in with the worker's wallet. The api signs
+/// where each file goes, so this needs no AWS client.
+pub struct Uploader {
+    uploads: PlapUploads,
+}
+
+impl Uploader {
+    pub fn new(env: &RemoteEnv) -> anyhow::Result<Self> {
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(300))
+            .build()?;
+        let uploads = PlapUploads::new(http, env.api_base.clone(), &env.wallet_privkey)?;
+        tracing::info!("wallet address: {}", uploads.address().get().s);
+        Ok(Self { uploads })
+    }
+}
+
+impl HasUploadClient for Uploader {
+    type Upload = PlapUploads;
+    fn upload_client(&self) -> &Self::Upload {
+        &self.uploads
     }
 }

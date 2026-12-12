@@ -40,6 +40,9 @@ use pkg::{
     types::{strings::URL, time::Second},
 };
 
+/// The model storage prefix holding what the agent needs alongside the models.
+pub const BOOTSTRAP_PREFIX: &str = "setup/minimax/";
+
 #[derive(Clone)]
 pub struct PlapApi {
     auth: JWT,
@@ -161,17 +164,17 @@ impl PlapApi {
         Ok(resp.command)
     }
 
-    /// Queue the fixed `bootstraps/ -> models/` prefix copy — the comfyui
+    /// Queue the fixed [`BOOTSTRAP_PREFIX`] `-> models/` copy — the comfyui
     /// runtime configs the agent needs alongside the models. Unlike [`Self::cp_model`]
-    /// the destination stays flat at `models/` (not `models/bootstraps/`).
+    /// the destination stays flat at `models/`, without the prefix.
     pub async fn cp_bootstraps(&self) -> Result<CommandDomain, DomainError> {
         let payload = CpModelPayload {
-            action_id: ActionId("Network-bootstraps/".into()),
+            action_id: ActionId(format!("Network-{BOOTSTRAP_PREFIX}")),
             priority: js_sys::Date::now() as u64,
             args: NetworkArgs::new(
                 ModelSrc::S3(S3Args {
                     bucket: self.model_bucket.clone(),
-                    path: StoragePath("bootstraps/".into()),
+                    path: StoragePath(BOOTSTRAP_PREFIX.into()),
                 }),
                 ModelDst::Local(LocalArgs {
                     forward: false,

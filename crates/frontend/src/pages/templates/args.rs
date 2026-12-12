@@ -1,6 +1,6 @@
 //! The inference args of a scene. Each kind of storyline has its own inputs.
 
-use domain::storyboard::inference::InferenceArgs;
+use domain::storyboard::inference::{InferenceArgs, MAX_MEGAPIXELS};
 use leptos::prelude::*;
 use pkg::types::{
     time::Second,
@@ -90,7 +90,7 @@ fn ImageArgs(doc: RwSignal<Doc>, scene: usize) -> impl IntoView {
     }
 }
 
-/// Image-to-video: duration and frame rate.
+/// Image-to-video: duration, frame rate and size.
 #[component]
 fn VideoArgs(doc: RwSignal<Doc>, scene: usize) -> impl IntoView {
     let read = move |pick: fn(u32, u32) -> u32| {
@@ -129,6 +129,65 @@ fn VideoArgs(doc: RwSignal<Doc>, scene: usize) -> impl IntoView {
                 on_commit=on_duration
             />
             <NumberInput label="FPS" value=read(|_, fps| fps) parse=positive on_commit=on_fps />
+        </div>
+        <MegapixelSlider doc scene />
+    }
+}
+
+/// The slider counts in hundredths of a megapixel, so its steps stay exact.
+const HUNDREDTHS: f64 = 100.0;
+const MIN_MEGAPIXELS: f64 = 0.1;
+const MEGAPIXELS_STEP: f64 = 0.05;
+/// where the handle rests while the size is left to the workflow
+const USUAL_MEGAPIXELS: f64 = 0.4;
+
+/// The video's size in megapixels. Until it's moved, the workflow's own size is used.
+#[component]
+fn MegapixelSlider(doc: RwSignal<Doc>, scene: usize) -> impl IntoView {
+    let picked = Memo::new(move |_| {
+        doc.with(|d| match d.scene(scene).map(|draft| &draft.args) {
+            Some(InferenceArgs::LTX(i2v)) => i2v.megapixels,
+            _ => None,
+        })
+    });
+    let set = move |megapixels: Option<f64>| {
+        update(doc, scene, |args| {
+            if let InferenceArgs::LTX(i2v) = args {
+                i2v.megapixels = megapixels;
+            }
+        });
+    };
+    let hundredths = |megapixels: f64| (megapixels * HUNDREDTHS).round().to_string();
+
+    view! {
+        <div class="mp-row">
+            <label class="mp-label">
+                {move || match picked.get() {
+                    Some(mp) => format!("Size: {mp} MP"),
+                    None => "Size: workflow default".to_string(),
+                }}
+                <input
+                    type="range"
+                    class="mp-slider"
+                    min=hundredths(MIN_MEGAPIXELS)
+                    max=hundredths(MAX_MEGAPIXELS)
+                    step=hundredths(MEGAPIXELS_STEP)
+                    prop:value=move || hundredths(picked.get().unwrap_or(USUAL_MEGAPIXELS))
+                    on:input=move |ev| {
+                        if let Ok(value) = event_target_value(&ev).parse::<f64>() {
+                            set(Some(value / HUNDREDTHS));
+                        }
+                    }
+                />
+            </label>
+            <button
+                class="peek-btn"
+                title="Use the workflow's own size"
+                disabled=move || picked.get().is_none()
+                on:click=move |_| set(None)
+            >
+                "Default"
+            </button>
         </div>
     }
 }

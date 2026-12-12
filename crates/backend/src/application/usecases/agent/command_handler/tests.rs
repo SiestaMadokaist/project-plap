@@ -18,7 +18,8 @@ use pkg::{
 use super::*;
 use crate::application::ports::{
     clients::{
-        container::{HasCivitai, HasDiffusion, HasModelStorage},
+        container::{HasCivitai, HasDiffusion, HasModelStorage, HasNotification},
+        notification::MockNotificationClient,
         diffusions::{DiffusionClient, MockDiffusionClient, PromptStatus},
         inference_model_provider::InferenceModelProvider,
         storage::MockStorageClient,
@@ -49,6 +50,12 @@ impl HasModelStorage for Clients {
     type ModelStorage = MockStorageClient;
     fn model_storage(&self) -> &Self::ModelStorage {
         &self.storage
+    }
+}
+impl HasNotification for Clients {
+    type Notification = MockNotificationClient;
+    fn notification(&self) -> MockNotificationClient {
+        unimplemented!("inference never announces a download")
     }
 }
 impl HasCivitai for Clients {

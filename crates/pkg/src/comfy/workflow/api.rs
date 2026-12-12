@@ -7,8 +7,8 @@ use crate::{
         api::nodes::{
             ApiNode,
             Known::{
-                ClipText, KSampler, LoadImage, PrimitiveInt, PrimitiveString, RandomNoise,
-                SD3Latent, SaveVideo,
+                ClipText, ImageScale, KSampler, LoadImage, PrimitiveInt, PrimitiveString,
+                RandomNoise, SD3Latent, SaveVideo,
             },
         },
         info::ExtraData,
@@ -170,6 +170,16 @@ impl PromptNodes {
         };
         node.inputs.value = value.into();
         Ok(())
+    }
+
+    /// The size of the video, in megapixels of the scaled input image. A template that doesn't
+    /// scale its image that way (LTX) is left as it is.
+    pub fn set_megapixels(&mut self, megapixels: f64) {
+        for node in self.0.values_mut() {
+            if let ApiNode::Known(ImageScale(n)) = node {
+                n.inputs.megapixels = megapixels.into();
+            }
+        }
     }
 
     /// Has the template save its video as `<stem>_<counter>_.<extension>`, in the folder it
@@ -377,6 +387,23 @@ mod tests {
             before["75"]["inputs"]["format"]
         );
         Ok(())
+    }
+
+    #[test]
+    fn megapixels_go_into_the_scale_node_and_a_template_without_one_is_left_alone() {
+        let mut nodes: PromptNodes = serde_json::from_value(serde_json::json!({
+            "119": {"class_type": "ImageScaleToTotalPixels", "inputs": {"megapixels": 0.4, "resolution_steps": 32}, "_meta": {"title": "Megapixels"}}
+        }))
+        .unwrap();
+        nodes.set_megapixels(0.6);
+        let v = serde_json::to_value(&nodes).unwrap();
+        assert_eq!(v["119"]["inputs"]["megapixels"], 0.6);
+        assert_eq!(v["119"]["inputs"]["resolution_steps"], 32);
+
+        let mut ltx: PromptNodes = serde_json::from_value(ltx_nodes().unwrap()).unwrap();
+        let before = serde_json::to_value(&ltx).unwrap();
+        ltx.set_megapixels(0.6);
+        assert_eq!(serde_json::to_value(&ltx).unwrap(), before);
     }
 
     #[test]

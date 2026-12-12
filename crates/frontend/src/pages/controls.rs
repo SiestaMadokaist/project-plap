@@ -11,7 +11,7 @@ use wasm_bindgen::JsValue;
 use wasm_bindgen_futures::spawn_local;
 
 use crate::{
-    api::plap::PlapApi,
+    api::plap::{PlapApi, BOOTSTRAP_PREFIX},
     components::{dash_bar::DashBar, page_title::use_page_title},
     env::ENV,
     session,
@@ -505,7 +505,7 @@ fn ModelList(
     }
 }
 
-/// Standalone action panel: queue the `bootstraps/ -> models/` copy.
+/// Standalone action panel: queue the [`BOOTSTRAP_PREFIX`] `-> models/` copy.
 /// Sits above the "Diffusion models" list in its column.
 #[component]
 fn SyncBootstraps(api: PlapApi, bump_queue: WriteSignal<u32>) -> impl IntoView {
@@ -517,7 +517,7 @@ fn SyncBootstraps(api: PlapApi, bump_queue: WriteSignal<u32>) -> impl IntoView {
         spawn_local(async move {
             match api.cp_bootstraps().await {
                 Ok(_) => {
-                    set_status.set("Queued bootstraps/ -> models/".to_string());
+                    set_status.set(format!("Queued {BOOTSTRAP_PREFIX} -> models/"));
                     bump_queue.update(|n| *n += 1);
                 }
                 Err(e) => set_status.set(format!("Bootstrap sync failed: {e}")),
@@ -529,7 +529,7 @@ fn SyncBootstraps(api: PlapApi, bump_queue: WriteSignal<u32>) -> impl IntoView {
         <section class="panel">
             <header class="panel-head">
                 <h2 class="panel-title">"Bootstraps"</h2>
-                <span class="panel-prefix">"bootstraps/ -> models/"</span>
+                <span class="panel-prefix">{format!("{BOOTSTRAP_PREFIX} -> models/")}</span>
             </header>
 
             {move || {
@@ -539,7 +539,7 @@ fn SyncBootstraps(api: PlapApi, bump_queue: WriteSignal<u32>) -> impl IntoView {
 
             <div class="panel-actions">
                 <button class="ghost-btn" on:click=on_sync>
-                    "Sync bootstraps -> models/"
+                    {format!("Sync {BOOTSTRAP_PREFIX} -> models/")}
                 </button>
             </div>
         </section>

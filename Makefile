@@ -11,7 +11,7 @@ FRONTEND_BUCKET          = $(shell cd terraform && terraform output -raw fronten
 FRONTEND_DISTRIBUTION_ID = $(shell cd terraform && terraform output -raw frontend_distribution_id 2>/dev/null)
 API_URL                  = $(shell cd terraform && terraform output -raw api_url 2>/dev/null)
 
-.PHONY: all fullcheck ci-build ci-lint ci-test ci-typos ci-frontend verify check lint fmt test typos build package plan deploy run run-api watch-api \
+.PHONY: all fullcheck ci-build ci-lint ci-test ci-typos ci-frontend verify check lint fmt test typos build package plan deploy deploy-trusted run run-api watch-api \
         invoke-api invoke-ws invoke-cron tf-init clean \
         build-external build-api package-api deploy-api build-ws package-ws deploy-ws \
         test-ec2 build-ec2 package-ec2 deploy-ec2 watch-trusted frontend-serve frontend-build frontend-deploy \
@@ -124,6 +124,20 @@ package-api: build-api
 # for now deprecated because the migration from direct aws lambda logic to axum-server
 deploy-api: package-api
 	cd terraform && terraform apply -target=aws_lambda_function.api -auto-approve $(TF_VARS)
+
+# --- deploy the GPU box's worker: build it and put it where the box downloads it from at boot ---
+# A running box doesn't see it: copy it there again and `pm2 restart worker-trusted`.
+# A native build, not a cross build: it needs an x86_64 machine, and the box's glibc must be at
+# least this machine's (built on Ubuntu 24.04, it won't start on 22.04).
+TRUSTED_S3 ?= s3://virginia-ramadoka/comfyui/setup/worker-trusted
+# the box's env file (it holds the wallet key: the bucket stays private)
+TRUSTED_ENV ?= $(ENV_DIR)/.env.trusted.remote
+TRUSTED_ENV_S3 ?= s3://virginia-ramadoka/comfyui/setup/worker-trusted.env
+
+deploy-trusted:
+	cargo build --release -p backend --features datatransfer --bin worker-trusted
+	aws s3 cp target/release/worker-trusted $(TRUSTED_S3)
+	aws s3 cp $(TRUSTED_ENV) $(TRUSTED_ENV_S3)
 
 # --- deploy the websocket: its function, table, domain, and both roles' access to them ---
 # The api needs `make deploy-api` too: that is what gives it the code that pushes, and
