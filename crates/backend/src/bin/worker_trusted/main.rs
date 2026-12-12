@@ -33,6 +33,9 @@ async fn main() -> anyhow::Result<()> {
         repos.as_ref(),
         pkg::types::time::Second(1),
     );
+    if env.remote() {
+        dbg!("Test");
+    }
     queue_handler.run().await;
     Ok(())
 }

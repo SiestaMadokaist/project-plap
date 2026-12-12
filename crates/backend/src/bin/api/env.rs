@@ -1,14 +1,28 @@
-use domain::{commands::compute::ComputeRegion, storage::StoragePrefix};
+use domain::{
+    commands::compute::{ComputeRegion, GpuPreset, LaunchTemplate},
+    storage::StoragePrefix,
+};
 use pkg::{
     enums::stage::Stage,
     types::{
-        crypto::EthPriv,
+        crypto::{Eth0x, EthPriv},
         strings::URL,
         time::{Second, Timestamp},
     },
     utils::{var_or, var_second},
 };
 use std::env;
+
+/// How the api calls plap-ec2: it is a user there, with the role `api`, and signs every request.
+#[derive(Debug)]
+pub struct Ec2Env {
+    /// where plap-ec2 is, an origin: `https://plap-ec2.ramadoka.com`
+    pub url: URL,
+    /// the api's own wallet: not `AUTH_PRIVKEY`, which only signs login challenges
+    pub privkey: EthPriv,
+    /// the address of that wallet, lowercase: the `address` of the api's row in the users table
+    pub address: Eth0x,
+}
 
 #[derive(Debug)]
 pub struct ApiEnv {
@@ -52,12 +66,53 @@ pub struct ApiEnv {
     /// ComfyUI server i2v prompts are sent to directly, e.g. `http://gpu.example:8188`
     pub i2v_host: URL,
 
+    /// What `/hq/compute/spawn` launches from: `GPU_LAUNCH_TEMPLATE` (with `GPU_LAUNCH_VERSION`),
+    /// `GPU_IMAGE_ID`, or both. A caller never picks these. Empty = not set up (spawn is refused).
+    pub gpu: GpuPreset,
+
+    /// plap-ec2, the control plane of the GPU instances. `EC2_URL`, `API_PRIVKEY` and `API_ADDRESS`
+    /// go together; none of them set = no control plane (every compute call is refused).
+    pub ec2: Option<Ec2Env>,
+
     /// API Gateway's connection management url for the websocket; unset = nothing is pushed.
     pub ws_management_endpoint: Option<URL>,
 
     /// Ollama chat endpoint, e.g. `http://localhost:11434/api/chat`
     pub refiner_url: URL,
     pub refiner_model: String,
+}
+
+/// `GPU_LAUNCH_TEMPLATE`, `GPU_LAUNCH_VERSION` and `GPU_IMAGE_ID`; each may be left empty.
+fn gpu_from_env() -> GpuPreset {
+    let get = |name: &str| env::var(name).ok().filter(|s| !s.is_empty());
+    GpuPreset {
+        image_id: get("GPU_IMAGE_ID"),
+        launch_template: get("GPU_LAUNCH_TEMPLATE").map(|id| LaunchTemplate {
+            id,
+            version: get("GPU_LAUNCH_VERSION"),
+        }),
+    }
+}
+
+/// `EC2_URL`, `API_PRIVKEY` and `API_ADDRESS`: all of them or none. One without the others is a
+/// mistake, and it is better to stop at start than to find it at the first compute call.
+fn ec2_from_env() -> Option<Ec2Env> {
+    let get = |name: &str| env::var(name).ok().filter(|s| !s.is_empty());
+    let (url, privkey, address) = (get("EC2_URL"), get("API_PRIVKEY"), get("API_ADDRESS"));
+    if url.is_none() && privkey.is_none() && address.is_none() {
+        return None;
+    }
+    let (Some(url), Some(privkey), Some(address)) = (url, privkey, address) else {
+        panic!("EC2_URL, API_PRIVKEY and API_ADDRESS must be set together");
+    };
+    Some(Ec2Env {
+        url: URL(url),
+        privkey: privkey
+            .as_str()
+            .try_into()
+            .expect("API_PRIVKEY must be valid"),
+        address: Eth0x::eth(&address.to_lowercase()).expect("API_ADDRESS must be an address"),
+    })
 }
 
 impl ApiEnv {
@@ -111,6 +166,9 @@ impl ApiEnv {
 
             user_salt: env::var("USER_SALT").expect("USER_SALT must be set"),
             i2v_host: env::var("I2V_HOST").map(URL).expect("I2V_HOST must be set"),
+
+            gpu: gpu_from_env(),
+            ec2: ec2_from_env(),
 
             ws_management_endpoint: env::var("WS_MANAGEMENT_ENDPOINT")
                 .ok()

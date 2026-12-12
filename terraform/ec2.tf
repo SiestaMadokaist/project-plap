@@ -279,6 +279,9 @@ resource "aws_route53_record" "ec2_a" {
   name    = var.ec2_domain
   type    = "A"
 
+  # a retried apply must be able to take over a record an interrupted one already made
+  allow_overwrite = true
+
   alias {
     name                   = aws_apigatewayv2_domain_name.ec2.domain_name_configuration[0].target_domain_name
     zone_id                = aws_apigatewayv2_domain_name.ec2.domain_name_configuration[0].hosted_zone_id
@@ -290,6 +293,9 @@ resource "aws_route53_record" "ec2_aaaa" {
   zone_id = data.aws_route53_zone.root.zone_id
   name    = var.ec2_domain
   type    = "AAAA"
+
+  # a retried apply must be able to take over a record an interrupted one already made
+  allow_overwrite = true
 
   alias {
     name                   = aws_apigatewayv2_domain_name.ec2.domain_name_configuration[0].target_domain_name

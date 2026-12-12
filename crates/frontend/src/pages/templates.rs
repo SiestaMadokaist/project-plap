@@ -6,7 +6,7 @@ mod generate;
 mod image;
 mod library;
 mod models;
-mod save_as;
+mod story_dialog;
 mod workflow;
 
 use std::{
@@ -47,12 +47,12 @@ use web_sys::HtmlElement;
 
 use self::{
     args::ArgsInput,
-    generate::{generate_scene, GenerateButton, Generation},
+    generate::{generate_scene, GenerateButton, Generation, Route},
     image::ImageState,
     image::SceneImage,
     library::Library,
     models::{load_user_models, UserModels},
-    save_as::SaveAs,
+    story_dialog::StoryDialog,
     workflow::WorkflowPicker,
 };
 use crate::{
@@ -618,14 +618,14 @@ fn SceneRow(
     };
 
     // same as refining: evaluate first, and stop if that fails
-    let generate = move || {
+    let generate = move |route: Route| {
         sync_and_evaluate();
         if doc.with_untracked(|d| !d.errors.contains_key(&scene)) {
-            spawn_local(generate_scene(doc, plap.get_value(), scene));
+            spawn_local(generate_scene(doc, plap.get_value(), scene, route));
         }
     };
 
-    // Ctrl+Enter generates from anywhere in the scene
+    // Ctrl+Enter queues from anywhere in the scene, Ctrl+Shift+Enter calls
     let on_scene_key = move |ev: leptos::ev::KeyboardEvent| {
         if !ev.ctrl_key() || ev.alt_key() || ev.key() != "Enter" {
             return;
@@ -636,7 +636,11 @@ fn SceneRow(
         // neither call fails for an element that has focus
         let _ = focused.blur();
         let _ = focused.focus();
-        generate();
+        generate(if ev.shift_key() {
+            Route::Call
+        } else {
+            Route::Queue
+        });
     };
 
     // Ctrl+S saves the storyline, Ctrl+Space refines this scene
@@ -798,7 +802,7 @@ fn SceneRow(
                         on:click=on_refined_click
                     ></textarea>
 
-                    <GenerateButton doc scene on_generate=Callback::new(move |()| generate()) />
+                    <GenerateButton doc scene on_generate=Callback::new(generate) />
                 </div>
 
                 <div class="scene-column">
@@ -902,7 +906,7 @@ fn StorylineView(
                     </ul>
                 </div>
             </div>
-            <SaveAs doc library open=save_as_open />
+            <StoryDialog doc=Some(doc) library open=save_as_open />
         </section>
     }
 }
@@ -917,6 +921,7 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
     let plap = StoredValue::new(PlapApi::new(
         jwt.clone(),
         host.clone(),
+        URL(ENV.api_remote.into()),
         StorageBucket(ENV.model_bucket.to_string()),
         StorageBucket(ENV.io_bucket.to_string()),
     ));
@@ -939,7 +944,7 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
         None => "Storyboard · Project-Plap".to_string(),
     });
 
-    let new_name = RwSignal::new(String::new());
+    let new_open = RwSignal::new(false);
 
     let on_theme = move |ev: leptos::ev::Event| {
         let value = event_target_value(&ev);
@@ -949,12 +954,6 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
     let on_select = move |ev: leptos::ev::Event| {
         let value = event_target_value(&ev);
         library.open(StorylineId::from_file(&format!("{value}.json")));
-    };
-
-    let on_new = move |tipe: StorylineType| {
-        if library.create(&new_name.get_untracked(), tipe) {
-            new_name.set(String::new());
-        }
     };
 
     // a file dropped outside a drop zone would make the browser open it, losing
@@ -1029,18 +1028,10 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
                             }
                         />
                     </select>
-                    <input
-                        class="panel-input tpl-select"
-                        placeholder="new name, or theme/name"
-                        prop:value=move || new_name.get()
-                        on:input=move |ev| new_name.set(event_target_value(&ev))
-                    />
-                    <button class="ghost-btn" on:click=move |_| on_new(StorylineType::T2I)>
-                        "+ New T2I"
+                    <button class="ghost-btn" on:click=move |_| new_open.set(true)>
+                        "+ New…"
                     </button>
-                    <button class="ghost-btn" on:click=move |_| on_new(StorylineType::I2V)>
-                        "+ New I2V"
-                    </button>
+                    <StoryDialog doc=None library open=new_open />
                 </div>
 
                 {move || {

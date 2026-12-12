@@ -21,8 +21,16 @@ pub enum AuthorizedRoute {
     CommandDelete,
     // #[serde(rename = "/agents/command/delete")]
     // AgentCommandDelete,
-    #[serde(rename = "/agents/command/generate")]
-    AgentCommandGenerate,
+    #[serde(rename = "/agents/command/push/queue")]
+    CommandQueue,
+    #[serde(rename = "/agents/command/push/call")]
+    CommandCall,
+    #[serde(rename = "/hq/compute/list")]
+    ComputeList,
+    #[serde(rename = "/hq/compute/spawn")]
+    ComputeSpawn,
+    #[serde(rename = "/hq/compute/control")]
+    ComputeControl,
     #[serde(rename = "/hq/upload/presign")]
     HQUploadPresign,
     #[serde(rename = "/hq/upload/presign/attributed")]

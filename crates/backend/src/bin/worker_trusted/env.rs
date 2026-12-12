@@ -9,6 +9,7 @@ pub struct DiffusionEnv {
 
     pub sentry_dsn: Option<String>,
     pub sentry_env: String,
+    pub remote: String,
 
     pub max_data_transfer: i64,
     // pub aws_region: String,
@@ -28,6 +29,7 @@ impl DiffusionEnv {
         Self {
             stage: var_or("STAGE", "production"),
             sanity_run: var_or("SANITY_RUN", "false"),
+            remote: var_or("DATA_TRANSFER", "false"),
 
             sentry_dsn: env::var("SENTRY_DSN").ok().filter(|s| !s.is_empty()),
             sentry_env: var_or("SENTRY_ENV", "unknown"),
@@ -57,6 +59,10 @@ impl DiffusionEnv {
 
     pub fn sanity_run(&self) -> bool {
         self.sanity_run == "true"
+    }
+
+    pub fn remote(&self) -> bool {
+        self.remote == "true"
     }
 
     pub fn civitai_host(&self) -> URL {

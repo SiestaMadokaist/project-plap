@@ -54,6 +54,35 @@ impl TryFrom<&str> for ComputeRegion {
     }
 }
 
+/// A launch template, by id, and the version of it to use (`"$Latest"`, `"$Default"` or a number).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchTemplate {
+    pub id: String,
+    pub version: Option<String>,
+}
+
+/// What the api launches GPU instances from: the deployment's choice, never the caller's.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GpuPreset {
+    pub image_id: Option<String>,
+    pub launch_template: Option<LaunchTemplate>,
+}
+
+/// What a caller chooses when it launches an instance: the part of EC2's `RunInstances` input
+/// the control plane takes. It launches from an image or a template, and everything else (user
+/// data, instance profile, security groups, tags) is the control plane's or the template's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpawnRequest {
+    pub image_id: Option<String>,
+    pub instance_type: Option<String>,
+    pub launch_template: Option<LaunchTemplate>,
+    /// a spot instance can't be stopped, only terminated
+    #[serde(default)]
+    pub spot: bool,
+    /// whitelisted in the security group before the launch
+    pub ip: Option<IpAddr>,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct ComputeArgs {
     pub instance_id: ComputeInstanceID,

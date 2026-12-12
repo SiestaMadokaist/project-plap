@@ -9,13 +9,13 @@ use crate::application::ports::repository::{
     error::RepositoryError,
     user::{UserError, UserRepository},
 };
-use domain::user::{AllowedModel, User};
+use domain::user::{AllowedModel, Role, User};
 use pkg::{
     auth::claims::Username,
     types::{
         crypto::Eth0x,
         strings::StringFormat,
-        time::{Timestamp, TimestampMS},
+        time::{Second, Timestamp, TimestampMS},
     },
 };
 
@@ -48,9 +48,15 @@ struct UserItem {
     activated_at: Option<TimestampMS>,
     #[serde(rename = "lastLogin", default, skip_serializing_if = "Option::is_none")]
     last_login: Option<TimestampMS>,
+    // `creator` or `worker`; kept by hand. Absent means creator.
+    #[serde(default)]
+    role: Role,
     // the models the user may run, kept by hand: a list of `{ file, loader, family }` maps
     #[serde(default)]
     models: Vec<AllowedModel>,
+    // seconds a worker takes a proof after the api made it; absent means the default
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attribution_ttl: Option<Second>,
 }
 
 impl From<&User> for UserItem {
@@ -61,7 +67,9 @@ impl From<&User> for UserItem {
             created_at: to_ms(u.created_at),
             activated_at: u.activated_at.map(to_ms),
             last_login: u.last_login.map(to_ms),
+            role: u.role,
             models: u.models.clone(),
+            attribution_ttl: u.attribution_ttl,
         }
     }
 }
@@ -74,7 +82,9 @@ impl From<UserItem> for User {
             created_at: to_secs(item.created_at),
             activated_at: item.activated_at.map(to_secs),
             last_login: item.last_login.map(to_secs),
+            role: item.role,
             models: item.models,
+            attribution_ttl: item.attribution_ttl,
         }
     }
 }

@@ -1,8 +1,11 @@
-//! Queueing a scene for the agent to generate.
+//! Sending a scene to be generated: queued for the worker, or called straight on the server.
 
 use domain::{
     commands::command::ActionId,
-    storyboard::{prepared::Prepared, storyline::StorylineId},
+    storyboard::{
+        prepared::Prepared,
+        storyline::{StorylineId, StorylineType},
+    },
 };
 use leptos::prelude::*;
 use pkg::comfy::workflow::template::ModelSlot;
@@ -24,14 +27,14 @@ pub(super) enum Generation {
 impl Doc {
     /// Marks scene `key` as being sent and returns the task to queue. `None` if
     /// it's already being sent, or isn't ready, which is then recorded.
-    fn start_generate(&mut self, key: usize) -> Option<(StorylineId, Prepared)> {
+    fn start_generate(&mut self, key: usize) -> Option<(StorylineId, StorylineType, Prepared)> {
         if matches!(self.generations.get(&key), Some(Generation::Sending)) {
             return None;
         }
         match self.prepare(key) {
             Ok(task) => {
                 self.generations.insert(key, Generation::Sending);
-                Some((self.storyline.id.clone(), task))
+                Some((self.storyline.id.clone(), self.storyline.tipe, task))
             }
             Err(reason) => {
                 let failed = Generation::Failed(reason.to_string());
@@ -76,6 +79,8 @@ impl Doc {
             .ok_or("The prompt is empty")?;
         Ok(Prepared {
             workflow: Some(workflow),
+            // signed by the api
+            output_stem: None,
             models: self.storyline.models.clone(),
             evaluated,
             args: draft.args.clone(),
@@ -83,17 +88,27 @@ impl Doc {
     }
 }
 
-/// Queues scene `key` as it is now. Safe to outlive the page.
-pub(super) async fn generate_scene(doc: RwSignal<Doc>, api: PlapApi, key: usize) {
-    let Some((storyline, task)) = doc.try_update(|d| d.start_generate(key)).flatten() else {
+/// Where a scene is sent: the worker's queue, or straight to the GPU server.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Route {
+    Queue,
+    Call,
+}
+
+/// Sends scene `key` as it is now, by `route`. Safe to outlive the page.
+pub(super) async fn generate_scene(doc: RwSignal<Doc>, api: PlapApi, key: usize, route: Route) {
+    let Some((storyline, tipe, task)) = doc.try_update(|d| d.start_generate(key)).flatten() else {
         return;
     };
-    let outcome = match api.generate(&storyline, task).await {
-        Ok(response) => match response.command {
-            Some(command) => Generation::Queued(command.action_id),
-            None => Generation::Sent(response.prompt_ids),
+    let outcome = match route {
+        Route::Queue => match api.queue(&storyline, tipe, task).await {
+            Ok(response) => Generation::Queued(response.command.action_id),
+            Err(e) => Generation::Failed(format!("Failed to queue: {e}")),
         },
-        Err(e) => Generation::Failed(format!("Failed to queue: {e}")),
+        Route::Call => match api.call(tipe, task).await {
+            Ok(response) => Generation::Sent(response.prompt_ids),
+            Err(e) => Generation::Failed(format!("Failed to send: {e}")),
+        },
     };
     doc.try_update(|d| {
         if d.scene(key).is_some() {
@@ -107,21 +122,31 @@ pub(super) async fn generate_scene(doc: RwSignal<Doc>, api: PlapApi, key: usize)
 pub(super) fn GenerateButton(
     doc: RwSignal<Doc>,
     scene: usize,
-    on_generate: Callback<()>,
+    on_generate: Callback<Route>,
 ) -> impl IntoView {
     let generation = move || doc.with(|d| d.generations.get(&scene).cloned());
     let sending = move || matches!(generation(), Some(Generation::Sending));
     let refining = move || doc.with(|d| d.refining.contains(&scene));
 
     view! {
+        <div class="generate-row">
         <button
             class="ghost-btn"
             title="Ctrl+Enter"
             disabled=move || sending() || refining()
-            on:click=move |_| on_generate.run(())
+            on:click=move |_| on_generate.run(Route::Queue)
         >
-            {move || if sending() { "Queueing…" } else { "Generate" }}
+            {move || if sending() { "Sending…" } else { "Queue" }}
         </button>
+        <button
+            class="ghost-btn"
+            title="Ctrl+Shift+Enter · straight to the server, no queue"
+            disabled=move || sending() || refining()
+            on:click=move |_| on_generate.run(Route::Call)
+        >
+            "Call"
+        </button>
+        </div>
         {move || match generation() {
             Some(Generation::Queued(id)) => {
                 Some(

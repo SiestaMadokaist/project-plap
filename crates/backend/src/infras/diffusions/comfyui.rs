@@ -198,6 +198,10 @@ fn fill_i2v(
     filled.set_duration(args.duration.0).map_err(missing)?;
     filled.set_frame_rate(args.fps.0).map_err(missing)?;
     filled.set_noise_seed(seed(id)?).map_err(missing)?;
+    // the file is named after the proof of whose it is, when the api gave one
+    if let Some(stem) = &params.output_stem {
+        filled.set_video_file_stem(stem).map_err(missing)?;
+    }
     Ok(filled)
 }
 
@@ -343,6 +347,7 @@ mod tests {
 
     fn task(model: &str) -> Prepared {
         Prepared {
+            output_stem: None,
             workflow: None,
             models: picked("image", model),
             evaluated: Evaluated::new(Compiled("original".into()))
@@ -384,6 +389,7 @@ mod tests {
 
     fn i2v_task(model: &str) -> Prepared {
         Prepared {
+            output_stem: None,
             workflow: None,
             models: picked("video", model),
             evaluated: Evaluated::new(Compiled("a dog runs".into())),

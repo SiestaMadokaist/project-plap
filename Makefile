@@ -13,7 +13,8 @@ API_URL                  = $(shell cd terraform && terraform output -raw api_url
 
 .PHONY: all fullcheck ci-build ci-lint ci-test ci-typos ci-frontend verify check lint fmt test typos build package plan deploy run run-api watch-api \
         invoke-api invoke-ws invoke-cron tf-init clean \
-        build-external build-api package-api deploy-api build-ws package-ws deploy-ws watch-trusted frontend-serve frontend-build frontend-deploy \
+        build-external build-api package-api deploy-api build-ws package-ws deploy-ws \
+        test-ec2 build-ec2 package-ec2 deploy-ec2 watch-trusted frontend-serve frontend-build frontend-deploy \
         coverage coverage-summary coverage-lcov dynamo dynamo-tables pm2 pm2-stop \
         pm2build build-local start-api start-trusted start-frontend
 
@@ -100,7 +101,7 @@ build:
 
 # Each function ships its own dotenv at the zip root, loaded via ENV_PATH (see lambda.tf).
 # api needs the auth/storage vars in envs/.env.api, ws runs on envs/.env.ws, cron on envs/.env.production.
-package: build
+package: build package-ec2
 	mkdir -p $(DIST_DIR)
 	@for fn in $(FUNCTIONS); do \
 		case $$fn in api) env=$(ENV_DIR)/.env.api ;; ws) env=$(ENV_DIR)/.env.ws ;; *) env=$(ENV_DIR)/.env.production ;; esac; \
@@ -150,6 +151,32 @@ deploy-ws: package-ws
 		-target=aws_apigatewayv2_api_mapping.ws \
 		-target=aws_route53_record.ws_a \
 		-target=aws_route53_record.ws_aaaa
+
+# --- ec2 control plane (nodes/ec2, node + typescript) ---
+# Bundled by esbuild into one file: the lambda runtime already has the aws sdk.
+test-ec2:
+	cd nodes/ec2 && npm ci --no-audit --no-fund && npm run typecheck && npm test
+
+build-ec2:
+	cd nodes/ec2 && npm ci --no-audit --no-fund && npm run build
+
+package-ec2: build-ec2
+	mkdir -p $(DIST_DIR)
+	rm -f $(DIST_DIR)/ec2.zip
+	zip -j $(DIST_DIR)/ec2.zip nodes/ec2/build/index.js
+
+# no -auto-approve: it changes IAM, a certificate and dns, so read the plan first. Needs
+# ec2_instance_types (a gitignored terraform/terraform.tfvars), see variables.tf.
+deploy-ec2: package-ec2
+	cd terraform && terraform apply $(TF_VARS) \
+		-target=aws_lambda_function.ec2 \
+		-target=aws_iam_role_policy.ec2 \
+		-target=aws_lambda_permission.ec2_http \
+		-target=aws_apigatewayv2_stage.ec2 \
+		-target=aws_apigatewayv2_route.ec2_default \
+		-target=aws_apigatewayv2_api_mapping.ec2 \
+		-target=aws_route53_record.ec2_a \
+		-target=aws_route53_record.ec2_aaaa
 
 # --- external worker: a plain binary for the GPU machine, uploaded to S3 by hand ---
 # Built for this machine's OS/arch (use `make build-external EXTERNAL_TARGET=<triple>` to

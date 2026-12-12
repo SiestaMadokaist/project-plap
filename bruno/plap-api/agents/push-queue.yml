@@ -5,7 +5,7 @@ info:
 
 http:
   method: POST
-  url: "{{baseUrl}}/agents/command/generate"
+  url: "{{baseUrl}}/agents/command/push/queue"
   body:
     type: json
     data: |-
@@ -42,10 +42,10 @@ settings:
   maxRedirects: 5
 
 docs: |-
-  Queue a batch of prepared tasks as one inference command.
-  args.tipe: anima (height, width, n, step) | ltx (duration, fps).
+  Queue a batch of prepared tasks as one inference command, for the worker to run one by one. Any task: anima (t2i) or ltx (i2v).
+  args.tipe: anima (height, width, n, step) | ltx (duration, fps, image_ref).
   An action_id that is already queued is rejected with 412.
   `workflow` is a name from /workflows/list for the task's kind (t2i for anima, i2v for ltx); `models` picks a model for every slot in that workflow's meta.
   Each pick must be one of the user's own models with the slot's loader and family, or the request is refused (403).
-  A batch is all anima or all ltx. ltx (i2v) is not queued: it is sent to I2V_HOST with its `workflow` (from the i2v list),
-  `image_ref` must be a file of the output storage, and the answer has `prompt_ids` (and no `command`).
+  An ltx `image_ref` must be a file of the output storage. The API signs the proof of whose video it is into the task (`output_stem`) when it is queued.
+  Answer: `{command}`. To run without the queue, see push-call.

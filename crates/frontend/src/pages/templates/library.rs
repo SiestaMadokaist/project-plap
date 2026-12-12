@@ -170,21 +170,12 @@ impl Library {
         });
     }
 
-    /// Starts an unsaved storyline named by `input` (`name`, or `theme/name` for any theme),
-    /// of the selected theme if there is no theme in it. Returns whether it was created.
-    pub fn create(self, input: &str, tipe: StorylineType) -> bool {
-        let theme = self.theme.get_untracked();
-        let id = match new_id(input, theme.as_ref(), tipe) {
-            Ok(id) if untrack(|| self.ids_of(&id.theme)).contains(&id) => {
-                self.error.set(Some(format!("{id} already exists")));
-                return false;
-            }
-            Ok(id) => id,
-            Err(problem) => {
-                self.error.set(Some(problem));
-                return false;
-            }
-        };
+    /// Starts an unsaved, blank storyline named by `input` (`theme/name`).
+    pub fn create(self, input: &str, tipe: StorylineType) -> Result<(), String> {
+        let id = new_id(input, None, tipe)?;
+        if untrack(|| self.ids_of(&id.theme)).contains(&id) {
+            return Err(format!("{id} already exists"));
+        }
         let storyline = Storyline {
             id: id.clone(),
             tipe,
@@ -199,7 +190,7 @@ impl Library {
         self.insert(id.clone(), storyline, None);
         self.theme.set(Some(id.theme.clone()));
         self.selected.set(Some(id));
-        true
+        Ok(())
     }
 
     /// Keeps a copy of `doc`'s storyline under the id `input` names (`theme/name`), opens it and
@@ -334,7 +325,11 @@ impl Library {
 
 /// The id for `input`: a name, or `theme/name`. The name gets the type's kind (`v1` is `v1.t2i`
 /// for a T2I storyline), and one typed in isn't repeated.
-fn new_id(input: &str, theme: Option<&Theme>, tipe: StorylineType) -> Result<StorylineId, String> {
+pub(super) fn new_id(
+    input: &str,
+    theme: Option<&Theme>,
+    tipe: StorylineType,
+) -> Result<StorylineId, String> {
     let reason = |e: FormatError| match e {
         FormatError::InvalidPrefix(why) | FormatError::InvalidContent(why) => why,
     };

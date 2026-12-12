@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{net::IpAddr, sync::Arc};
 
 use axum::{
     body::Bytes,
@@ -63,6 +63,92 @@ impl<S: Send + Sync> FromRequestParts<S> for Ctx {
             .cloned()
             .map(Ctx)
             .ok_or(ApiError(DomainError::Unhandled))
+    }
+}
+
+/// Where the request came from, for the firewall rules that let a person in. `None` when it can't
+/// be told, and what asks for it then refuses: a guess here would open the firewall to a stranger.
+///
+/// Behind API Gateway it is the `sourceIp` of the request context, which the caller can't set.
+/// Without it (a proxy of ours in front, a local run) it is the last address of `X-Forwarded-For`:
+/// the one our own proxy appended, not the ones the client wrote in front of it. With a CDN
+/// in front that appends its own, the last one would be the CDN's: change this then.
+pub struct ClientIp(pub Option<IpAddr>);
+
+impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
+    type Rejection = ApiError;
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, ApiError> {
+        let gateway = match parts
+            .extensions
+            .get::<lambda_http::request::RequestContext>()
+        {
+            Some(lambda_http::request::RequestContext::ApiGatewayV2(c)) => {
+                c.http.source_ip.as_deref()
+            }
+            _ => None,
+        };
+        let forwarded = parts
+            .headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok());
+        Ok(ClientIp(client_ip(gateway, forwarded)))
+    }
+}
+
+/// `source_ip` is the gateway's, `forwarded` the `X-Forwarded-For` header: the first wins, and
+/// of the header only its last address counts.
+fn client_ip(source_ip: Option<&str>, forwarded: Option<&str>) -> Option<IpAddr> {
+    let last = forwarded.and_then(|v| v.rsplit(',').next());
+    source_ip
+        .or(last)
+        .and_then(|s| s.trim().parse::<IpAddr>().ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::client_ip;
+
+    fn ip(s: &str) -> Option<std::net::IpAddr> {
+        Some(s.parse().unwrap())
+    }
+
+    #[test]
+    fn the_gateways_address_wins_over_whatever_the_client_wrote() {
+        assert_eq!(
+            client_ip(Some("203.0.113.7"), Some("198.51.100.1")),
+            ip("203.0.113.7")
+        );
+        assert_eq!(client_ip(Some("2001:db8::7"), None), ip("2001:db8::7"));
+    }
+
+    #[test]
+    fn of_the_header_only_the_last_address_is_ours_the_ones_before_it_are_the_clients() {
+        // a client that writes its own: the proxy appended the real one at the end
+        assert_eq!(
+            client_ip(None, Some("10.0.0.1, 198.51.100.1, 203.0.113.7")),
+            ip("203.0.113.7")
+        );
+        assert_eq!(client_ip(None, Some("203.0.113.7")), ip("203.0.113.7"));
+        assert_eq!(
+            client_ip(None, Some("1.1.1.1,  2001:db8::7 ")),
+            ip("2001:db8::7")
+        );
+    }
+
+    #[test]
+    fn an_address_that_cannot_be_read_is_none_never_a_guess() {
+        for header in [
+            "",
+            "unknown",
+            "203.0.113.7, unknown",
+            "203.0.113.7:8080",
+            "a,b,",
+        ] {
+            assert_eq!(client_ip(None, Some(header)), None, "{header:?}");
+        }
+        assert_eq!(client_ip(None, None), None);
+        // a gateway address that isn't one does not fall back to the header
+        assert_eq!(client_ip(Some("nonsense"), Some("203.0.113.7")), None);
     }
 }
 

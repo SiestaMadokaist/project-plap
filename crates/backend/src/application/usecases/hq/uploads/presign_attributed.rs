@@ -1,12 +1,16 @@
 use std::time::Duration;
 
-use domain::{ctx::Context, errors::DomainError};
+use domain::{
+    ctx::Context,
+    errors::DomainError,
+    user::{Role, User},
+};
 use dto::resources::uploads::{
     PresignAttributedPayload, PresignUploadPayload, PresignUploadResponse,
 };
 use pkg::{
     auth::attribution::Attribution,
-    macros::trait_clients,
+    macros::{trait_clients, trait_repos},
     types::time::{Timestamp, TimestampMS},
 };
 
@@ -16,14 +20,14 @@ use crate::application::ports::{
         attribution::AttributionSigner,
         container::{HasAttributionSigner, HasOutputStorage},
     },
+    repository::{container::HasUser, user::UserRepository},
     usecase::UsecaseAPI,
 };
 
-/// How long after the api made it a proof is still taken.
-const ATTRIBUTION_TTL: Duration = Duration::from_secs(5 * 60);
 /// How far ahead of the api's clock a proof may be.
 const CLOCK_SKEW: Duration = Duration::from_secs(30);
 
+trait_repos!(PresignAttributedRepos, HasUser);
 trait_clients!(
     PresignAttributedClients,
     HasOutputStorage,
@@ -33,21 +37,27 @@ trait_clients!(
 /// `PresignUploadSvc` for a file that was made for someone else: the worker that found it
 /// gives the proof from its name, and when the api made it, and the upload goes to the folder
 /// of the user that proof names.
-pub struct PresignAttributedSvc<'a, C: PresignAttributedClients> {
+///
+/// Only a worker may: how long after the api made a proof it still takes it is that worker's own
+/// `attribution_ttl`, so one we trust more (a machine of ours) can sit on a file for longer.
+pub struct PresignAttributedSvc<'a, R: PresignAttributedRepos, C: PresignAttributedClients> {
+    repos: &'a R,
     clients: &'a C,
     ctx: &'a Context,
     payload: PresignAttributedPayload,
     now: TimestampMS,
 }
 
-impl<'a, C: PresignAttributedClients> PresignAttributedSvc<'a, C> {
+impl<'a, R: PresignAttributedRepos, C: PresignAttributedClients> PresignAttributedSvc<'a, R, C> {
     pub fn new(
+        repos: &'a R,
         clients: &'a C,
         ctx: &'a Context,
         payload: PresignAttributedPayload,
         now: TimestampMS,
     ) -> Self {
         Self {
+            repos,
             clients,
             ctx,
             payload,
@@ -57,7 +67,7 @@ impl<'a, C: PresignAttributedClients> PresignAttributedSvc<'a, C> {
 
     /// Made by the api, and not too old or too new. Both refusals are `ValidationError`s: the
     /// worker sends the file to its own folder when it gets one.
-    fn assert_attributed(&self) -> Result<(), DomainError> {
+    fn assert_attributed(&self, worker: &User) -> Result<(), DomainError> {
         let attribution = Attribution {
             username: self.payload.username.clone(),
             issued_at: self.payload.issued_at,
@@ -70,7 +80,8 @@ impl<'a, C: PresignAttributedClients> PresignAttributedSvc<'a, C> {
         }
         let now = Timestamp(self.now.0 / 1_000);
         let age = now.0 - self.payload.issued_at.0;
-        if age > ATTRIBUTION_TTL.as_secs() as i64 {
+        let ttl = Duration::from_secs(worker.attribution_ttl().0.max(0) as u64);
+        if age > ttl.as_secs() as i64 {
             return Err(DomainError::ValidationError(
                 "the attribution has expired".into(),
             ));
@@ -84,14 +95,21 @@ impl<'a, C: PresignAttributedClients> PresignAttributedSvc<'a, C> {
     }
 }
 
-impl<C: PresignAttributedClients> UsecaseAPI<PresignUploadResponse>
-    for PresignAttributedSvc<'_, C>
+impl<R: PresignAttributedRepos, C: PresignAttributedClients> UsecaseAPI<PresignUploadResponse>
+    for PresignAttributedSvc<'_, R, C>
 {
     async fn exec(&self) -> Result<PresignUploadResponse, DomainError> {
-        self.ctx
+        let auth = self
+            .ctx
             .auth()
             .ok_or(DomainError::NotAllowed("unauthorized".into()))?;
-        self.assert_attributed()?;
+        let worker = self.repos.user().get(&auth.username).await?;
+        if worker.role != Role::Worker {
+            return Err(DomainError::NotAllowed(
+                "only a worker can upload for someone else".into(),
+            ));
+        }
+        self.assert_attributed(&worker)?;
         let upload = PresignUploadPayload {
             size: self.payload.size,
             filename: self.payload.filename.clone(),
@@ -103,7 +121,7 @@ impl<C: PresignAttributedClients> UsecaseAPI<PresignUploadResponse>
 
 #[cfg(test)]
 mod tests {
-    use domain::storage::StoragePrefix;
+    use domain::{storage::StoragePrefix, user::Role};
     use pkg::{
         auth::claims::{AuthClaims, Username},
         id::{TraceFlag, TraceId},
@@ -111,7 +129,10 @@ mod tests {
 
     use super::*;
     use crate::{
-        application::ports::clients::storage::{MockStorageClient, PresignedPut},
+        application::ports::{
+            clients::storage::{MockStorageClient, PresignedPut},
+            repository::user::MockUserRepository,
+        },
         infras::attribution::HmacAttribution,
     };
 
@@ -180,7 +201,40 @@ mod tests {
         payload(issued_at, mac)
     }
 
-    async fn exec(
+    struct Repos(MockUserRepository);
+
+    impl HasUser for Repos {
+        type User = MockUserRepository;
+        fn user(&self) -> &Self::User {
+            &self.0
+        }
+    }
+
+    /// `dash-worker`, with `role` and the expiry it is given (none: the default)
+    fn account(role: Role, ttl: Option<i64>) -> Repos {
+        let mut repo = MockUserRepository::new();
+        repo.expect_get()
+            .withf(|id| id.0 == "dash-worker")
+            .returning(move |_| {
+                Ok(User {
+                    username: Username("dash-worker".into()),
+                    activated_at: Some(Timestamp(1)),
+                    address: pkg::types::crypto::Eth0x::eth(
+                        "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266",
+                    )
+                    .unwrap(),
+                    created_at: Timestamp(1),
+                    last_login: None,
+                    role,
+                    models: vec![],
+                    attribution_ttl: ttl.map(pkg::types::time::Second),
+                })
+            });
+        Repos(repo)
+    }
+
+    async fn exec_as(
+        repos: Repos,
         storage: MockStorageClient,
         ctx: &Context,
         payload: PresignAttributedPayload,
@@ -189,9 +243,18 @@ mod tests {
             storage,
             signer: signer(),
         };
-        PresignAttributedSvc::new(&clients, ctx, payload, NOW)
+        PresignAttributedSvc::new(&repos, &clients, ctx, payload, NOW)
             .exec()
             .await
+    }
+
+    /// by a worker with the default expiry (5 minutes)
+    async fn exec(
+        storage: MockStorageClient,
+        ctx: &Context,
+        payload: PresignAttributedPayload,
+    ) -> Result<PresignUploadResponse, DomainError> {
+        exec_as(account(Role::Worker, None), storage, ctx, payload).await
     }
 
     fn storage_that_signs() -> MockStorageClient {
@@ -264,8 +327,34 @@ mod tests {
     #[tokio::test]
     async fn a_guest_cannot_use_it() {
         let guest = Context::guest(trace_id());
-        let result = exec(MockStorageClient::new(), &guest, proof(10)).await;
+        let repos = Repos(MockUserRepository::new());
+        let result = exec_as(repos, MockStorageClient::new(), &guest, proof(10)).await;
         assert!(matches!(result, Err(DomainError::NotAllowed(_))));
+    }
+
+    #[tokio::test]
+    async fn only_a_worker_may_upload_for_someone_else() {
+        // a creator, with a perfectly good proof of her own
+        let repos = account(Role::Creator, None);
+        let result = exec_as(repos, MockStorageClient::new(), &worker(), proof(10)).await;
+        assert!(matches!(result, Err(DomainError::NotAllowed(_))));
+    }
+
+    #[tokio::test]
+    async fn each_worker_is_taken_for_as_long_as_its_own_expiry() -> Result<(), DomainError> {
+        // an hour, for a worker of ours: a file that waited 40 minutes is still taken
+        let trusted = account(Role::Worker, Some(3_600));
+        exec_as(trusted, storage_that_signs(), &worker(), proof(40 * 60)).await?;
+        let trusted = account(Role::Worker, Some(3_600));
+        exec_as(trusted, storage_that_signs(), &worker(), proof(3_600)).await?;
+        let trusted = account(Role::Worker, Some(3_600));
+        let late = exec_as(trusted, MockStorageClient::new(), &worker(), proof(3_601)).await;
+        assert!(matches!(late, Err(DomainError::ValidationError(_))));
+        // the same file, from a worker with 5 minutes
+        let careful = account(Role::Worker, Some(300));
+        let result = exec_as(careful, MockStorageClient::new(), &worker(), proof(40 * 60)).await;
+        assert!(matches!(result, Err(DomainError::ValidationError(_))));
+        Ok(())
     }
 
     #[tokio::test]

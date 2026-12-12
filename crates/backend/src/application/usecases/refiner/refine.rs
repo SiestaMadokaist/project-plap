@@ -127,6 +127,7 @@ mod tests {
 
     fn running_command() -> CommandDomain {
         let task = Prepared {
+            output_stem: None,
             workflow: None,
             models: Default::default(),
             evaluated: Evaluated::new(Compiled("a scene".into())),

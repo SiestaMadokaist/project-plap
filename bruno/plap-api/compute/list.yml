@@ -1,0 +1,25 @@
+info:
+  name: List GPU instances
+  type: http
+  seq: 1
+
+http:
+  method: POST
+  url: "{{baseUrl}}/hq/compute/list"
+  body:
+    type: json
+    data: |-
+      {}
+  auth:
+    type: bearer
+    token: "{{token}}"
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  The GPU instances there are (not terminated): `{"instances": [{ip, id, is_spot, status, type}]}`. The ids the other calls take come from here.
+  For creators only, for now.

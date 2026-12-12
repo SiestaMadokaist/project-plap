@@ -1,0 +1,45 @@
+info:
+  name: Call inference
+  type: http
+  seq: 5
+
+http:
+  method: POST
+  url: "{{baseUrl}}/agents/command/push/call"
+  body:
+    type: json
+    data: |-
+      {
+        "tasks": [
+          {
+            "workflow": "portrait",
+            "models": { "image": "Diving-Anima_v9.0.safetensors" },
+            "evaluated": {
+              "original": "1girl, solo, on stage, playing piano",
+              "refined": null
+            },
+            "args": {
+              "tipe": "anima",
+              "height": 1008,
+              "width": 800,
+              "n": 1,
+              "step": 8,
+              "image_ref": null
+            }
+          }
+        ]
+      }
+  auth:
+    type: bearer
+    token: "{{token}}"
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  Send the tasks straight to the GPU server (`I2V_HOST`): no queue, no command, nothing to watch. The output arrives in the user's folder.
+  Same tasks and same checks as push-queue (any kind), and no `action_id` or `priority`. The whole batch is refused if one task fails the checks; a failure while sending leaves the earlier ones running.
+  Answer: `{prompt_ids}`, one per task.

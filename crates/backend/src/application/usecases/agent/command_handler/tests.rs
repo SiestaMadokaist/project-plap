@@ -93,6 +93,7 @@ fn clients(diffusion: MockDiffusionClient) -> Clients {
 
 fn command(tasks: usize) -> CommandDomain {
     let task = Prepared {
+        output_stem: None,
         workflow: Some(domain::storyboard::workflow::WorkflowName(
             "portrait".into(),
         )),

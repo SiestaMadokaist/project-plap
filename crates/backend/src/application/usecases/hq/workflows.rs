@@ -89,6 +89,8 @@ mod tests {
 
         fn alice() -> User {
             User {
+                role: domain::user::Role::Creator,
+                attribution_ttl: None,
                 username: Username("alice".into()),
                 activated_at: None,
                 address: Eth0x::eth("0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266").unwrap(),

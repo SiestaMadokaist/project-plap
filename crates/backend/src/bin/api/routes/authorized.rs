@@ -7,9 +7,10 @@ use backend::application::{
     usecases::{
         hq::{
             commands::{
-                cp_model::CPModelSvc, delete_command::DeleteCommand, inference::PushInferenceSvc,
-                list_command::ListCommand,
+                call::CallInferenceSvc, cp_model::CPModelSvc, delete_command::DeleteCommand,
+                list_command::ListCommand, queue::QueueInferenceSvc,
             },
+            compute::{control::InstanceControlSvc, list::InstanceListSvc, spawn::SpawnSvc},
             models::{list::GetListSvc, preview::PreviewSvc},
             uploads::{
                 dates::ListUploadDatesSvc, list::ListUploadsSvc, presign::PresignUploadSvc,
@@ -33,7 +34,7 @@ use pkg::{
     types::time::{Timestamp, TimestampMS},
 };
 
-use crate::http::app::{reply, AppState, Ctx, Payload, Reply};
+use crate::http::app::{reply, AppState, ClientIp, Ctx, Payload, Reply};
 
 pub fn router() -> Router<AppState> {
     use AuthorizedRoute as R;
@@ -44,10 +45,11 @@ pub fn router() -> Router<AppState> {
         .route(&R::UserModels.to_string(), post(user_models))
         .route(&R::ModelPreview.to_string(), post(model_preview))
         .route(&R::AgentModelCP.to_string(), post(agent_model_cp))
-        .route(
-            &R::AgentCommandGenerate.to_string(),
-            post(agent_command_generate),
-        )
+        .route(&R::CommandQueue.to_string(), post(command_queue))
+        .route(&R::CommandCall.to_string(), post(command_call))
+        .route(&R::ComputeList.to_string(), post(compute_list))
+        .route(&R::ComputeSpawn.to_string(), post(compute_spawn))
+        .route(&R::ComputeControl.to_string(), post(compute_control))
         .route(&R::CommandList.to_string(), post(command_list))
         .route(&R::CommandDelete.to_string(), post(command_delete))
         .route(&R::TemplateList.to_string(), post(template_list))
@@ -97,14 +99,10 @@ async fn agent_model_cp(State(app): State<AppState>, Payload(p): Payload) -> Rep
     )
 }
 
-async fn agent_command_generate(
-    State(app): State<AppState>,
-    Ctx(ctx): Ctx,
-    Payload(p): Payload,
-) -> Reply {
+async fn command_queue(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
     let clients = app.clients.start(&ctx);
     reply(
-        PushInferenceSvc::new(
+        QueueInferenceSvc::new(
             app.repos.as_ref(),
             &clients,
             &ctx,
@@ -113,6 +111,58 @@ async fn agent_command_generate(
         )
         .exec()
         .await,
+    )
+}
+
+async fn command_call(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(
+        CallInferenceSvc::new(
+            app.repos.as_ref(),
+            &clients,
+            &ctx,
+            p.try_into()?,
+            Timestamp::now(),
+        )
+        .exec()
+        .await,
+    )
+}
+
+async fn compute_list(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(
+        InstanceListSvc::new(app.repos.as_ref(), &clients, &ctx, p.try_into()?)
+            .exec()
+            .await,
+    )
+}
+
+async fn compute_spawn(
+    State(app): State<AppState>,
+    Ctx(ctx): Ctx,
+    ClientIp(ip): ClientIp,
+    Payload(p): Payload,
+) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(
+        SpawnSvc::new(app.repos.as_ref(), &clients, &ctx, p.try_into()?, ip)
+            .exec()
+            .await,
+    )
+}
+
+async fn compute_control(
+    State(app): State<AppState>,
+    Ctx(ctx): Ctx,
+    ClientIp(ip): ClientIp,
+    Payload(p): Payload,
+) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(
+        InstanceControlSvc::new(app.repos.as_ref(), &clients, &ctx, p.try_into()?, ip)
+            .exec()
+            .await,
     )
 }
 
@@ -219,9 +269,15 @@ async fn upload_presign_attributed(
     let payload: PresignAttributedPayload = p.try_into()?;
     // whose folder it goes to, and so whose room: the usecase checks the proof for it
     let username = payload.username.clone();
-    let signed = PresignAttributedSvc::new(&clients, &ctx, payload, TimestampMS::now())
-        .exec()
-        .await;
+    let signed = PresignAttributedSvc::new(
+        app.repos.as_ref(),
+        &clients,
+        &ctx,
+        payload,
+        TimestampMS::now(),
+    )
+    .exec()
+    .await;
     announce(&app, &ctx, &username, &signed).await;
     reply(signed)
 }

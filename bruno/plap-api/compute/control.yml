@@ -1,0 +1,29 @@
+info:
+  name: Control a GPU instance
+  type: http
+  seq: 3
+
+http:
+  method: POST
+  url: "{{baseUrl}}/hq/compute/control"
+  body:
+    type: json
+    data: |-
+      {
+        "instance_id": "i-0123456789abcdef0",
+        "command": "start"
+      }
+  auth:
+    type: bearer
+    token: "{{token}}"
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  command: start | stop | reboot | terminate, on one of the instances `list` gave.
+  start and reboot let your current address in the firewall first (refused with 400 if it can't be read); stop and terminate don't need it.
+  stop is not for spot instances. For creators only, for now.

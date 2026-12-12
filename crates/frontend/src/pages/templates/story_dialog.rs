@@ -1,9 +1,14 @@
-//! "Save as": keeps a copy of the open storyline under another theme, name or kind.
+//! The dialog that names a storyline: "Save as" keeps a copy of the open one, "New" starts
+//! a blank one. Either way it asks for a theme (an existing one, or a new one), a name
+//! and a kind.
 
 use domain::storyboard::{storyline::StorylineType, workflow::KindedName};
 use leptos::prelude::*;
 
-use super::{library::Library, Doc};
+use super::{
+    library::{new_id, Library},
+    Doc,
+};
 
 /// The value of the theme dropdown's entry for a theme that doesn't exist yet. No theme can
 /// be called that: they are letters, digits, `_` and `-`.
@@ -16,6 +21,16 @@ fn base_of(name: &KindedName) -> String {
         .map_or(name.0.clone(), |(base, _)| base.to_string())
 }
 
+/// What is typed into a theme or name box, made into what they are made of: lowercase, and
+/// `-` for a space.
+fn normalized(typed: &str) -> String {
+    typed
+        .chars()
+        .map(|c| if c == ' ' { '-' } else { c })
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
 fn kind_label(tipe: StorylineType) -> &'static str {
     match tipe {
         StorylineType::T2I => "t2i",
@@ -23,24 +38,47 @@ fn kind_label(tipe: StorylineType) -> &'static str {
     }
 }
 
-/// Opens when `open` is set, with the fields starting from the open storyline's.
+/// Opens when `open` is set. With a `doc` it saves a copy of that storyline, starting from its
+/// theme, name and kind; without one it starts a blank storyline.
 #[component]
-pub(super) fn SaveAs(doc: RwSignal<Doc>, library: Library, open: RwSignal<bool>) -> impl IntoView {
+pub(super) fn StoryDialog(
+    doc: Option<RwSignal<Doc>>,
+    library: Library,
+    open: RwSignal<bool>,
+) -> impl IntoView {
     view! {
         <Show when=move || open.get()>
-            <SaveAsForm doc library open />
+            <StoryDialogForm doc library open />
         </Show>
     }
 }
 
 #[component]
-fn SaveAsForm(doc: RwSignal<Doc>, library: Library, open: RwSignal<bool>) -> impl IntoView {
-    let (current, current_tipe) =
-        doc.with_untracked(|d| (d.storyline.id.clone(), d.storyline.tipe));
-    let theme = RwSignal::new(current.theme.0.clone());
+fn StoryDialogForm(
+    doc: Option<RwSignal<Doc>>,
+    library: Library,
+    open: RwSignal<bool>,
+) -> impl IntoView {
+    let source = doc.map(|doc| doc.with_untracked(|d| (d.storyline.id.clone(), d.storyline.tipe)));
+    let current_tipe = source.as_ref().map(|(_, tipe)| *tipe);
+    let themes = untrack(|| library.themes());
+    // the theme of the open storyline or the one on show, else the first; a new one if
+    // there is none yet
+    let first_theme = source
+        .as_ref()
+        .map(|(id, _)| id.theme.clone())
+        .or_else(|| untrack(|| library.theme.get()))
+        .or_else(|| themes.first().cloned())
+        .map_or(NEW_THEME.to_string(), |theme| theme.0);
+    let theme = RwSignal::new(first_theme);
     let new_theme = RwSignal::new(String::new());
-    let name = RwSignal::new(base_of(&current.name));
-    let tipe = RwSignal::new(current_tipe);
+    let name = RwSignal::new(
+        source
+            .as_ref()
+            .map(|(id, _)| base_of(&id.name))
+            .unwrap_or_default(),
+    );
+    let tipe = RwSignal::new(current_tipe.unwrap_or(StorylineType::T2I));
     let error = RwSignal::new(None::<String>);
 
     let name_input = NodeRef::<leptos::html::Input>::new();
@@ -52,13 +90,29 @@ fn SaveAsForm(doc: RwSignal<Doc>, library: Library, open: RwSignal<bool>) -> imp
         }
     });
 
-    let submit = move || {
-        let theme = match theme.get_untracked() {
-            chosen if chosen == NEW_THEME => new_theme.get_untracked(),
+    // `theme/name` as typed so far
+    let typed = move || {
+        let theme = match theme.get() {
+            chosen if chosen == NEW_THEME => new_theme.get(),
             chosen => chosen,
         };
-        let input = format!("{}/{}", theme.trim(), name.get_untracked().trim());
-        match library.save_as(doc, &input, tipe.get_untracked()) {
+        format!("{}/{}", theme.trim(), name.get().trim())
+    };
+    // what it would be called, or what is wrong with it. Nothing is said before a name is typed.
+    let preview = move || {
+        if name.with(|n| n.trim().is_empty()) {
+            return None;
+        }
+        Some(new_id(&typed(), None, tipe.get()))
+    };
+
+    let submit = move || {
+        let input = typed();
+        let outcome = match doc {
+            Some(doc) => library.save_as(doc, &input, tipe.get_untracked()),
+            None => library.create(&input, tipe.get_untracked()),
+        };
+        match outcome {
             Ok(()) => open.set(false),
             Err(problem) => error.set(Some(problem)),
         }
@@ -71,19 +125,24 @@ fn SaveAsForm(doc: RwSignal<Doc>, library: Library, open: RwSignal<bool>) -> imp
         }
         _ => {}
     };
-    let converts = move || tipe.get() != current_tipe;
+    let converts = move || current_tipe.is_some_and(|current| current != tipe.get());
+    let title = if doc.is_some() {
+        "Save as"
+    } else {
+        "New storyline"
+    };
 
     view! {
         <div class="modal-scrim" on:click=move |_| open.set(false)>
             <div
                 class="saveas"
                 role="dialog"
-                aria-label="Save as"
+                aria-label=title
                 on:click=|ev| ev.stop_propagation()
                 on:keydown=on_key
             >
                 <div class="modal-head">
-                    <span class="modal-title">"Save as"</span>
+                    <span class="modal-title">{title}</span>
                     <button class="ghost-btn" title="Close (Esc)" on:click=move |_| open.set(false)>
                         "✕"
                     </button>
@@ -96,22 +155,18 @@ fn SaveAsForm(doc: RwSignal<Doc>, library: Library, open: RwSignal<bool>) -> imp
                         class="panel-input"
                         on:change=move |ev| theme.set(event_target_value(&ev))
                     >
-                        <For
-                            each=move || library.themes()
-                            key=|theme| theme.clone()
-                            children=move |option| {
+                        {themes
+                            .into_iter()
+                            .map(|option| {
                                 let this = option.0.clone();
                                 let label = option.0.clone();
                                 view! {
-                                    <option
-                                        value=option.0
-                                        prop:selected=move || theme.get() == this
-                                    >
+                                    <option value=option.0 prop:selected=move || theme.get() == this>
                                         {label}
                                     </option>
                                 }
-                            }
-                        />
+                            })
+                            .collect_view()}
                         <option value=NEW_THEME prop:selected=move || theme.get() == NEW_THEME>
                             "+ new theme…"
                         </option>
@@ -121,7 +176,7 @@ fn SaveAsForm(doc: RwSignal<Doc>, library: Library, open: RwSignal<bool>) -> imp
                             class="panel-input"
                             placeholder="new theme"
                             prop:value=move || new_theme.get()
-                            on:input=move |ev| new_theme.set(event_target_value(&ev))
+                            on:input=move |ev| new_theme.set(normalized(&event_target_value(&ev)))
                         />
                     </Show>
 
@@ -130,7 +185,7 @@ fn SaveAsForm(doc: RwSignal<Doc>, library: Library, open: RwSignal<bool>) -> imp
                         class="panel-input"
                         node_ref=name_input
                         prop:value=move || name.get()
-                        on:input=move |ev| name.set(event_target_value(&ev))
+                        on:input=move |ev| name.set(normalized(&event_target_value(&ev)))
                     />
 
                     <label class="field-label">"Kind"</label>
@@ -170,16 +225,37 @@ fn SaveAsForm(doc: RwSignal<Doc>, library: Library, open: RwSignal<bool>) -> imp
                             })
                     }}
 
+                    {move || {
+                        preview()
+                            .map(|made| match made {
+                                Ok(id) => view! { <p class="muted">"→ " {id.to_string()}</p> }.into_any(),
+                                Err(why) => view! { <p class="auth-error">{why}</p> }.into_any(),
+                            })
+                    }}
+
                     <div class="saveas-actions">
                         <button class="ghost-btn" on:click=move |_| open.set(false)>
                             "Cancel"
                         </button>
                         <button class="ghost-btn" on:click=move |_| submit()>
-                            "Save"
+                            {if doc.is_some() { "Save" } else { "Create" }}
                         </button>
                     </div>
                 </div>
             </div>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalized;
+
+    #[test]
+    fn typing_is_made_lowercase_with_dashes_for_spaces() {
+        assert_eq!(normalized("Beach Day"), "beach-day");
+        assert_eq!(normalized("v1_ok-2"), "v1_ok-2");
+        // anything else is left for the rules to refuse, not silently dropped
+        assert_eq!(normalized("a/b."), "a/b.");
     }
 }

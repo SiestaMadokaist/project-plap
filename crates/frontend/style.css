@@ -1256,3 +1256,11 @@ body {
   gap: 8px;
   margin-top: 8px;
 }
+
+/* Queue and Call, side by side */
+.generate-row {
+  display: flex;
+  flex-direction: row;
+  gap: 8px;
+  align-items: center;
+}
