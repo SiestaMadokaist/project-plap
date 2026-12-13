@@ -8,6 +8,7 @@ use domain::{
 };
 use pkg::comfy::workflow::template::{WorkflowFile, WorkflowMeta};
 
+pub mod cache;
 pub mod list;
 pub mod meta;
 

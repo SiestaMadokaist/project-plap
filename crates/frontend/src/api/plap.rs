@@ -229,12 +229,12 @@ impl PlapApi {
         }
     }
 
-    /// Queue one scene of `storyline` as a command, for the worker to run.
+    /// Queue scenes of `storyline` as one command, for the worker to run in order.
     pub async fn queue(
         &self,
         storyline: &StorylineId,
         tipe: StorylineType,
-        task: Prepared,
+        tasks: Vec<Prepared>,
     ) -> Result<QueueInferenceResponse, DomainError> {
         let now = js_sys::Date::now() as u64;
         // unique per request, so generating a scene again queues another command
@@ -244,7 +244,7 @@ impl PlapApi {
         ));
         let payload = QueueInferencePayload {
             action_id,
-            tasks: vec![task],
+            tasks,
             priority: now,
         };
         let url = self.host_for(tipe).e("/agents/command/push/queue");

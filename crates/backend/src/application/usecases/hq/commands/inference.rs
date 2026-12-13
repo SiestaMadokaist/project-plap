@@ -1,8 +1,6 @@
 //! What queueing a batch and calling it have in common: the user, and the checks every task passes
 //! before anything is queued or sent.
 
-use std::collections::HashMap;
-
 use domain::{
     ctx::Context,
     errors::DomainError,
@@ -21,14 +19,15 @@ use crate::application::{
         },
         repository::{container::HasUser, user::UserRepository},
     },
-    usecases::hq::workflows::{assert_models, parse_workflow, workflow_path},
+    usecases::hq::workflows::{assert_models, cache::HasWorkflowCache, workflow_path},
 };
 
 trait_clients!(
     InferenceChecks,
     HasModelStorage,
     HasOutputStorage,
-    HasAttributionSigner
+    HasAttributionSigner,
+    HasWorkflowCache
 );
 
 /// the logged-in user
@@ -67,18 +66,6 @@ fn assert_own_image<C: InferenceChecks>(clients: &C, task: &Prepared) -> Result<
     Ok(())
 }
 
-async fn read_workflow<C: InferenceChecks>(
-    clients: &C,
-    path: &StoragePath,
-) -> Result<WorkflowFile, DomainError> {
-    let json = clients
-        .model_storage()
-        .read(path)
-        .await
-        .inspect_err(|_| tracing::error!("failed to read {path}"))?;
-    parse_workflow(path, &json)
-}
-
 /// Checks every task, each against the kind of its own arguments: its image is ours, it names a
 /// workflow of its kind, and it picks, for every model slot of that workflow, one of the user's
 /// models that fits it. Nothing is queued or sent before all of them pass.
@@ -107,18 +94,15 @@ pub async fn check_tasks<C: InferenceChecks>(
             task.workflow.as_ref(),
         )?);
     }
-    // each workflow is read once, however many tasks use it
-    let mut workflows: HashMap<StoragePath, WorkflowFile> = HashMap::new();
+    // all are read before any task is checked against its own
+    let mut workflows = Vec::new();
     for path in &paths {
-        if !workflows.contains_key(path) {
-            let workflow = read_workflow(clients, path).await?;
-            workflows.insert(path.clone(), workflow);
-        }
+        let cache = clients.workflow_cache();
+        workflows.push(cache.load(clients.model_storage(), path).await?);
     }
     let signer = clients.attribution_signer();
     let mut checked = Vec::new();
-    for (task, path) in tasks.iter().zip(&paths) {
-        let workflow = workflows[path].clone();
+    for (task, workflow) in tasks.iter().zip(workflows) {
         assert_models(user, &workflow.meta, &task.models)?;
         let mut task = task.clone();
         task.output_stem = match task.args {
@@ -162,6 +146,7 @@ pub mod fixtures {
             container::HasDiffusion, diffusions::DiffusionClient, diffusions::MockDiffusionClient,
             storage::MockStorageClient,
         },
+        application::usecases::hq::workflows::cache::WorkflowCache,
         infras::attribution::HmacAttribution,
     };
 
@@ -185,6 +170,7 @@ pub mod fixtures {
         pub model: MockStorageClient,
         pub output: MockStorageClient,
         pub signer: HmacAttribution,
+        pub workflows: WorkflowCache,
     }
 
     impl Clients {
@@ -209,6 +195,7 @@ pub mod fixtures {
                 model: MockStorageClient::new(),
                 output: MockStorageClient::new(),
                 signer: signer(),
+                workflows: WorkflowCache::default(),
             }
         }
 
@@ -237,6 +224,12 @@ pub mod fixtures {
         type OutputStorage = MockStorageClient;
         fn output_storage(&self) -> &Self::OutputStorage {
             &self.output
+        }
+    }
+
+    impl HasWorkflowCache for Clients {
+        fn workflow_cache(&self) -> &WorkflowCache {
+            &self.workflows
         }
     }
 
@@ -402,6 +395,34 @@ mod tests {
             assert!(refused(result), "{image:?}");
         }
         assert!(refused(check(&clients, vec![]).await));
+    }
+
+    #[tokio::test]
+    async fn a_workflow_is_read_once_however_many_requests_use_it() -> Result<(), DomainError> {
+        let mut clients = Clients::unused();
+        clients
+            .model
+            .expect_read()
+            .once()
+            .returning(|_| Ok(T2I_SAMPLE.into()));
+        let task = t2i_task("anima.safetensors");
+        check(&clients, vec![task.clone(), task.clone()]).await?;
+        check(&clients, vec![task]).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_workflow_that_failed_to_load_is_read_again() {
+        let mut clients = Clients::unused();
+        clients
+            .model
+            .expect_read()
+            .times(2)
+            .returning(|_| Err(DomainError::NotFound));
+        for _ in 0..2 {
+            let result = check(&clients, vec![t2i_task("anima.safetensors")]).await;
+            assert!(matches!(result, Err(DomainError::NotFound)));
+        }
     }
 
     #[tokio::test]

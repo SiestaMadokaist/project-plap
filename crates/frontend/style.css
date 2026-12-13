@@ -650,6 +650,82 @@ body {
   align-items: end;
 }
 
+/* queue a run of scenes: label, two-handled slider, button */
+.queue-range {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.queue-range .field-label {
+  min-width: 9em;
+}
+
+.range-slider {
+  --thumb: 16px;
+  position: relative;
+  flex: 1;
+  height: var(--thumb);
+}
+
+.range-track,
+.range-fill {
+  position: absolute;
+  top: 6px;
+  height: 4px;
+  border-radius: 2px;
+}
+
+.range-track {
+  left: 0;
+  right: 0;
+  background: var(--border);
+}
+
+/* from one handle's centre to the other's */
+.range-fill {
+  left: calc(var(--thumb) / 2 + (100% - var(--thumb)) * var(--from));
+  right: calc(var(--thumb) / 2 + (100% - var(--thumb)) * (1 - var(--to)));
+  background: var(--accent);
+}
+
+.range-slider input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  margin: 0;
+  appearance: none;
+  background: none;
+  pointer-events: none;
+}
+
+.range-slider input.on-top {
+  z-index: 1;
+}
+
+.range-slider input::-webkit-slider-thumb {
+  width: var(--thumb);
+  height: var(--thumb);
+  border: 2px solid var(--text);
+  border-radius: 50%;
+  appearance: none;
+  background: var(--accent);
+  cursor: grab;
+  pointer-events: auto;
+}
+
+.range-slider input::-moz-range-thumb {
+  box-sizing: border-box;
+  width: var(--thumb);
+  height: var(--thumb);
+  border: 2px solid var(--text);
+  border-radius: 50%;
+  background: var(--accent);
+  cursor: grab;
+  pointer-events: auto;
+}
+
 /* i2v size: the slider takes what the button leaves */
 .mp-row {
   display: flex;

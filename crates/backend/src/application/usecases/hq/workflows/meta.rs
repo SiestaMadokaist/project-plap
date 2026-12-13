@@ -2,13 +2,10 @@ use domain::errors::DomainError;
 use dto::resources::workflows::{WorkflowMetaPayload, WorkflowMetaResponse};
 use pkg::macros::trait_clients;
 
-use super::parse_workflow;
-use crate::application::ports::{
-    clients::{container::HasModelStorage, storage::StorageClient},
-    usecase::UsecaseAPI,
-};
+use super::cache::HasWorkflowCache;
+use crate::application::ports::{clients::container::HasModelStorage, usecase::UsecaseAPI};
 
-trait_clients!(WorkflowMetaClients, HasModelStorage);
+trait_clients!(WorkflowMetaClients, HasModelStorage, HasWorkflowCache);
 
 /// The meta of one workflow: its label and the model slots a task has to pick for.
 pub struct WorkflowMetaSvc<'a, C: WorkflowMetaClients> {
@@ -26,21 +23,30 @@ impl<C: WorkflowMetaClients> UsecaseAPI<WorkflowMetaResponse> for WorkflowMetaSv
     async fn exec(&self) -> Result<WorkflowMetaResponse, DomainError> {
         // the path is built from the kind and the validated name: no other file can be read
         let path = self.payload.name.path(self.payload.kind);
-        let json = self.clients.model_storage().read(&path).await?;
-        Ok(WorkflowMetaResponse(parse_workflow(&path, &json)?.meta))
+        let cache = self.clients.workflow_cache();
+        let workflow = cache.load(self.clients.model_storage(), &path).await?;
+        Ok(WorkflowMetaResponse(workflow.meta))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::ports::clients::storage::MockStorageClient;
+    use crate::application::{
+        ports::clients::storage::MockStorageClient, usecases::hq::workflows::cache::WorkflowCache,
+    };
 
     const LTX_SAMPLE: &str = include_str!(
         "../../../../../../../samples/inputs/jsons/infras/comfyui/workflows/i2v-ltx.json"
     );
 
-    struct Clients(MockStorageClient);
+    struct Clients(MockStorageClient, WorkflowCache);
+
+    impl HasWorkflowCache for Clients {
+        fn workflow_cache(&self) -> &WorkflowCache {
+            &self.1
+        }
+    }
 
     impl HasModelStorage for Clients {
         type ModelStorage = MockStorageClient;
@@ -56,7 +62,7 @@ mod tests {
     ) -> Result<WorkflowMetaResponse, DomainError> {
         let payload = serde_json::from_value(serde_json::json!({"kind": kind, "name": name}))
             .map_err(|e| DomainError::ValidationError(e.to_string()))?;
-        WorkflowMetaSvc::new(&Clients(storage), payload)
+        WorkflowMetaSvc::new(&Clients(storage, WorkflowCache::default()), payload)
             .exec()
             .await
     }

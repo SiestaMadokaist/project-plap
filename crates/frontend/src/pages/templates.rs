@@ -47,7 +47,7 @@ use web_sys::HtmlElement;
 
 use self::{
     args::ArgsInput,
-    generate::{generate_scene, GenerateButton, Generation, Route},
+    generate::{generate_scene, GenerateButton, Generation, QueueRange, Route},
     image::ImageState,
     image::SceneImage,
     library::Library,
@@ -521,7 +521,6 @@ fn SceneRow(
     api: StoredValue<WorkerApi>,
     uploads: StoredValue<UploadApi>,
     plap: StoredValue<PlapApi>,
-    library: Library,
 ) -> impl IntoView {
     // only image-to-video scenes have a source image
     let has_image = doc.with_untracked(|d| {
@@ -626,37 +625,35 @@ fn SceneRow(
         }
     };
 
-    // Ctrl+Enter queues from anywhere in the scene, Ctrl+Shift+Enter calls
+    // from anywhere in the scene: Ctrl+Enter queues, Ctrl+` (the ~ key) calls,
+    // Ctrl+Space refines
     let on_scene_key = move |ev: leptos::ev::KeyboardEvent| {
-        if !ev.ctrl_key() || ev.alt_key() || ev.key() != "Enter" {
-            return;
-        }
-        ev.prevent_default();
-        // a number box only commits when it loses focus
-        let focused: HtmlElement = event_target(&ev);
-        // neither call fails for an element that has focus
-        let _ = focused.blur();
-        let _ = focused.focus();
-        generate(if ev.shift_key() {
-            Route::Call
-        } else {
-            Route::Queue
-        });
-    };
-
-    // Ctrl+S saves the storyline, Ctrl+Space refines this scene
-    let on_shortcut = move |ev: leptos::ev::KeyboardEvent| {
         if !ev.ctrl_key() || ev.alt_key() {
             return;
         }
-        if ev.key().eq_ignore_ascii_case("s") {
-            // instead of the browser's "save page"
-            ev.prevent_default();
+        // the page saves; this scene first catches up with its debounced edits
+        if is_save_key(&ev) {
             sync_and_evaluate();
-            library.save(doc);
-        } else if ev.code() == "Space" {
-            ev.prevent_default();
-            refine();
+            return;
+        }
+        // by physical key: "Backquote" is both ` and ~
+        let route = match ev.code().as_str() {
+            "Enter" | "NumpadEnter" if !ev.shift_key() => Some(Route::Queue),
+            "Backquote" => Some(Route::Call),
+            "Space" => None,
+            _ => return,
+        };
+        ev.prevent_default();
+        // holding the keys down sends once
+        if ev.repeat() {
+            return;
+        }
+        match route {
+            Some(route) => {
+                commit_focused(&ev);
+                generate(route);
+            }
+            None => refine(),
         }
     };
 
@@ -781,7 +778,6 @@ fn SceneRow(
                         class="panel-input tpl-textarea tpl-raw"
                         prop:value=content
                         on:input=on_content
-                        on:keydown=on_shortcut
                     ></textarea>
 
                     {move || error().map(|e| view! { <p class="auth-error">{e}</p> })}
@@ -797,7 +793,8 @@ fn SceneRow(
                     <textarea
                         class="panel-input tpl-textarea"
                         placeholder="optional, evaluate first"
-                        disabled=move || refining.get() || evaluated.get().is_none()
+                        readonly=move || refining.get()
+                        disabled=move || evaluated.get().is_none()
                         prop:value=refined
                         on:input=on_refined_input
                         on:click=on_refined_click
@@ -817,6 +814,19 @@ fn SceneRow(
             </button>
         </li>
     }
+}
+
+fn is_save_key(ev: &leptos::ev::KeyboardEvent) -> bool {
+    ev.key().eq_ignore_ascii_case("s")
+}
+
+/// Makes the focused field commit what was typed: a number box only does when it
+/// loses focus.
+fn commit_focused(ev: &leptos::ev::KeyboardEvent) {
+    let focused: HtmlElement = event_target(ev);
+    // neither call fails for an element that has focus
+    let _ = focused.blur();
+    let _ = focused.focus();
 }
 
 /// The selected storyline as a list of its drafts.
@@ -849,6 +859,21 @@ fn StorylineView(
 
     let on_add = move |_| doc.update(|d| d.push(blank_draft(tipe)));
     let save_as_open = RwSignal::new(false);
+
+    // Ctrl+S saves from anywhere on the page
+    let save_key = window_event_listener(leptos::ev::keydown, move |ev| {
+        if !ev.ctrl_key() || ev.alt_key() || !is_save_key(&ev) {
+            return;
+        }
+        // instead of the browser's "save page"
+        ev.prevent_default();
+        // the dialog has its own Save
+        if !save_as_open.get_untracked() {
+            commit_focused(&ev);
+            library.save(doc);
+        }
+    });
+    on_cleanup(move || save_key.remove());
 
     view! {
         <section class="panel template-panel" data-tipe=tipe_label(tipe).to_lowercase()>
@@ -896,12 +921,13 @@ fn StorylineView(
                             "+ Add scene"
                         </button>
                     </div>
+                    <QueueRange doc plap />
                     <ul class="item-list tpl-inference-list">
                         <For
                             each=move || doc.with(|d| d.keys.clone())
                             key=|scene| *scene
                             children=move |scene| {
-                                view! { <SceneRow doc scene dragging api uploads plap library /> }
+                                view! { <SceneRow doc scene dragging api uploads plap /> }
                             }
                         />
                     </ul>

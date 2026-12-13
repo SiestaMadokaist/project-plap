@@ -190,7 +190,7 @@ pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView
 
     // ← and → move through the files, Space plays the video and R refreshes, unless a box
     // is using the keys
-    window_event_listener(leptos::ev::keydown, move |ev| {
+    let keys = window_event_listener(leptos::ev::keydown, move |ev| {
         if typing(&ev) || ev.ctrl_key() || ev.alt_key() || ev.meta_key() {
             return;
         }
@@ -225,6 +225,7 @@ pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView
         ev.prevent_default();
         go(to);
     });
+    on_cleanup(move || keys.remove());
 
     let on_date = move |ev: leptos::ev::Event| {
         if let Ok(date) = event_target_value(&ev).parse::<NaiveDate>() {

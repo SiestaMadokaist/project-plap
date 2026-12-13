@@ -274,11 +274,12 @@ pub(super) fn SceneImage(
 #[component]
 fn ImageModal(source: String, open: RwSignal<bool>) -> impl IntoView {
     // removed together with the modal
-    window_event_listener(leptos::ev::keydown, move |ev| {
+    let esc = window_event_listener(leptos::ev::keydown, move |ev| {
         if ev.key() == "Escape" {
             open.set(false);
         }
     });
+    on_cleanup(move || esc.remove());
 
     view! {
         <div class="lightbox" on:click=move |_| open.set(false)>

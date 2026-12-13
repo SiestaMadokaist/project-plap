@@ -12,7 +12,10 @@ use backend::{
             },
             diffusions::DiffusionClient,
         },
-        usecases::translations::traits::ClientCtx,
+        usecases::{
+            hq::workflows::cache::{HasWorkflowCache, WorkflowCache},
+            translations::traits::ClientCtx,
+        },
     },
     infras::{
         attribution::HmacAttribution, authorizer::client::EthAuth, diffusions::comfyui::ComfyUI,
@@ -32,6 +35,7 @@ struct StaticClients {
     attribution: HmacAttribution,
     push: ApiGatewayPush,
     compute: PlapEc2,
+    workflows: WorkflowCache,
 }
 
 pub struct ApiClients<'a, C: ClientCtx> {
@@ -56,6 +60,7 @@ impl StaticClients {
 
     pub fn new(env: &ApiEnv, config: &SdkConfig) -> Self {
         Self {
+            workflows: WorkflowCache::default(),
             output_storage: S3Storage::new(
                 config.clone(),
                 env.output_region
@@ -177,6 +182,12 @@ impl<A: ClientCtx> HasModelStorage for ApiClients<'_, A> {
     type ModelStorage = S3Storage;
     fn model_storage(&self) -> &Self::ModelStorage {
         &self.statics.model_storage
+    }
+}
+
+impl<A: ClientCtx> HasWorkflowCache for ApiClients<'_, A> {
+    fn workflow_cache(&self) -> &WorkflowCache {
+        &self.statics.workflows
     }
 }
 

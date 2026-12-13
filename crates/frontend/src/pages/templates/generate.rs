@@ -8,10 +8,16 @@ use domain::{
     },
 };
 use leptos::prelude::*;
-use pkg::comfy::workflow::template::ModelSlot;
+use pkg::{
+    comfy::workflow::template::ModelSlot,
+    types::{
+        range::RangeSlice,
+        unit::{Index1, INDEX_FIRST},
+    },
+};
 
 use super::Doc;
-use crate::api::plap::PlapApi;
+use crate::{api::plap::PlapApi, components::range_slider::RangeSlider};
 
 /// How the last request to generate a scene went.
 #[derive(Clone)]
@@ -41,6 +47,40 @@ impl Doc {
                 self.generations.insert(key, failed);
                 None
             }
+        }
+    }
+
+    /// Marks the scenes in `range` as being sent and returns their tasks, in
+    /// order. All or none: the first scene that isn't ready is the error.
+    fn start_queue(&mut self, range: RangeSlice) -> Result<Vec<(usize, Prepared)>, String> {
+        let keys = range
+            .slice(self.keys.clone())
+            .map_err(|_| "Those scenes aren't there any more".to_string())?;
+        let mut tasks = Vec::with_capacity(keys.len());
+        for (number, key) in (range.from().0..).zip(keys) {
+            if matches!(self.generations.get(&key), Some(Generation::Sending)) {
+                return Err(format!("Scene #{number} is already being sent"));
+            }
+            // picks up edits still waiting on the debounce, and storyline params
+            self.evaluate(key);
+            if let Some(error) = self.errors.get(&key) {
+                return Err(format!("Scene #{number}: {error}"));
+            }
+            let task = self
+                .prepare(key)
+                .map_err(|reason| format!("Scene #{number}: {reason}"))?;
+            tasks.push((key, task));
+        }
+        for (key, _) in &tasks {
+            self.generations.insert(*key, Generation::Sending);
+        }
+        Ok(tasks)
+    }
+
+    /// Records how sending scene `key` went, unless it has been deleted.
+    fn finish_generate(&mut self, key: usize, outcome: Generation) {
+        if self.scene(key).is_some() {
+            self.generations.insert(key, outcome);
         }
     }
 
@@ -101,7 +141,7 @@ pub(super) async fn generate_scene(doc: RwSignal<Doc>, api: PlapApi, key: usize,
         return;
     };
     let outcome = match route {
-        Route::Queue => match api.queue(&storyline, tipe, task).await {
+        Route::Queue => match api.queue(&storyline, tipe, vec![task]).await {
             Ok(response) => Generation::Queued(response.command.action_id),
             Err(e) => Generation::Failed(format!("Failed to queue: {e}")),
         },
@@ -110,11 +150,114 @@ pub(super) async fn generate_scene(doc: RwSignal<Doc>, api: PlapApi, key: usize,
             Err(e) => Generation::Failed(format!("Failed to send: {e}")),
         },
     };
+    doc.try_update(|d| d.finish_generate(key, outcome));
+}
+
+/// Queues the scenes in `range` as one command, and says how it went in `note`.
+/// Safe to outlive the page.
+async fn queue_scenes(
+    doc: RwSignal<Doc>,
+    api: PlapApi,
+    range: RangeSlice,
+    note: RwSignal<Option<Result<String, String>>>,
+) {
+    let Some(started) = doc.try_update(|d| {
+        let tasks = d.start_queue(range)?;
+        Ok::<_, String>((d.storyline.id.clone(), d.storyline.tipe, tasks))
+    }) else {
+        return;
+    };
+    let (storyline, tipe, tasks) = match started {
+        Ok(started) => started,
+        Err(reason) => {
+            note.try_set(Some(Err(reason)));
+            return;
+        }
+    };
+    note.try_set(None);
+    let (keys, tasks): (Vec<usize>, Vec<Prepared>) = tasks.into_iter().unzip();
+    let count = keys.len();
+    let outcome = match api.queue(&storyline, tipe, tasks).await {
+        Ok(response) => Generation::Queued(response.command.action_id),
+        Err(e) => Generation::Failed(format!("Failed to queue: {e}")),
+    };
+    note.try_set(Some(match &outcome {
+        Generation::Failed(e) => Err(e.clone()),
+        _ => Ok(format!("Queued {count} as one command")),
+    }));
     doc.try_update(|d| {
-        if d.scene(key).is_some() {
-            d.generations.insert(key, outcome);
+        for key in keys {
+            d.finish_generate(key, outcome.clone());
         }
     });
+}
+
+/// Picks a run of scenes with one slider, and queues them together.
+#[component]
+pub(super) fn QueueRange(doc: RwSignal<Doc>, plap: StoredValue<PlapApi>) -> impl IntoView {
+    let count = Memo::new(move |_| doc.with(|d| i32::try_from(d.keys.len()).unwrap_or(i32::MAX)));
+    // `None` until the slider is touched: every scene
+    let picked = RwSignal::new(None::<RangeSlice>);
+    let range = Signal::derive(move || {
+        let last = Index1(count.get().max(INDEX_FIRST.0));
+        match picked.get() {
+            // scenes may have been deleted since it was picked
+            Some(r) => RangeSlice::new(r.from().min(last), r.to().min(last)),
+            None => RangeSlice::new(INDEX_FIRST, last),
+        }
+    });
+    let note = RwSignal::new(None::<Result<String, String>>);
+    let sending = move || {
+        doc.with(|d| {
+            d.generations
+                .values()
+                .any(|g| matches!(g, Generation::Sending))
+        })
+    };
+
+    let label = move || {
+        let (from, to) = (range.get().from().0, range.get().to().0);
+        if from == to {
+            format!("Scene #{from}")
+        } else {
+            format!("Scenes #{from}–#{to}")
+        }
+    };
+    let on_queue = move |_| {
+        leptos::task::spawn_local(queue_scenes(
+            doc,
+            plap.get_value(),
+            range.get_untracked(),
+            note,
+        ));
+    };
+
+    view! {
+        // nothing to pick from with a single scene
+        <Show when=move || { count.get() > 1 }>
+            <div class="queue-range">
+                <span class="field-label">{label}</span>
+                <RangeSlider
+                    max=count.into()
+                    value=range
+                    on_change=Callback::new(move |r| picked.set(Some(r)))
+                />
+                <button class="ghost-btn" disabled=sending on:click=on_queue>
+                    {move || {
+                        let size = range.get().to().0 - range.get().from().0 + 1;
+                        format!("Queue {size}")
+                    }}
+                </button>
+            </div>
+            {move || {
+                note.get()
+                    .map(|outcome| match outcome {
+                        Ok(text) => view! { <p class="muted">{text}</p> }.into_any(),
+                        Err(text) => view! { <p class="auth-error">{text}</p> }.into_any(),
+                    })
+            }}
+        </Show>
+    }
 }
 
 /// The generate button of scene `scene`, with how the last request went.
@@ -140,7 +283,7 @@ pub(super) fn GenerateButton(
         </button>
         <button
             class="ghost-btn"
-            title="Ctrl+Shift+Enter · straight to the server, no queue"
+            title="Ctrl+` · straight to the server, no queue"
             disabled=move || sending() || refining()
             on:click=move |_| on_generate.run(Route::Call)
         >
