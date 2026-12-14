@@ -1,8 +1,14 @@
+import { existsSync } from 'node:fs';
+
 /**
  * Every environment variable of the service, in one place: nothing else reads `process.env`.
- * They are set by terraform (`terraform/ec2.tf`, `environment`).
+ * Most are set by terraform (`terraform/ec2.tf`, `environment`). The rest are in `envs/.env.ec2`,
+ * which `make package-ec2` puts in the zip; what terraform sets wins over it.
  */
 export interface Env {
+  /** where errors are reported (none: nowhere) */
+  SENTRY_DSN: string;
+  SENTRY_ENV: string;
   /** picks the users table: `<STAGE>-users` */
   STAGE: string;
   /** where the instances are, and so the security group and the launch templates: not where this runs */
@@ -26,6 +32,8 @@ export interface Env {
 export function loadEnv(source: Record<string, string | undefined>): Env {
   const max = Number(source.MAX_INSTANCES);
   return {
+    SENTRY_DSN: source.SENTRY_DSN ?? '',
+    SENTRY_ENV: source.SENTRY_ENV || 'ec2',
     STAGE: source.STAGE || 'production',
     EC2_REGION: source.EC2_REGION || 'us-east-1',
     DNS_NAME: source.DNS_NAME || 'plap-engine.ramadoka.com',
@@ -38,5 +46,15 @@ export function loadEnv(source: Record<string, string | undefined>): Env {
     MAX_INSTANCES: Number.isInteger(max) && max >= 0 && source.MAX_INSTANCES ? max : 1,
   };
 }
+
+/** the dotenv file at the zip root; only on lambda, so a test or a local run reads no file */
+function loadBundledFile(root: string | undefined): void {
+  if (!root) return;
+  const path = `${root}/.env.ec2`;
+  // never over a variable that is already set
+  if (existsSync(path)) process.loadEnvFile(path);
+}
+
+loadBundledFile(process.env.LAMBDA_TASK_ROOT);
 
 export const ENV: Env = loadEnv(process.env);

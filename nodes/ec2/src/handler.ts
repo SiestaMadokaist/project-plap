@@ -1,6 +1,7 @@
 import { EC2Client } from '@aws-sdk/client-ec2';
 import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from 'aws-lambda';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import * as Sentry from '@sentry/aws-serverless';
 import { Authority } from './authority.ts';
 import { Compute } from './compute.ts';
 import { Route53Client } from '@aws-sdk/client-route-53';
@@ -85,6 +86,8 @@ export function makeHandler(compute: Compute, authority: Authority, now: () => n
       if (err instanceof BadRequest) return reply(400, { error: err.message });
       // what EC2 said stays in the logs: it can name accounts, groups and rules
       console.error(err);
+      // caught here, so the wrapper around the handler never sees it
+      Sentry.captureException(err);
       return reply(500, { error: 'internal error' });
     }
   };
@@ -128,4 +131,8 @@ function fromEnv() {
   return makeHandler(compute, new Authority(users, Date.now), Date.now);
 }
 
-export const handler = fromEnv();
+// errors only: no tracing. Without a DSN it reports nothing.
+Sentry.init({ dsn: ENV.SENTRY_DSN, environment: ENV.SENTRY_ENV, tracesSampleRate: 0 });
+
+// the wrapper sends what was captured before lambda freezes the process
+export const handler = Sentry.wrapHandler(fromEnv());

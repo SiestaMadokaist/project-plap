@@ -168,6 +168,7 @@ deploy-ws: package-ws
 
 # --- ec2 control plane (nodes/ec2, node + typescript) ---
 # Bundled by esbuild into one file: the lambda runtime already has the aws sdk.
+# envs/.env.ec2 goes into the zip next to it (SENTRY_DSN, see nodes/ec2/src/env.ts).
 test-ec2:
 	cd nodes/ec2 && npm ci --no-audit --no-fund && npm run typecheck && npm test
 
@@ -177,7 +178,7 @@ build-ec2:
 package-ec2: build-ec2
 	mkdir -p $(DIST_DIR)
 	rm -f $(DIST_DIR)/ec2.zip
-	zip -j $(DIST_DIR)/ec2.zip nodes/ec2/build/index.js
+	zip -j $(DIST_DIR)/ec2.zip nodes/ec2/build/index.js $(ENV_DIR)/.env.ec2
 
 # no -auto-approve: it changes IAM, a certificate and dns, so read the plan first. Needs
 # ec2_instance_types (a gitignored terraform/terraform.tfvars), see variables.tf.
@@ -323,3 +324,5 @@ deploy: package
 clean:
 	cargo clean
 	rm -rf $(DIST_DIR)
+
+# for f in *.mp4; do ffmpeg -n -i "$f" -c:v libvpx-vp9 -crf 32 -b:v 0 -row-mt 1 -c:a libopus -b:a 128k "${f%.mp4}.webm"; done

@@ -4,6 +4,8 @@ import { loadEnv } from './env.ts';
 
 test('what terraform sets is read, lists split and trimmed', () => {
   const env = loadEnv({
+    SENTRY_DSN: 'https://k@sentry.example/1',
+    SENTRY_ENV: 'ec2-test',
     STAGE: 'staging',
     EC2_REGION: 'us-east-2',
     DNS_NAME: 'engine.example.com',
@@ -15,6 +17,8 @@ test('what terraform sets is read, lists split and trimmed', () => {
     MAX_INSTANCES: '3',
   });
   assert.deepEqual(env, {
+    SENTRY_DSN: 'https://k@sentry.example/1',
+    SENTRY_ENV: 'ec2-test',
     STAGE: 'staging',
     EC2_REGION: 'us-east-2',
     DNS_NAME: 'engine.example.com',
@@ -29,6 +33,8 @@ test('what terraform sets is read, lists split and trimmed', () => {
 
 test('nothing set falls to the safe side: production, no types, one instance', () => {
   const env = loadEnv({});
+  assert.equal(env.SENTRY_DSN, '');
+  assert.equal(env.SENTRY_ENV, 'ec2');
   assert.equal(env.STAGE, 'production');
   assert.equal(env.EC2_REGION, 'us-east-1');
   assert.equal(env.DNS_NAME, 'plap-engine.ramadoka.com');

@@ -52,6 +52,15 @@ fn typing(ev: &leptos::ev::KeyboardEvent) -> bool {
     matches!(tag.as_deref(), Some("INPUT" | "SELECT" | "TEXTAREA"))
 }
 
+/// Takes the focus off the dropdown that raised `ev`: a focused one would use
+/// the arrow keys itself.
+fn release_dropdown(ev: &leptos::ev::Event) {
+    if let Some(select) = ev.target().and_then(|t| t.dyn_into::<HtmlElement>().ok()) {
+        // fails for nothing that has focus
+        let _ = select.blur();
+    }
+}
+
 #[component]
 pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView {
     use_page_title(|| "Outputs · Project-Plap".to_string());
@@ -231,11 +240,14 @@ pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView
         if let Ok(date) = event_target_value(&ev).parse::<NaiveDate>() {
             load_files(date, None);
         }
-        // a focused dropdown would use the arrow keys to change the day
-        if let Some(select) = ev.target().and_then(|t| t.dyn_into::<HtmlElement>().ok()) {
-            // fails for nothing that has focus
-            let _ = select.blur();
+        release_dropdown(&ev);
+    };
+
+    let on_jump = move |ev: leptos::ev::Event| {
+        if let Ok(to) = event_target_value(&ev).parse::<usize>() {
+            go(to);
         }
+        release_dropdown(&ev);
     };
 
     let media = move || {
@@ -297,7 +309,24 @@ pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView
 
                 <Show when=has_files>
                     <p class="muted out-caption">
-                        {move || format!("{} / {}", index.get() + 1, count())}
+                        <select class="panel-input out-jump" aria-label="Go to file" on:change=on_jump>
+                            <For
+                                // newest first
+                                each=move || (0..count()).rev()
+                                key=|at| *at
+                                children=move |at| {
+                                    view! {
+                                        <option
+                                            value=at.to_string()
+                                            prop:selected=move || index.get() == at
+                                        >
+                                            {format!("#{}", at + 1)}
+                                        </option>
+                                    }
+                                }
+                            />
+                        </select>
+                        {move || format!(" / {}", count())}
                         " · "
                         {move || current().map(|file| file_name(&file.path.0).to_string())}
                         " · "
@@ -316,6 +345,14 @@ pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView
                     <div class="out-viewer">
                         <button
                             class="ghost-btn"
+                            title="First"
+                            disabled=move || index.get() == 0
+                            on:click=move |_| go(0)
+                        >
+                            "«"
+                        </button>
+                        <button
+                            class="ghost-btn"
                             title="Previous (←)"
                             disabled=move || index.get() == 0
                             on:click=move |_| go(index.get_untracked().saturating_sub(1))
@@ -330,6 +367,14 @@ pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView
                             on:click=move |_| go(index.get_untracked() + 1)
                         >
                             "›"
+                        </button>
+                        <button
+                            class="ghost-btn"
+                            title="Last"
+                            disabled=at_last
+                            on:click=move |_| go(usize::MAX)
+                        >
+                            "»"
                         </button>
                     </div>
 

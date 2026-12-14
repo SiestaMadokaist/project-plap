@@ -133,7 +133,7 @@
     },
     "105:17": {
       "inputs": {
-        "sampler_name": "res_multistep"
+        "sampler_name": "euler"
       },
       "class_type": "KSamplerSelect",
       "_meta": {
@@ -390,7 +390,7 @@
     },
     "105:124": {
       "inputs": {
-        "value": 20
+        "value": 8
       },
       "class_type": "PrimitiveInt",
       "_meta": {
