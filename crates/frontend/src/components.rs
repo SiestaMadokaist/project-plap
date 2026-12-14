@@ -6,3 +6,4 @@ pub mod number_input;
 pub mod page_title;
 pub mod range_slider;
 pub mod size_input;
+pub mod tag_input;

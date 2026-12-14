@@ -650,6 +650,89 @@ body {
   align-items: end;
 }
 
+/* a box of tags with a dropdown of what can be added */
+.tag-input {
+  position: relative;
+}
+
+.tag-box {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  padding: 6px 8px;
+}
+
+.tag-box:focus-within {
+  border-color: var(--accent);
+}
+
+.tag-box input {
+  flex: 1;
+  min-width: 8em;
+  padding: 4px;
+  border: 0;
+  outline: none;
+  background: none;
+  color: var(--text);
+  font: inherit;
+}
+
+.tag-chip {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  padding: 2px 4px 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  overflow-wrap: anywhere;
+}
+
+.tag-chip button {
+  padding: 2px 4px;
+  border: 0;
+  background: none;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.tag-options {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  left: 0;
+  z-index: 5;
+  max-height: 240px;
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-2);
+  box-shadow: var(--shadow);
+  font-size: 13px;
+  list-style: none;
+}
+
+.tag-options li {
+  padding: 8px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.tag-options li.active {
+  background: var(--accent);
+  color: var(--bg);
+}
+
+.lora-input {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
 /* queue a run of scenes: label, two-handled slider, button */
 .queue-range {
   display: flex;

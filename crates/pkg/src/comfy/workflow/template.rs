@@ -22,6 +22,8 @@ pub enum Loader {
     Checkpoint,
     /// "Load Diffusion Model": `unet_name`
     Unet,
+    /// a LoRA loader: `lora_name`
+    Lora,
 }
 
 impl Loader {
@@ -29,6 +31,7 @@ impl Loader {
         match self {
             Loader::Checkpoint => "ckpt_name",
             Loader::Unet => "unet_name",
+            Loader::Lora => "lora_name",
         }
     }
 }
@@ -38,6 +41,7 @@ impl std::fmt::Display for Loader {
         f.write_str(match self {
             Loader::Checkpoint => "checkpoint",
             Loader::Unet => "unet",
+            Loader::Lora => "lora",
         })
     }
 }
@@ -54,11 +58,23 @@ pub struct ModelSlot {
     pub family: String,
 }
 
+/// Where the LoRAs of a task go: chained after the node titled `after`, which loads the
+/// diffusion model they change.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct LoraSlot {
+    pub after: String,
+    /// which LoRAs fit: compared with the family of the user's models
+    pub family: String,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct WorkflowMeta {
     pub label: String,
     #[serde(default)]
     pub models: Vec<ModelSlot>,
+    /// none: the workflow takes no LoRA
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loras: Option<LoraSlot>,
 }
 
 /// A bare export (no `meta`) is refused rather than taken for a graph.
@@ -83,6 +99,8 @@ pub enum SlotError {
     NoField { title: String, field: &'static str },
     #[error("the node titled `{0}` could not be read back: {1}")]
     Broken(String, String),
+    #[error("this workflow takes no LoRA")]
+    NoLoras,
 }
 
 fn title_of(node: &ApiNode) -> Option<String> {
@@ -122,9 +140,65 @@ impl PromptNodes {
         }
         Ok(())
     }
+
+    /// Adds a LoRA loader for each of `files`, one after the other, between the node titled
+    /// `after` and everything that read its model.
+    pub fn chain_loras(&mut self, after: &str, files: &[String]) -> Result<(), SlotError> {
+        let ids: Vec<String> = self
+            .nodes()
+            .filter(|(_, node)| title_of(node).as_deref() == Some(after))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let source = match ids.as_slice() {
+            [id] => id.clone(),
+            [] => return Err(SlotError::NoNode(after.to_string())),
+            _ => return Err(SlotError::SameTitle(after.to_string())),
+        };
+        let broken = |e: serde_json::Error| SlotError::Broken(after.to_string(), e.to_string());
+        let mut nodes = serde_json::to_value(&*self).map_err(broken)?;
+        let Some(map) = nodes.as_object_mut() else {
+            return Err(SlotError::NoNode(after.to_string()));
+        };
+        let mut last = source.clone();
+        let mut added = Vec::new();
+        for (i, file) in files.iter().enumerate() {
+            let id = format!("lora:{}", i + 1);
+            added.push((
+                id.clone(),
+                serde_json::json!({
+                    "inputs": { "lora_name": file, "strength_model": 1.0, "model": [last, 0] },
+                    "class_type": "LoraLoaderModelOnly",
+                    "_meta": { "title": format!("LoRA {}", i + 1) },
+                }),
+            ));
+            last = id;
+        }
+        // rewired before the loaders are added, so the first of them keeps reading the source
+        let model = serde_json::json!([source, 0]);
+        for node in map.values_mut() {
+            let Some(inputs) = node["inputs"].as_object_mut() else {
+                continue;
+            };
+            for input in inputs.values_mut().filter(|input| **input == model) {
+                *input = serde_json::json!([last, 0]);
+            }
+        }
+        map.extend(added);
+        *self = serde_json::from_value(nodes).map_err(broken)?;
+        Ok(())
+    }
 }
 
 impl WorkflowFile {
+    /// Puts the picked LoRAs into the workflow. None picked leaves it as it is.
+    pub fn set_loras(&mut self, files: &[String]) -> Result<(), SlotError> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        let slot = self.meta.loras.as_ref().ok_or(SlotError::NoLoras)?;
+        self.nodes.chain_loras(&slot.after, files)
+    }
+
     /// Puts each picked model into its slot. Every slot needs a pick, and a pick needs a slot.
     pub fn set_models(&mut self, picked: &BTreeMap<String, String>) -> Result<(), SlotError> {
         if let Some(unknown) = picked
@@ -245,6 +319,37 @@ mod tests {
         for (slot, expected) in cases {
             assert_eq!(file.nodes.set_model(&slot, "m"), Err(expected));
         }
+    }
+
+    #[test]
+    fn loras_are_chained_between_the_model_and_what_read_it() {
+        let mut file = sample("t2i-anima.json");
+        file.set_loras(&["a.safetensors".into(), "b.safetensors".into()])
+            .unwrap();
+        assert_eq!(inputs(&file, "lora:1")["model"], serde_json::json!(["1", 0]));
+        assert_eq!(inputs(&file, "lora:1")["lora_name"], "a.safetensors");
+        assert_eq!(
+            inputs(&file, "lora:2")["model"],
+            serde_json::json!(["lora:1", 0])
+        );
+        // what read the diffusion model reads the last LoRA
+        assert_eq!(
+            inputs(&file, "7")["model"],
+            serde_json::json!(["lora:2", 0])
+        );
+    }
+
+    #[test]
+    fn no_lora_changes_nothing_and_a_workflow_without_the_slot_takes_none() {
+        let mut file = sample("t2i-anima.json");
+        let before = serde_json::to_value(&file.nodes).unwrap();
+        file.set_loras(&[]).unwrap();
+        assert_eq!(serde_json::to_value(&file.nodes).unwrap(), before);
+        let mut other = sample("i2v-minimax.json");
+        assert_eq!(
+            other.set_loras(&["a.safetensors".into()]),
+            Err(SlotError::NoLoras)
+        );
     }
 
     #[test]

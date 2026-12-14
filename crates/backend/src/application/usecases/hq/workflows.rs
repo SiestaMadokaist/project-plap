@@ -3,10 +3,13 @@ use std::collections::BTreeMap;
 use domain::{
     errors::DomainError,
     storage::StoragePath,
-    storyboard::workflow::{WorkflowKind, WorkflowName},
+    storyboard::{
+        inference::MAX_LORAS,
+        workflow::{WorkflowKind, WorkflowName},
+    },
     user::User,
 };
-use pkg::comfy::workflow::template::{WorkflowFile, WorkflowMeta};
+use pkg::comfy::workflow::template::{Loader, ModelSlot, WorkflowFile, WorkflowMeta};
 
 pub mod cache;
 pub mod list;
@@ -56,6 +59,44 @@ pub fn assert_models(
             return Err(DomainError::NotAllowed(format!(
                 "{file} is not one of your {} {} models",
                 slot.family, slot.loader
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The workflow takes LoRAs, and the user may run each one asked for.
+pub fn assert_loras(user: &User, meta: &WorkflowMeta, loras: &[String]) -> Result<(), DomainError> {
+    if loras.is_empty() {
+        return Ok(());
+    }
+    let Some(accepted) = &meta.loras else {
+        return Err(DomainError::ValidationError(format!(
+            "{} takes no LoRA",
+            meta.label
+        )));
+    };
+    if loras.len() > MAX_LORAS {
+        return Err(DomainError::ValidationError(format!(
+            "at most {MAX_LORAS} LoRAs"
+        )));
+    }
+    let slot = ModelSlot {
+        slot: "lora".into(),
+        titles: Vec::new(),
+        loader: Loader::Lora,
+        family: accepted.family.clone(),
+    };
+    for (i, file) in loras.iter().enumerate() {
+        if loras[..i].contains(file) {
+            return Err(DomainError::ValidationError(format!(
+                "{file} is picked twice"
+            )));
+        }
+        if !user.may_use(&slot, file) {
+            return Err(DomainError::NotAllowed(format!(
+                "{file} is not one of your {} LoRAs",
+                accepted.family
             )));
         }
     }
@@ -114,6 +155,7 @@ mod tests {
                     loader: Loader::Checkpoint,
                     family: "ltx".into(),
                 }],
+                loras: None,
             }
         }
 

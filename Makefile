@@ -325,4 +325,3 @@ clean:
 	cargo clean
 	rm -rf $(DIST_DIR)
 
-# for f in *.mp4; do ffmpeg -n -i "$f" -c:v libvpx-vp9 -crf 32 -b:v 0 -row-mt 1 -c:a libopus -b:a 128k "${f%.mp4}.webm"; done

@@ -5,6 +5,7 @@ mod args;
 mod generate;
 mod image;
 mod library;
+mod loras;
 mod models;
 mod story_dialog;
 mod workflow;
@@ -26,7 +27,7 @@ use domain::{
     },
 };
 use leptos::prelude::*;
-use pkg::comfy::workflow::template::ModelSlot;
+use pkg::comfy::workflow::template::WorkflowMeta;
 use pkg::{
     auth::claims::JWT,
     prompt::{
@@ -92,7 +93,7 @@ fn blank_draft(tipe: StorylineType) -> Draft {
             height: Px(1008),
             n: Counter(1),
             step: Counter(8),
-            image_ref: None,
+            loras: Vec::new(),
         }),
         StorylineType::I2V => InferenceArgs::LTX(I2V {
             duration: Second(10),
@@ -131,8 +132,8 @@ struct Doc {
     images: HashMap<usize, ImageState>,
     /// the last request to generate each scene, by scene key
     generations: HashMap<usize, Generation>,
-    /// the model slots of the picked workflow, `None` until they are known
-    slots: Option<Vec<ModelSlot>>,
+    /// what the picked workflow takes, `None` until it is known
+    meta: Option<WorkflowMeta>,
 }
 
 impl Doc {
@@ -151,7 +152,7 @@ impl Doc {
             refine_progress: None,
             images: HashMap::new(),
             generations: HashMap::new(),
-            slots: None,
+            meta: None,
         }
     }
 
@@ -521,6 +522,7 @@ fn SceneRow(
     api: StoredValue<WorkerApi>,
     uploads: StoredValue<UploadApi>,
     plap: StoredValue<PlapApi>,
+    user_models: UserModels,
 ) -> impl IntoView {
     // only image-to-video scenes have a source image
     let has_image = doc.with_untracked(|d| {
@@ -804,7 +806,7 @@ fn SceneRow(
                 </div>
 
                 <div class="scene-column">
-                    <ArgsInput doc scene />
+                    <ArgsInput doc scene user_models />
                     <ParamEditor label="Scene params" rows on_change=on_params />
                 </div>
             </div>
@@ -927,7 +929,7 @@ fn StorylineView(
                             each=move || doc.with(|d| d.keys.clone())
                             key=|scene| *scene
                             children=move |scene| {
-                                view! { <SceneRow doc scene dragging api uploads plap /> }
+                                view! { <SceneRow doc scene dragging api uploads plap user_models /> }
                             }
                         />
                     </ul>

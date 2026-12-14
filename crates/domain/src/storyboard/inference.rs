@@ -45,9 +45,13 @@ pub struct T2I {
     pub n: unit::Counter,
     // default: 8
     pub step: unit::Counter,
-    // default: none
-    pub image_ref: Option<URL>,
+    /// LoRA files, applied in this order; at most [`MAX_LORAS`]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loras: Vec<String>,
 }
+
+/// the most LoRAs a task may ask for
+pub const MAX_LORAS: usize = 8;
 
 /// the largest video size a task may ask for
 pub const MAX_MEGAPIXELS: f64 = 0.8;
@@ -121,7 +125,7 @@ mod tests {
             width: unit::Px(1),
             n: unit::Counter(1),
             step: unit::Counter(1),
-            image_ref: None,
+            loras: Vec::new(),
         });
         assert_eq!(image.medium(), Medium::Image);
     }

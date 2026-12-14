@@ -36,6 +36,7 @@ fn loader_label(loader: Loader) -> &'static str {
     match loader {
         Loader::Checkpoint => "checkpoint",
         Loader::Unet => "diffusion model",
+        Loader::Lora => "LoRA",
     }
 }
 
@@ -76,7 +77,7 @@ pub(super) fn ModelSlots(
         let workflow = wanted.get();
         latest.update_value(|id| *id += 1);
         meta.set(None);
-        doc.update_untracked(|d| d.slots = None);
+        doc.update_untracked(|d| d.meta = None);
         let Some(workflow) = workflow else { return };
         let id = latest.get_value();
         spawn_local(async move {
@@ -98,7 +99,7 @@ pub(super) fn ModelSlots(
                 .map(Vec::as_slice);
             doc.update(|d| {
                 settle(d, &meta.models, models);
-                d.slots = Some(meta.models.clone());
+                d.meta = Some(meta.clone());
             });
         });
     });

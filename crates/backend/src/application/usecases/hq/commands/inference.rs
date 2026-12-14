@@ -19,7 +19,9 @@ use crate::application::{
         },
         repository::{container::HasUser, user::UserRepository},
     },
-    usecases::hq::workflows::{assert_models, cache::HasWorkflowCache, workflow_path},
+    usecases::hq::workflows::{
+        assert_loras, assert_models, cache::HasWorkflowCache, workflow_path,
+    },
 };
 
 trait_clients!(
@@ -104,6 +106,9 @@ pub async fn check_tasks<C: InferenceChecks>(
     let mut checked = Vec::new();
     for (task, workflow) in tasks.iter().zip(workflows) {
         assert_models(user, &workflow.meta, &task.models)?;
+        if let InferenceArgs::Anima(args) = &task.args {
+            assert_loras(user, &workflow.meta, &args.loras)?;
+        }
         let mut task = task.clone();
         task.output_stem = match task.args {
             InferenceArgs::LTX(_) => Some(signer.sign(&user.username, now).file_stem()),
@@ -275,6 +280,8 @@ pub mod fixtures {
                 allowed("anima.safetensors", Loader::Unet, "anima"),
                 allowed("ltx.safetensors", Loader::Checkpoint, "ltx"),
                 allowed("sdxl.safetensors", Loader::Checkpoint, "sdxl"),
+                allowed("style.safetensors", Loader::Lora, "anima"),
+                allowed("motion.safetensors", Loader::Lora, "ltx"),
             ],
             attribution_ttl: None,
         }
@@ -299,7 +306,7 @@ pub mod fixtures {
                 width: Px(512),
                 n: Counter(1),
                 step: Counter(1),
-                image_ref: None,
+                loras: Vec::new(),
             }),
         }
     }
@@ -395,6 +402,28 @@ mod tests {
             assert!(refused(result), "{image:?}");
         }
         assert!(refused(check(&clients, vec![]).await));
+    }
+
+    #[tokio::test]
+    async fn a_lora_has_to_be_one_of_the_users_of_the_workflows_family() {
+        let clients = Clients::with_workflows();
+        let with = |loras: &[&str]| {
+            let mut task = t2i_task("anima.safetensors");
+            if let InferenceArgs::Anima(args) = &mut task.args {
+                args.loras = loras.iter().map(|x| x.to_string()).collect();
+            }
+            vec![task]
+        };
+        assert!(check(&clients, with(&["style.safetensors"])).await.is_ok());
+        // unknown, of another family, not a LoRA, and the same one twice
+        for loras in [
+            &["other.safetensors"][..],
+            &["motion.safetensors"],
+            &["anima.safetensors"],
+            &["style.safetensors", "style.safetensors"],
+        ] {
+            assert!(check(&clients, with(loras)).await.is_err(), "{loras:?}");
+        }
     }
 
     #[tokio::test]

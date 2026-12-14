@@ -7,7 +7,7 @@ use pkg::types::{
     unit::{Counter, Px},
 };
 
-use super::Doc;
+use super::{loras::LoraInput, models::UserModels, Doc};
 use crate::components::{
     number_input::{positive, NumberInput},
     size_input::{Size, SizeInput},
@@ -15,7 +15,11 @@ use crate::components::{
 
 /// The inputs matching scene `scene`'s args, stored in its draft.
 #[component]
-pub(super) fn ArgsInput(doc: RwSignal<Doc>, scene: usize) -> impl IntoView {
+pub(super) fn ArgsInput(
+    doc: RwSignal<Doc>,
+    scene: usize,
+    user_models: UserModels,
+) -> impl IntoView {
     let is_video = doc.with_untracked(|d| {
         d.scene(scene)
             .is_some_and(|draft| matches!(draft.args, InferenceArgs::LTX(_)))
@@ -23,7 +27,11 @@ pub(super) fn ArgsInput(doc: RwSignal<Doc>, scene: usize) -> impl IntoView {
     if is_video {
         view! { <VideoArgs doc scene /> }.into_any()
     } else {
-        view! { <ImageArgs doc scene /> }.into_any()
+        view! {
+            <ImageArgs doc scene />
+            <LoraInput doc scene user_models />
+        }
+        .into_any()
     }
 }
 

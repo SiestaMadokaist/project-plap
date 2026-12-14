@@ -10,7 +10,11 @@
         "loader": "unet",
         "family": "anima"
       }
-    ]
+    ],
+    "loras": {
+      "after": "Load Diffusion Model",
+      "family": "anima"
+    }
   },
   "nodes": {
     "1": {

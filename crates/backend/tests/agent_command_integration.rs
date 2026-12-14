@@ -84,7 +84,7 @@ async fn scenario(repo: &DDBAgentCommandRepository) {
             width: Px(512),
             n: Counter(1),
             step: Counter(1),
-            image_ref: None,
+            loras: Vec::new(),
         }),
     };
     let id = ActionId("batch".into());

@@ -3,6 +3,7 @@
 use domain::{
     commands::command::ActionId,
     storyboard::{
+        inference::InferenceArgs,
         prepared::Prepared,
         storyline::{StorylineId, StorylineType},
     },
@@ -97,8 +98,8 @@ impl Doc {
             .workflow
             .clone()
             .ok_or("Choose a workflow first")?;
-        let slots = self
-            .slots
+        let meta = self
+            .meta
             .as_ref()
             .ok_or("Wait for the workflow's models to load")?;
         let unpicked = |slot: &ModelSlot| {
@@ -108,7 +109,7 @@ impl Doc {
                 .get(&slot.slot)
                 .is_some_and(|file| !file.is_empty())
         };
-        if slots.iter().any(unpicked) {
+        if meta.models.iter().any(unpicked) {
             return Err("Pick a model for every slot of the workflow");
         }
         let draft = self.scene(key).ok_or("The scene was deleted")?;
@@ -117,6 +118,11 @@ impl Doc {
             .clone()
             .filter(|e| !e.finalized().0.trim().is_empty())
             .ok_or("The prompt is empty")?;
+        if let InferenceArgs::Anima(t2i) = &draft.args {
+            if !t2i.loras.is_empty() && meta.loras.is_none() {
+                return Err("This workflow takes no LoRA: remove the scene's LoRAs");
+            }
+        }
         Ok(Prepared {
             workflow: Some(workflow),
             // signed by the api

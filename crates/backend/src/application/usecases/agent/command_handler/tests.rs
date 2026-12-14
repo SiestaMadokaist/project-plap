@@ -111,7 +111,7 @@ fn command(tasks: usize) -> CommandDomain {
             width: Px(512),
             n: Counter(1),
             step: Counter(1),
-            image_ref: None,
+            loras: Vec::new(),
         }),
     };
     CommandDomain::inference(

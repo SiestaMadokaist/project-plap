@@ -133,6 +133,9 @@ fn slot_error(e: SlotError) -> DomainError {
 fn with_models(params: &Prepared, workflow: &WorkflowFile) -> Result<PromptNodes, DomainError> {
     let mut filled = workflow.clone();
     filled.set_models(&params.models).map_err(slot_error)?;
+    if let InferenceArgs::Anima(args) = &params.args {
+        filled.set_loras(&args.loras).map_err(slot_error)?;
+    }
     Ok(filled.nodes)
 }
 
@@ -162,9 +165,6 @@ fn fill_t2i(
     let InferenceArgs::Anima(args) = &params.args else {
         return Err(DomainError::NotImplemented);
     };
-    if args.image_ref.is_some() {
-        return Err(invalid("image_ref is not supported yet"));
-    }
     let (width, height, steps) = (args.width, args.height, args.step.0);
     if width.0 <= 0 || height.0 <= 0 || steps <= 0 {
         return Err(invalid("width, height and step must be positive"));
@@ -360,7 +360,7 @@ mod tests {
                 width: Px(480),
                 n: Counter(2),
                 step: Counter(4),
-                image_ref: None,
+                loras: Vec::new(),
             }),
         }
     }

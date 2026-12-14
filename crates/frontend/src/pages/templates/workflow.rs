@@ -53,7 +53,7 @@ pub(super) fn WorkflowPicker(
             d.storyline.workflow = chosen;
             // the picks were for the slots of the workflow before
             d.storyline.models.clear();
-            d.slots = None;
+            d.meta = None;
         });
     };
 

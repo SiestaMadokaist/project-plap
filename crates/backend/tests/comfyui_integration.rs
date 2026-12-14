@@ -37,6 +37,7 @@ fn preview_workflow() -> WorkflowFile {
     WorkflowFile {
         meta: WorkflowMeta {
             label: "preview".into(),
+            loras: None,
             models: vec![ModelSlot {
                 slot: "image".into(),
                 titles: vec!["Load Diffusion Model".into()],
@@ -85,7 +86,7 @@ async fn submits_and_tracks_prompts() {
             width: Px(512),
             n: Counter(1),
             step: Counter(2),
-            image_ref: None,
+            loras: Vec::new(),
         }),
     };
     let new_id = || PromptId(uuid::Uuid::new_v4().to_string());
