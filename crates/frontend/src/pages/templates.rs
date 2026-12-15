@@ -48,7 +48,7 @@ use web_sys::HtmlElement;
 
 use self::{
     args::ArgsInput,
-    generate::{generate_scene, GenerateButton, Generation, QueueRange, Route},
+    generate::{generate_scene, GenerateButton, Generation, QueueRange, Route, Senders},
     image::SceneImages,
     image::{Frame, ImageState},
     library::Library,
@@ -108,6 +108,18 @@ fn blank_draft(tipe: StorylineType) -> Draft {
         evaluated: None,
         args,
     }
+}
+
+/// A copy of `draft` to go after it. A video that ends on an image is followed by
+/// one that starts from it, and has no last image yet.
+fn follow_up(draft: &Draft) -> Draft {
+    let mut next = draft.clone();
+    if let InferenceArgs::LTX(i2v) = &mut next.args {
+        if let Some(last) = i2v.last_image_ref.take() {
+            i2v.image_ref = Some(last);
+        }
+    }
+    next
 }
 
 /// A storyline plus a stable key for each scene. `Draft` has no id, and
@@ -381,20 +393,24 @@ fn to_rows(params: &Params) -> Vec<ParamRow> {
         .collect()
 }
 
-/// Rows with an empty key are skipped; for duplicate keys the last row wins.
-fn to_params(rows: &[ParamRow]) -> Params {
+/// Rows with an empty key are skipped; for duplicate keys the last row wins. An
+/// unset row is skipped too when `inherited` has the value, since the param then
+/// comes from there anyway.
+fn to_params(rows: &[ParamRow], inherited: &Params) -> Params {
     rows.iter()
         .filter_map(|row| {
-            let key = row.key.get_untracked().trim().to_string();
-            (!key.is_empty()).then(|| (VarName(key), VarValue(row.value.get_untracked())))
+            let key = VarName(row.key.get_untracked().trim().to_string());
+            let value = VarValue(row.value.get_untracked());
+            let from_above = value.is_unset() && inherited.get(&key).is_some_and(|v| !v.is_unset());
+            (!key.0.is_empty() && !from_above).then_some((key, value))
         })
         .collect()
 }
 
 /// Matches the rows to the variables `used` by a template: drops unset rows that
 /// are no longer used, and appends an unset row for each used variable that has
-/// neither a row nor a value in `defaults`.
-fn sync_rows(rows: &mut Vec<ParamRow>, used: &[VarName], defaults: &Params) {
+/// no row, which takes its value from `defaults`, if they have one.
+fn sync_rows(rows: &mut Vec<ParamRow>, used: &[VarName]) {
     rows.retain(|row| {
         let key = row.key.get_untracked();
         let key = key.trim();
@@ -404,22 +420,24 @@ fn sync_rows(rows: &mut Vec<ParamRow>, used: &[VarName], defaults: &Params) {
     });
     for name in used {
         let has_row = rows.iter().any(|r| r.key.get_untracked().trim() == name.0);
-        let has_default = defaults.get(name).is_some_and(|v| !v.is_unset());
-        if !has_row && !has_default {
+        if !has_row {
             rows.push(ParamRow::new(name.0.clone(), VarValue::unset().0));
         }
     }
 }
 
 /// Key/value editor over `rows`, which the caller owns. Every edit made here
-/// reports the whole map through `on_change`.
+/// reports the whole map through `on_change`. A row left unset takes the value
+/// of the same key in `inherit`, which it shows dimmed as its placeholder.
 #[component]
 fn ParamEditor(
     label: &'static str,
     rows: RwSignal<Vec<ParamRow>>,
     on_change: Callback<Params>,
+    #[prop(optional, into)] inherit: Option<Signal<Params>>,
 ) -> impl IntoView {
-    let sync = move || on_change.run(rows.with_untracked(|r| to_params(r)));
+    let inherited = move || inherit.map(|p| p.get_untracked()).unwrap_or_default();
+    let sync = move || on_change.run(rows.with_untracked(|r| to_params(r, &inherited())));
 
     let on_add = move |_| rows.update(|r| r.push(ParamRow::new(String::new(), String::new())));
 
@@ -430,6 +448,16 @@ fn ParamEditor(
                 each=move || rows.get()
                 key=|row| row.id
                 children=move |row| {
+                    let unset = move || row.value.with(|v| v == VarValue::UNSET);
+                    // the value this row takes from above, if it has one
+                    let from_above = move || {
+                        let key = VarName(row.key.get().trim().to_string());
+                        inherit
+                            .and_then(|p| p.with(|p| p.get(&key).cloned()))
+                            .filter(|v| !v.is_unset())
+                            .map(|v| v.0)
+                    };
+                    let inheriting = move || unset() && from_above().is_some();
                     view! {
                         <div class="param-row">
                             <input
@@ -443,8 +471,21 @@ fn ParamEditor(
                             />
                             <input
                                 class="panel-input"
-                                placeholder="value"
-                                prop:value=move || row.value.get()
+                                class:inherited=inheriting
+                                class:needs-value=move || unset() && from_above().is_none()
+                                placeholder=move || {
+                                    if !unset() {
+                                        "value".to_string()
+                                    } else {
+                                        from_above().unwrap_or_else(|| "needs a value".to_string())
+                                    }
+                                }
+                                title=move || {
+                                    inheriting().then_some("Taken from the storyline's params")
+                                }
+                                prop:value=move || {
+                                    if unset() { String::new() } else { row.value.get() }
+                                }
                                 on:input=move |ev| {
                                     row.value.set(event_target_value(&ev));
                                     sync();
@@ -452,13 +493,24 @@ fn ParamEditor(
                             />
                             <button
                                 class="peek-btn danger"
-                                title="Remove param"
+                                title=move || {
+                                    if from_above().is_some() {
+                                        "Take the storyline's value again"
+                                    } else {
+                                        "Remove param"
+                                    }
+                                }
+                                disabled=inheriting
                                 on:click=move |_| {
-                                    rows.update(|r| r.retain(|x| x.id != row.id));
+                                    if from_above().is_some() {
+                                        row.value.set(VarValue::unset().0);
+                                    } else {
+                                        rows.update(|r| r.retain(|x| x.id != row.id));
+                                    }
                                     sync();
                                 }
                             >
-                                "✕"
+                                {move || if from_above().is_some() { "↺" } else { "✕" }}
                             </button>
                         </div>
                     }
@@ -522,7 +574,7 @@ fn SceneRow(
     dragging: RwSignal<Option<usize>>,
     api: StoredValue<WorkerApi>,
     uploads: StoredValue<UploadApi>,
-    plap: StoredValue<PlapApi>,
+    senders: StoredValue<Senders>,
     user_models: UserModels,
 ) -> impl IntoView {
     // only image-to-video scenes have images
@@ -536,6 +588,13 @@ fn SceneRow(
             .map(|draft| to_rows(&draft.raw.params))
             .unwrap_or_default()
     }));
+    // a row for every variable the template uses, so the ones taking the
+    // storyline's value show it. Only the editor changes: nothing is stored until an edit.
+    let used = doc.with_untracked(|d| d.scene(scene)?.raw.content.varnames().ok());
+    if let Some(used) = used {
+        rows.update(|r| sync_rows(r, &used));
+    }
+    let inherited = Memo::new(move |_| doc.with(|d| d.storyline.params.clone()));
 
     let number = move || doc.with(|d| d.position(scene).map(|i| i + 1));
     let error = move || doc.with(|d| d.errors.get(&scene).cloned());
@@ -582,8 +641,8 @@ fn SceneRow(
             Some((used, d.storyline.params.clone()))
         });
         if let Some((used, defaults)) = found {
-            rows.update(|r| sync_rows(r, &used, &defaults));
-            set_params(rows.with_untracked(|r| to_params(r)));
+            rows.update(|r| sync_rows(r, &used));
+            set_params(rows.with_untracked(|r| to_params(r, &defaults)));
         }
         evaluate();
     };
@@ -624,7 +683,7 @@ fn SceneRow(
     let generate = move |route: Route| {
         sync_and_evaluate();
         if doc.with_untracked(|d| !d.errors.contains_key(&scene)) {
-            spawn_local(generate_scene(doc, plap.get_value(), scene, route));
+            spawn_local(generate_scene(doc, senders.get_value(), scene, route));
         }
     };
 
@@ -700,12 +759,13 @@ fn SceneRow(
     };
 
     let on_delete = move |_| doc.update(|d| d.remove(scene));
-    // a copy, since the next scene usually only changes a little
+    // a copy, since the next scene usually only changes a little; a video goes on
+    // from where the one before ended
     let on_add_below = move |_| {
         doc.update(|d| {
             let draft = d
                 .scene(scene)
-                .cloned()
+                .map(follow_up)
                 .unwrap_or_else(|| blank_draft(d.storyline.tipe));
             d.insert_after(scene, draft);
         });
@@ -808,7 +868,7 @@ fn SceneRow(
 
                 <div class="scene-column">
                     <ArgsInput doc scene user_models />
-                    <ParamEditor label="Scene params" rows on_change=on_params />
+                    <ParamEditor label="Scene params" rows on_change=on_params inherit=inherited />
                 </div>
             </div>
 
@@ -839,6 +899,7 @@ fn StorylineView(
     api: StoredValue<WorkerApi>,
     uploads: StoredValue<UploadApi>,
     plap: StoredValue<PlapApi>,
+    senders: StoredValue<Senders>,
     library: Library,
     user_models: UserModels,
 ) -> impl IntoView {
@@ -924,13 +985,13 @@ fn StorylineView(
                             "+ Add scene"
                         </button>
                     </div>
-                    <QueueRange doc plap />
+                    <QueueRange doc senders />
                     <ul class="item-list tpl-inference-list">
                         <For
                             each=move || doc.with(|d| d.keys.clone())
                             key=|scene| *scene
                             children=move |scene| {
-                                view! { <SceneRow doc scene dragging api uploads plap user_models /> }
+                                view! { <SceneRow doc scene dragging api uploads senders user_models /> }
                             }
                         />
                     </ul>
@@ -948,13 +1009,22 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
     let host = URL(ENV.api_base.into());
     let api = StoredValue::new(WorkerApi::new(jwt.clone(), host.clone()));
     let uploads = StoredValue::new(UploadApi::new(jwt.clone(), host.clone()));
-    let plap = StoredValue::new(PlapApi::new(
-        jwt.clone(),
-        host.clone(),
-        URL(ENV.api_remote.into()),
-        StorageBucket(ENV.model_bucket.to_string()),
-        StorageBucket(ENV.io_bucket.to_string()),
-    ));
+    // one instance per API: t2i and everything else go to the base one, a queued
+    // i2v scene to the remote one, and a call to the direct one
+    let api_at = |base: &str| {
+        PlapApi::new(
+            jwt.clone(),
+            URL(base.into()),
+            StorageBucket(ENV.model_bucket.to_string()),
+            StorageBucket(ENV.io_bucket.to_string()),
+        )
+    };
+    let plap = StoredValue::new(api_at(ENV.api_base));
+    let senders = StoredValue::new(Senders {
+        t2i: api_at(ENV.api_base),
+        i2v: api_at(ENV.api_remote),
+        direct: api_at(ENV.api_direct_call),
+    });
     let library = Library::new(TemplateApi::new(jwt, host));
     library.refresh();
     let user_models = load_user_models(plap);
@@ -1091,9 +1161,93 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
                 <For
                     each=move || library.current()
                     key=|(id, _)| id.clone()
-                    children=move |(_, doc)| view! { <StorylineView doc api uploads plap library user_models /> }
+                    children=move |(_, doc)| view! { <StorylineView doc api uploads plap senders library user_models /> }
                 />
             </section>
         </main>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use domain::storyboard::{inference::InferenceArgs, storyline::StorylineType};
+    use pkg::types::strings::URL;
+
+    use leptos::prelude::GetUntracked;
+    use pkg::prompt::base::{Params, VarName, VarValue};
+
+    use super::{blank_draft, follow_up, sync_rows, to_params, ParamRow};
+
+    fn params(pairs: &[(&str, &str)]) -> Params {
+        pairs
+            .iter()
+            .map(|(k, v)| (VarName((*k).into()), VarValue((*v).into())))
+            .collect()
+    }
+
+    fn rows(pairs: &[(&str, &str)]) -> Vec<ParamRow> {
+        pairs
+            .iter()
+            .map(|(k, v)| ParamRow::new((*k).into(), (*v).into()))
+            .collect()
+    }
+
+    #[test]
+    fn an_unset_row_is_left_out_when_the_storyline_has_the_value() {
+        let rows = rows(&[("a", "###"), ("b", "###"), ("c", "mine"), ("d", "")]);
+        let storyline = params(&[("a", "from above"), ("c", "other")]);
+        // `b` has no value anywhere, so it stays as the mark of what's missing
+        assert_eq!(
+            to_params(&rows, &storyline),
+            params(&[("b", "###"), ("c", "mine"), ("d", "")])
+        );
+    }
+
+    #[test]
+    fn every_used_variable_gets_a_row() {
+        let mut rows = rows(&[("a", "mine"), ("gone", "###")]);
+        let used = [VarName("a".into()), VarName("b".into())];
+        sync_rows(&mut rows, &used);
+        let keys: Vec<String> = rows.iter().map(|r| r.key.get_untracked()).collect();
+        // `gone` was unset and is no longer used; `b` is new
+        assert_eq!(keys, ["a", "b"]);
+        assert_eq!(rows[1].value.get_untracked(), VarValue::UNSET);
+    }
+
+    fn video(first: Option<&str>, last: Option<&str>) -> super::Draft {
+        let mut draft = blank_draft(StorylineType::I2V);
+        if let InferenceArgs::LTX(i2v) = &mut draft.args {
+            i2v.image_ref = first.map(|u| URL(u.into()));
+            i2v.last_image_ref = last.map(|u| URL(u.into()));
+        }
+        draft
+    }
+
+    fn images(draft: &super::Draft) -> (Option<String>, Option<String>) {
+        match &draft.args {
+            InferenceArgs::LTX(i2v) => (
+                i2v.image_ref.as_ref().map(|u| u.0.clone()),
+                i2v.last_image_ref.as_ref().map(|u| u.0.clone()),
+            ),
+            _ => (None, None),
+        }
+    }
+
+    #[test]
+    fn a_video_goes_on_from_the_image_the_one_before_ended_on() {
+        let next = follow_up(&video(Some("a"), Some("b")));
+        assert_eq!(images(&next), (Some("b".into()), None));
+    }
+
+    #[test]
+    fn without_a_last_image_the_copy_keeps_the_first() {
+        let next = follow_up(&video(Some("a"), None));
+        assert_eq!(images(&next), (Some("a".into()), None));
+    }
+
+    #[test]
+    fn a_still_image_scene_is_copied_as_it_is() {
+        let still = blank_draft(StorylineType::T2I);
+        assert_eq!(images(&follow_up(&still)), (None, None));
     }
 }

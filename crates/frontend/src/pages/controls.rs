@@ -958,7 +958,6 @@ pub fn Controls(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVie
     let api = PlapApi::new(
         jwt,
         URL(ENV.api_remote.to_string()),
-        URL(ENV.api_remote.to_string()),
         StorageBucket(ENV.model_bucket.to_string()),
         StorageBucket(ENV.io_bucket.to_string()),
     );

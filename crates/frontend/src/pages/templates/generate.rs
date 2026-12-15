@@ -20,6 +20,24 @@ use pkg::{
 use super::Doc;
 use crate::{api::plap::PlapApi, components::range_slider::RangeSlider};
 
+/// The APIs a scene can be sent through: a queued t2i scene goes to `t2i`, a
+/// queued i2v scene to `i2v`, and any scene that is called to `direct`.
+#[derive(Clone)]
+pub(super) struct Senders {
+    pub t2i: PlapApi,
+    pub i2v: PlapApi,
+    pub direct: PlapApi,
+}
+
+impl Senders {
+    fn queue_for(&self, tipe: StorylineType) -> &PlapApi {
+        match tipe {
+            StorylineType::T2I => &self.t2i,
+            StorylineType::I2V => &self.i2v,
+        }
+    }
+}
+
 /// How the last request to generate a scene went.
 #[derive(Clone)]
 pub(super) enum Generation {
@@ -149,16 +167,16 @@ pub(super) enum Route {
 }
 
 /// Sends scene `key` as it is now, by `route`. Safe to outlive the page.
-pub(super) async fn generate_scene(doc: RwSignal<Doc>, api: PlapApi, key: usize, route: Route) {
+pub(super) async fn generate_scene(doc: RwSignal<Doc>, senders: Senders, key: usize, route: Route) {
     let Some((storyline, tipe, task)) = doc.try_update(|d| d.start_generate(key)).flatten() else {
         return;
     };
     let outcome = match route {
-        Route::Queue => match api.queue(&storyline, tipe, vec![task]).await {
+        Route::Queue => match senders.queue_for(tipe).queue(&storyline, vec![task]).await {
             Ok(response) => Generation::Queued(response.command.action_id),
             Err(e) => Generation::Failed(format!("Failed to queue: {e}")),
         },
-        Route::Call => match api.call(tipe, task).await {
+        Route::Call => match senders.direct.call(task).await {
             Ok(response) => Generation::Sent(response.prompt_ids),
             Err(e) => Generation::Failed(format!("Failed to send: {e}")),
         },
@@ -170,7 +188,7 @@ pub(super) async fn generate_scene(doc: RwSignal<Doc>, api: PlapApi, key: usize,
 /// Safe to outlive the page.
 async fn queue_scenes(
     doc: RwSignal<Doc>,
-    api: PlapApi,
+    senders: Senders,
     range: RangeSlice,
     note: RwSignal<Option<Result<String, String>>>,
 ) {
@@ -190,7 +208,7 @@ async fn queue_scenes(
     note.try_set(None);
     let (keys, tasks): (Vec<usize>, Vec<Prepared>) = tasks.into_iter().unzip();
     let count = keys.len();
-    let outcome = match api.queue(&storyline, tipe, tasks).await {
+    let outcome = match senders.queue_for(tipe).queue(&storyline, tasks).await {
         Ok(response) => Generation::Queued(response.command.action_id),
         Err(e) => Generation::Failed(format!("Failed to queue: {e}")),
     };
@@ -207,7 +225,7 @@ async fn queue_scenes(
 
 /// Picks a run of scenes with one slider, and queues them together.
 #[component]
-pub(super) fn QueueRange(doc: RwSignal<Doc>, plap: StoredValue<PlapApi>) -> impl IntoView {
+pub(super) fn QueueRange(doc: RwSignal<Doc>, senders: StoredValue<Senders>) -> impl IntoView {
     let count = Memo::new(move |_| doc.with(|d| i32::try_from(d.keys.len()).unwrap_or(i32::MAX)));
     // `None` until the slider is touched: every scene
     let picked = RwSignal::new(None::<RangeSlice>);
@@ -239,7 +257,7 @@ pub(super) fn QueueRange(doc: RwSignal<Doc>, plap: StoredValue<PlapApi>) -> impl
     let on_queue = move |_| {
         leptos::task::spawn_local(queue_scenes(
             doc,
-            plap.get_value(),
+            senders.get_value(),
             range.get_untracked(),
             note,
         ));
