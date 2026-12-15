@@ -50,10 +50,11 @@ ci-build:
 	cargo check --all-targets
 
 ci-lint:
-	cargo clippy -p backend --features datatransfer
+	cargo clippy --workspace --all-targets
 
+# frontend is wasm-only: ci-frontend checks it
 ci-test:
-	cargo test -p backend --features datatransfer
+	cargo test --workspace --exclude frontend
 
 ci-typos:
 	typos

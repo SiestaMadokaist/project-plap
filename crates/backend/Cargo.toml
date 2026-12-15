@@ -18,7 +18,6 @@ path = "src/bin/cron/main.rs"
 [[bin]]
 name = "worker-trusted"
 path = "src/bin/worker_trusted/main.rs"
-required-features = ["datatransfer"]
 
 [[bin]]
 name = "worker-external"
