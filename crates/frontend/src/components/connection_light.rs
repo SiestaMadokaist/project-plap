@@ -1,5 +1,6 @@
 //! A dot showing whether the server can reach this page: green when connected,
-//! gray while connecting, red when not. Clicking it connects again.
+//! gray while connecting, red when not (a ring when switched off). Clicking it
+//! switches the connection off, or back on.
 
 use leptos::prelude::*;
 
@@ -12,11 +13,13 @@ pub fn ConnectionLight(connection: Connection) -> impl IntoView {
         Status::Connecting => "connecting",
         Status::Open => "open",
         Status::Closed => "closed",
+        Status::Off => "off",
     };
     let label = move || match status.get() {
-        Status::Connecting => "Connecting…",
-        Status::Open => "Live. Click to reconnect",
-        Status::Closed => "Disconnected. Click to reconnect",
+        Status::Connecting => "Connecting… Click to cancel",
+        Status::Open => "Live. Click to disconnect",
+        Status::Closed => "Connection lost, trying again. Click to connect now",
+        Status::Off => "Disconnected. Click to connect",
     };
 
     view! {
@@ -26,7 +29,7 @@ pub fn ConnectionLight(connection: Connection) -> impl IntoView {
             data-state=state
             title=label
             aria-label=label
-            on:click=move |_| connection.reconnect()
+            on:click=move |_| connection.toggle()
         ></button>
     }
 }

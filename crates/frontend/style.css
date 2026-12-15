@@ -1417,6 +1417,11 @@ body {
 .conn-light[data-state="closed"]::before {
   background: #ff9fae;
 }
+/* switched off on purpose: a ring, so it isn't taken for a lost connection */
+.conn-light[data-state="off"]::before {
+  background: none;
+  box-shadow: inset 0 0 0 2px #ff9fae;
+}
 /* where the preview panel would be, when it is hidden */
 .conn-floating {
   position: fixed;

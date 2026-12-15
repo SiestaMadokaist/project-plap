@@ -47,21 +47,39 @@ async fn sleep(ms: i32) {
 pub enum Status {
     Connecting,
     Open,
+    /// lost, and tried again after a wait
     Closed,
+    /// disconnected on purpose: stays so until asked to connect
+    Off,
 }
 
-/// A websocket kept open for as long as the component that asked for it.
+/// A websocket kept open for as long as the component that asked for it, unless
+/// it is switched off.
 #[derive(Clone, Copy)]
 pub struct Connection {
     pub status: ReadSignal<Status>,
     start: StoredValue<Rc<dyn Fn()>, LocalStorage>,
+    stop: StoredValue<Rc<dyn Fn()>, LocalStorage>,
 }
 
 impl Connection {
     /// Drops the current connection, or stops waiting for the next attempt, and
     /// connects right away.
-    pub fn reconnect(&self) {
+    pub fn connect(&self) {
         self.start.with_value(|start| start());
+    }
+
+    /// Drops the connection and doesn't connect again until asked to.
+    pub fn disconnect(&self) {
+        self.stop.with_value(|stop| stop());
+    }
+
+    /// Switches it off if it is on or connecting, and on if it isn't connected.
+    pub fn toggle(&self) {
+        match self.status.get_untracked() {
+            Status::Open | Status::Connecting => self.disconnect(),
+            Status::Closed | Status::Off => self.connect(),
+        }
     }
 }
 
@@ -131,6 +149,14 @@ pub fn listen(
         move || replace(&running, None)
     });
 
+    let stop: Rc<dyn Fn()> = Rc::new({
+        let running = running.clone();
+        move || {
+            replace(&running, None);
+            set_status.try_set(Status::Off);
+        }
+    });
+
     let on_message: Rc<dyn Fn(ServerMessage)> = Rc::new(on_message);
     let start: Rc<dyn Fn()> = Rc::new(move || {
         let (jwt, on_message) = (jwt.clone(), on_message.clone());
@@ -156,6 +182,7 @@ pub fn listen(
     Some(Connection {
         status,
         start: StoredValue::new_local(start),
+        stop: StoredValue::new_local(stop),
     })
 }
 
