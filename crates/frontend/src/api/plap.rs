@@ -8,11 +8,7 @@ use domain::{
     },
     errors::DomainError,
     storage::{StorageBucket, StoragePath, StoragePrefix},
-    storyboard::{
-        prepared::Prepared,
-        storyline::{StorylineId, StorylineType},
-        workflow::WorkflowName,
-    },
+    storyboard::{prepared::Prepared, storyline::StorylineId, workflow::WorkflowName},
     user::AllowedModel,
 };
 use dto::{
@@ -47,8 +43,6 @@ pub const BOOTSTRAP_PREFIX: &str = "setup/minimax/";
 pub struct PlapApi {
     auth: JWT,
     host: URL,
-    /// the API in front of the GPU server, which i2v is sent to
-    remote: URL,
     /// bucket the `comfyui/…` model tree is listed and copied from
     model_bucket: StorageBucket,
     /// bucket for generated input/output artifacts — not consumed yet, carried
@@ -61,14 +55,12 @@ impl PlapApi {
     pub fn new(
         auth: JWT,
         host: URL,
-        remote: URL,
         model_bucket: StorageBucket,
         io_bucket: StorageBucket,
     ) -> Self {
         Self {
             auth,
             host,
-            remote,
             model_bucket,
             io_bucket,
         }
@@ -221,19 +213,10 @@ impl PlapApi {
         Ok(resp.command)
     }
 
-    /// Where a scene of `tipe` is sent: text to image to the base API, i2v to the remote one.
-    fn host_for(&self, tipe: StorylineType) -> &URL {
-        match tipe {
-            StorylineType::T2I => &self.host,
-            StorylineType::I2V => &self.remote,
-        }
-    }
-
     /// Queue scenes of `storyline` as one command, for the worker to run in order.
     pub async fn queue(
         &self,
         storyline: &StorylineId,
-        tipe: StorylineType,
         tasks: Vec<Prepared>,
     ) -> Result<QueueInferenceResponse, DomainError> {
         let now = js_sys::Date::now() as u64;
@@ -247,7 +230,7 @@ impl PlapApi {
             tasks,
             priority: now,
         };
-        let url = self.host_for(tipe).e("/agents/command/push/queue");
+        let url = self.host.e("/agents/command/push/queue");
         let builder = Request::post(&url.0)
             .json(&payload)
             .map_err(|x| DomainError::Serialize(x.to_string()))?;
@@ -255,13 +238,9 @@ impl PlapApi {
     }
 
     /// Send one scene straight to the GPU server: no queue, no command.
-    pub async fn call(
-        &self,
-        tipe: StorylineType,
-        task: Prepared,
-    ) -> Result<CallInferenceResponse, DomainError> {
+    pub async fn call(&self, task: Prepared) -> Result<CallInferenceResponse, DomainError> {
         let payload = CallInferencePayload { tasks: vec![task] };
-        let url = self.host_for(tipe).e("/agents/command/push/call");
+        let url = self.host.e("/agents/command/push/call");
         let builder = Request::post(&url.0)
             .json(&payload)
             .map_err(|x| DomainError::Serialize(x.to_string()))?;

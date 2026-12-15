@@ -10,6 +10,7 @@ use std::collections::HashMap;
 const KEYS: &[&str] = &[
     "PLAP_API_BASE",
     "PLAP_API_REMOTE",
+    "PLAP_API_DIRECT_CALL",
     "PLAP_MODEL_BUCKET",
     "PLAP_IO_BUCKET",
     "PLAP_WS",
