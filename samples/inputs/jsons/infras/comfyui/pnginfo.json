@@ -505,10 +505,10 @@
                     "ver": "0.31.0"
                 },
                 "widgets_values": [
-                    "(( highly detailed, best quality, masterpiece, realistic, anime style, anime arts, detailed skin texture ))\n\na picture of (Ganyu:1.1) \\(Genshin Impact\\)\nshe is wearing Ganyu Costume with light blue wigs.\n\nshe is glancing at viewer, and showing seductive smirk.\n"
+                    "(( highly detailed, best quality, masterpiece, realistic, photograph, natural lighting ))\n\na picture of a red fox in a forest\nit has bright orange fur and a white chest.\n\nit is glancing at viewer, and standing still among the ferns.\n"
                 ],
                 "widgets_values_named": {
-                    "text": "(( highly detailed, best quality, masterpiece, realistic, anime style, anime arts, detailed skin texture ))\n\na picture of (Ganyu:1.1) \\(Genshin Impact\\)\nshe is wearing Ganyu Costume with light blue wigs.\n\nshe is glancing at viewer, and showing seductive smirk.\n"
+                    "text": "(( highly detailed, best quality, masterpiece, realistic, photograph, natural lighting ))\n\na picture of a red fox in a forest\nit has bright orange fur and a white chest.\n\nit is glancing at viewer, and standing still among the ferns.\n"
                 },
                 "color": "#232",
                 "bgcolor": "#353"
