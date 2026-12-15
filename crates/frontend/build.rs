@@ -8,9 +8,8 @@ use std::collections::HashMap;
 /// `make frontend-build` can still override the API base from a terraform output.
 /// Missing keys fall back to the defaults in `src/env.rs`.
 const KEYS: &[&str] = &[
-    "PLAP_API_BASE",
+    "PLAP_API_LOCAL",
     "PLAP_API_REMOTE",
-    "PLAP_API_DIRECT_CALL",
     "PLAP_MODEL_BUCKET",
     "PLAP_IO_BUCKET",
     "PLAP_WS",

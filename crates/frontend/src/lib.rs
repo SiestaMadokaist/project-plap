@@ -4,6 +4,7 @@ pub mod clipboard;
 pub mod components;
 pub mod debounce;
 pub mod env;
+pub mod i2v_host;
 pub mod media;
 pub mod notifications;
 pub mod pages;

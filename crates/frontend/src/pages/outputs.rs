@@ -65,7 +65,7 @@ fn release_dropdown(ev: &leptos::ev::Event) {
 pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView {
     use_page_title(|| "Outputs · Project-Plap".to_string());
 
-    let api = StoredValue::new(UploadApi::new(jwt.clone(), URL(ENV.api_base.into())));
+    let api = StoredValue::new(UploadApi::new(jwt.clone(), URL(ENV.api_local.into())));
     let dates = RwSignal::new(Vec::<NaiveDate>::new());
     let selected = RwSignal::new(None::<NaiveDate>);
     let files = RwSignal::new(Vec::<UploadedFile>::new());

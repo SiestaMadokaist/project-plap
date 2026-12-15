@@ -1,4 +1,4 @@
-//! Sending a scene to be generated: queued for the worker, or called straight on the server.
+//! Queueing scenes for the worker to generate.
 
 use domain::{
     commands::command::ActionId,
@@ -20,13 +20,12 @@ use pkg::{
 use super::Doc;
 use crate::{api::plap::PlapApi, components::range_slider::RangeSlider};
 
-/// The APIs a scene can be sent through: a queued t2i scene goes to `t2i`, a
-/// queued i2v scene to `i2v`, and any scene that is called to `direct`.
+/// The APIs a scene can be queued through: a t2i scene goes to `t2i`, an i2v scene
+/// to `i2v`.
 #[derive(Clone)]
 pub(super) struct Senders {
     pub t2i: PlapApi,
     pub i2v: PlapApi,
-    pub direct: PlapApi,
 }
 
 impl Senders {
@@ -44,8 +43,6 @@ pub(super) enum Generation {
     Sending,
     /// the id of the queued command
     Queued(ActionId),
-    /// the ids of the prompts that were sent to the server, without a queue
-    Sent(Vec<String>),
     Failed(String),
 }
 
@@ -159,27 +156,14 @@ impl Doc {
     }
 }
 
-/// Where a scene is sent: the worker's queue, or straight to the GPU server.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Route {
-    Queue,
-    Call,
-}
-
-/// Sends scene `key` as it is now, by `route`. Safe to outlive the page.
-pub(super) async fn generate_scene(doc: RwSignal<Doc>, senders: Senders, key: usize, route: Route) {
+/// Queues scene `key` as it is now. Safe to outlive the page.
+pub(super) async fn generate_scene(doc: RwSignal<Doc>, senders: Senders, key: usize) {
     let Some((storyline, tipe, task)) = doc.try_update(|d| d.start_generate(key)).flatten() else {
         return;
     };
-    let outcome = match route {
-        Route::Queue => match senders.queue_for(tipe).queue(&storyline, vec![task]).await {
-            Ok(response) => Generation::Queued(response.command.action_id),
-            Err(e) => Generation::Failed(format!("Failed to queue: {e}")),
-        },
-        Route::Call => match senders.direct.call(task).await {
-            Ok(response) => Generation::Sent(response.prompt_ids),
-            Err(e) => Generation::Failed(format!("Failed to send: {e}")),
-        },
+    let outcome = match senders.queue_for(tipe).queue(&storyline, vec![task]).await {
+        Ok(response) => Generation::Queued(response.command.action_id),
+        Err(e) => Generation::Failed(format!("Failed to queue: {e}")),
     };
     doc.try_update(|d| d.finish_generate(key, outcome));
 }
@@ -296,31 +280,21 @@ pub(super) fn QueueRange(doc: RwSignal<Doc>, senders: StoredValue<Senders>) -> i
 pub(super) fn GenerateButton(
     doc: RwSignal<Doc>,
     scene: usize,
-    on_generate: Callback<Route>,
+    on_generate: Callback<()>,
 ) -> impl IntoView {
     let generation = move || doc.with(|d| d.generations.get(&scene).cloned());
     let sending = move || matches!(generation(), Some(Generation::Sending));
     let refining = move || doc.with(|d| d.refining.contains(&scene));
 
     view! {
-        <div class="generate-row">
         <button
             class="ghost-btn"
             title="Ctrl+Enter"
             disabled=move || sending() || refining()
-            on:click=move |_| on_generate.run(Route::Queue)
+            on:click=move |_| on_generate.run(())
         >
-            {move || if sending() { "Sending…" } else { "Queue" }}
+            {move || if sending() { "Queueing…" } else { "Generate" }}
         </button>
-        <button
-            class="ghost-btn"
-            title="Ctrl+` · straight to the server, no queue"
-            disabled=move || sending() || refining()
-            on:click=move |_| on_generate.run(Route::Call)
-        >
-            "Call"
-        </button>
-        </div>
         {move || match generation() {
             Some(Generation::Queued(id)) => {
                 Some(
@@ -332,14 +306,6 @@ pub(super) fn GenerateButton(
             }
             Some(Generation::Failed(e)) => {
                 Some(view! { <p class="auth-error">{e}</p> }.into_any())
-            }
-            Some(Generation::Sent(ids)) => {
-                Some(
-                    view! {
-                        <p class="muted">"Sent to the server " <span class="cmd-id">{ids.join(", ")}</span></p>
-                    }
-                        .into_any(),
-                )
             }
             Some(Generation::Sending) | None => None,
         }}

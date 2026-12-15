@@ -136,7 +136,7 @@ TRUSTED_ENV ?= $(ENV_DIR)/.env.trusted.remote
 TRUSTED_ENV_S3 ?= s3://virginia-ramadoka/comfyui/setup/worker-trusted.env
 
 deploy-trusted:
-	cargo build --release -p backend --features datatransfer --bin worker-trusted
+	cargo build --release --config 'profile.release.strip=true' -p backend --features datatransfer --bin worker-trusted
 	aws s3 cp target/release/worker-trusted $(TRUSTED_S3)
 	aws s3 cp $(TRUSTED_ENV) $(TRUSTED_ENV_S3)
 
@@ -216,10 +216,10 @@ FRONTEND_ENV = set -a; [ ! -f $(ENV_DIR)/.env.frontend ] || . $(ENV_DIR)/.env.fr
 frontend-serve:
 	$(FRONTEND_ENV) cd crates/frontend && trunk serve
 
-# PLAP_API_BASE is set from terraform's api_url output when the stack is applied,
+# PLAP_API_LOCAL is set from terraform's api_url output when the stack is applied,
 # so a shipped bundle targets the deployed API.
 frontend-build:
-	$(FRONTEND_ENV) cd crates/frontend && $(if $(strip $(API_URL)),PLAP_API_BASE="$(API_URL)" )trunk build --release
+	$(FRONTEND_ENV) cd crates/frontend && $(if $(strip $(API_URL)),PLAP_API_LOCAL="$(API_URL)" )trunk build --release
 
 # Upload dist/ to S3 and bust the CloudFront cache.
 # Hashed JS/WASM get a 1-year immutable cache; index.html is never cached.

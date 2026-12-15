@@ -48,7 +48,7 @@ use web_sys::HtmlElement;
 
 use self::{
     args::ArgsInput,
-    generate::{generate_scene, GenerateButton, Generation, QueueRange, Route, Senders},
+    generate::{generate_scene, GenerateButton, Generation, QueueRange, Senders},
     image::SceneImages,
     image::{Frame, ImageState},
     library::Library,
@@ -62,6 +62,7 @@ use crate::{
     components::{dash_bar::DashBar, live_preview::LivePreview, page_title::use_page_title},
     debounce::debounced,
     env::ENV,
+    i2v_host::I2vHost,
 };
 
 /// How long typing has to pause before a scene is re-evaluated.
@@ -680,15 +681,14 @@ fn SceneRow(
     };
 
     // same as refining: evaluate first, and stop if that fails
-    let generate = move |route: Route| {
+    let generate = move || {
         sync_and_evaluate();
         if doc.with_untracked(|d| !d.errors.contains_key(&scene)) {
-            spawn_local(generate_scene(doc, senders.get_value(), scene, route));
+            spawn_local(generate_scene(doc, senders.get_value(), scene));
         }
     };
 
-    // from anywhere in the scene: Ctrl+Enter queues, Ctrl+` (the ~ key) calls,
-    // Ctrl+Space refines
+    // from anywhere in the scene: Ctrl+Enter generates, Ctrl+Space refines
     let on_scene_key = move |ev: leptos::ev::KeyboardEvent| {
         if !ev.ctrl_key() || ev.alt_key() {
             return;
@@ -698,11 +698,9 @@ fn SceneRow(
             sync_and_evaluate();
             return;
         }
-        // by physical key: "Backquote" is both ` and ~
-        let route = match ev.code().as_str() {
-            "Enter" | "NumpadEnter" if !ev.shift_key() => Some(Route::Queue),
-            "Backquote" => Some(Route::Call),
-            "Space" => None,
+        let generating = match ev.code().as_str() {
+            "Enter" | "NumpadEnter" => true,
+            "Space" => false,
             _ => return,
         };
         ev.prevent_default();
@@ -710,12 +708,11 @@ fn SceneRow(
         if ev.repeat() {
             return;
         }
-        match route {
-            Some(route) => {
-                commit_focused(&ev);
-                generate(route);
-            }
-            None => refine(),
+        if generating {
+            commit_focused(&ev);
+            generate();
+        } else {
+            refine();
         }
     };
 
@@ -863,7 +860,7 @@ fn SceneRow(
                         on:click=on_refined_click
                     ></textarea>
 
-                    <GenerateButton doc scene on_generate=Callback::new(generate) />
+                    <GenerateButton doc scene on_generate=Callback::new(move |()| generate()) />
                 </div>
 
                 <div class="scene-column">
@@ -1006,11 +1003,11 @@ fn StorylineView(
 pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView {
     let account = jwt.clone();
     let preview = jwt.clone();
-    let host = URL(ENV.api_base.into());
+    let host = URL(ENV.api_local.into());
     let api = StoredValue::new(WorkerApi::new(jwt.clone(), host.clone()));
     let uploads = StoredValue::new(UploadApi::new(jwt.clone(), host.clone()));
-    // one instance per API: t2i and everything else go to the base one, a queued
-    // i2v scene to the remote one, and a call to the direct one
+    // one instance per API: everything goes to the local one, except an i2v scene,
+    // which is queued on the one the controls page picked
     let api_at = |base: &str| {
         PlapApi::new(
             jwt.clone(),
@@ -1019,11 +1016,10 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
             StorageBucket(ENV.io_bucket.to_string()),
         )
     };
-    let plap = StoredValue::new(api_at(ENV.api_base));
+    let plap = StoredValue::new(api_at(ENV.api_local));
     let senders = StoredValue::new(Senders {
-        t2i: api_at(ENV.api_base),
-        i2v: api_at(ENV.api_remote),
-        direct: api_at(ENV.api_direct_call),
+        t2i: api_at(ENV.api_local),
+        i2v: api_at(I2vHost::load().url()),
     });
     let library = Library::new(TemplateApi::new(jwt, host));
     library.refresh();

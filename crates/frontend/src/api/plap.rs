@@ -16,10 +16,7 @@ use dto::{
         commands,
         commands::CpModelPayload,
         computes,
-        inference::{
-            CallInferencePayload, CallInferenceResponse, QueueInferencePayload,
-            QueueInferenceResponse,
-        },
+        inference::{QueueInferencePayload, QueueInferenceResponse},
         models,
         workflows::{
             UserModelsResponse, WorkflowKind, WorkflowListPayload, WorkflowListResponse,
@@ -235,16 +232,6 @@ impl PlapApi {
             .json(&payload)
             .map_err(|x| DomainError::Serialize(x.to_string()))?;
         self.send::<QueueInferenceResponse>(builder).await?.get()
-    }
-
-    /// Send one scene straight to the GPU server: no queue, no command.
-    pub async fn call(&self, task: Prepared) -> Result<CallInferenceResponse, DomainError> {
-        let payload = CallInferencePayload { tasks: vec![task] };
-        let url = self.host.e("/agents/command/push/call");
-        let builder = Request::post(&url.0)
-            .json(&payload)
-            .map_err(|x| DomainError::Serialize(x.to_string()))?;
-        self.send::<CallInferenceResponse>(builder).await?.get()
     }
 
     /// Drop one queued command by its `action_id`.

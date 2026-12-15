@@ -14,6 +14,7 @@ use crate::{
     api::plap::{PlapApi, BOOTSTRAP_PREFIX},
     components::{dash_bar::DashBar, page_title::use_page_title},
     env::ENV,
+    i2v_host::I2vHost,
     session,
 };
 
@@ -546,6 +547,45 @@ fn SyncBootstraps(api: PlapApi, bump_queue: WriteSignal<u32>) -> impl IntoView {
     }
 }
 
+/// Picks the API image-to-video scenes are queued on, and keeps it in the browser.
+/// The Storyboard reads it when it opens.
+#[component]
+fn I2vHostPanel(host: RwSignal<I2vHost>) -> impl IntoView {
+    let on_pick = move |ev: leptos::ev::Event| {
+        let value = event_target_value(&ev);
+        if let Some(picked) = I2vHost::ALL.into_iter().find(|h| h.label() == value) {
+            picked.save();
+            host.set(picked);
+        }
+    };
+
+    view! {
+        <section class="panel">
+            <header class="panel-head">
+                <h2 class="panel-title">"Image-to-video host"</h2>
+            </header>
+            <select class="panel-input" on:change=on_pick>
+                {I2vHost::ALL
+                    .into_iter()
+                    .map(|option| {
+                        view! {
+                            <option
+                                value=option.label()
+                                prop:selected=move || host.get() == option
+                            >
+                                {format!("{} · {}", option.label(), option.url())}
+                            </option>
+                        }
+                    })
+                    .collect_view()}
+            </select>
+            <p class="muted panel-note">
+                "Where an i2v scene is queued from the Storyboard, and whose queue \"In progress\" shows."
+            </p>
+        </section>
+    }
+}
+
 /// Standalone action panel: pull a civitai model version by id into the agent
 /// queue. Sits above the "In progress" queue in its column.
 #[component]
@@ -608,11 +648,22 @@ fn CivitaiPull(api: PlapApi, bump_queue: WriteSignal<u32>) -> impl IntoView {
     }
 }
 
-/// Agent commands currently in the queue. For now just `action_id` + `priority`,
-/// each with a delete button.
+/// An API client for the host at `url`.
+fn plap_at(jwt: &JWT, url: &str) -> PlapApi {
+    PlapApi::new(
+        jwt.clone(),
+        URL(url.to_string()),
+        StorageBucket(ENV.model_bucket.to_string()),
+        StorageBucket(ENV.io_bucket.to_string()),
+    )
+}
+
+/// Agent commands currently in the queue of the image-to-video host. For now just
+/// `action_id` + `priority`, each with a delete button.
 #[component]
 fn AgentCommands(
-    api: PlapApi,
+    jwt: JWT,
+    host: RwSignal<I2vHost>,
     set_session: WriteSignal<Option<JWT>>,
     /// refetch trigger — bumped here on delete, and by the action panels on queue
     reload: ReadSignal<u32>,
@@ -620,10 +671,11 @@ fn AgentCommands(
 ) -> impl IntoView {
     let (status, set_status) = signal(String::new());
 
+    // the host is read again whenever it changes, which also lists again
     let items = LocalResource::new({
-        let api = api.clone();
+        let jwt = jwt.clone();
         move || {
-            let api = api.clone();
+            let api = plap_at(&jwt, host.get().url());
             reload.track();
             async move { api.list_taskqueue().await }
         }
@@ -633,7 +685,9 @@ fn AgentCommands(
         <section class="panel">
             <header class="panel-head">
                 <h2 class="panel-title">"In progress"</h2>
-                <span class="panel-prefix">"agent queue"</span>
+                <span class="panel-prefix">
+                    {move || format!("agent queue · {}", host.get().label())}
+                </span>
                 <button
                     class="peek-btn panel-refresh"
                     title="Refresh"
@@ -652,9 +706,9 @@ fn AgentCommands(
                 view! { <p class="muted panel-note">"Loading…"</p> }
             }>
                 {
-                    let api = api.clone();
+                    let jwt = jwt.clone();
                     move || {
-                        let api = api.clone();
+                        let jwt = jwt.clone();
                         Suspend::new(async move {
                             match items.await {
                                 Ok(resp) => {
@@ -672,10 +726,13 @@ fn AgentCommands(
                                             let prio = c.priority;
                                             let stage = c.status();
                                             let on_delete = {
-                                                let api = api.clone();
+                                                let jwt = jwt.clone();
                                                 let del = c.action_id.clone();
                                                 move |_| {
-                                                    let api = api.clone();
+                                                    let api = plap_at(
+                                                        &jwt,
+                                                        host.get_untracked().url(),
+                                                    );
                                                     let del = del.clone();
                                                     set_status
                                                         .set(format!("Deleting {}…", del.0));
@@ -955,12 +1012,10 @@ fn ComputePanel(api: PlapApi, set_session: WriteSignal<Option<JWT>>) -> impl Int
 pub fn Controls(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView {
     use_page_title(|| "Controls · Project-Plap".to_string());
     let account = jwt.clone();
-    let api = PlapApi::new(
-        jwt,
-        URL(ENV.api_remote.to_string()),
-        StorageBucket(ENV.model_bucket.to_string()),
-        StorageBucket(ENV.io_bucket.to_string()),
-    );
+    let queue_jwt = jwt.clone();
+    let api = plap_at(&jwt, ENV.api_remote);
+    // where i2v is queued, and so whose queue is listed
+    let i2v_host = RwSignal::new(I2vHost::load());
 
     // shared refetch trigger for the agent-queue panel: queue actions in the model
     // panels and deletes in the queue panel all bump it.
@@ -975,6 +1030,7 @@ pub fn Controls(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVie
                 <ComputePanel api=api.clone() set_session />
                 <div class="panels">
                     <div class="panel-col">
+                        <I2vHostPanel host=i2v_host />
                         <SyncBootstraps api=api.clone() bump_queue=set_queue_reload />
                         <ModelList
                             api=api.clone()
@@ -996,7 +1052,8 @@ pub fn Controls(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVie
                     <div class="panel-col">
                         <CivitaiPull api=api.clone() bump_queue=set_queue_reload />
                         <AgentCommands
-                            api=api.clone()
+                            jwt=queue_jwt
+                            host=i2v_host
                             set_session
                             reload=queue_reload
                             set_reload=set_queue_reload

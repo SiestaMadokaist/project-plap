@@ -86,7 +86,7 @@ fn Media(file: UploadedFile, autoplay: RwSignal<bool>) -> impl IntoView {
 
 #[component]
 pub fn LivePreview(jwt: JWT) -> impl IntoView {
-    let api = StoredValue::new(UploadApi::new(jwt.clone(), URL(ENV.api_base.into())));
+    let api = StoredValue::new(UploadApi::new(jwt.clone(), URL(ENV.api_local.into())));
     let files = RwSignal::new(Vec::<UploadedFile>::new());
     let index = RwSignal::new(0_usize);
     let error = RwSignal::new(None::<String>);

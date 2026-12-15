@@ -56,7 +56,7 @@ async fn authenticate(step: RwSignal<Step>) -> Result<JWT, String> {
     // let address = AddressETH(account.trim_start_matches("0x").to_lowercase());
 
     step.set(Step::Requesting);
-    let api = AuthApi::new(URL(ENV.api_base.to_string()));
+    let api = AuthApi::new(URL(ENV.api_local.to_string()));
     let now = Timestamp((js_sys::Date::now() / 1000.0) as i64);
     let req = ReqChallenge::new(address, now, Second(REQUEST_TTL_SECONDS));
     let challenge = api
