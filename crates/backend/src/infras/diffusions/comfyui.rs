@@ -32,13 +32,9 @@ impl ComfyUI {
         Self { base_url, client }
     }
 
-    /// Copies the image an i2v task starts from onto the server, where its `LoadImage` can
-    /// read it. Returns the name it has there.
-    async fn upload_image(&self, id: &PromptId, args: &I2V) -> Result<String, DomainError> {
-        let source = args
-            .image_ref
-            .as_ref()
-            .ok_or_else(|| invalid("i2v needs an image_ref"))?;
+    /// Copies an input image of an i2v task onto the server, where its `LoadImage` can read
+    /// it. It is called `stem` there, unless the server says otherwise; returns that name.
+    async fn upload_image(&self, stem: &str, source: &URL) -> Result<String, DomainError> {
         let response = self
             .client
             .get(&source.0)
@@ -47,7 +43,7 @@ impl ComfyUI {
             .map_err(|e| unreachable(e.without_url()))?;
         let status = response.status();
         if !status.is_success() {
-            return Err(invalid(format!("image_ref answered {status}")));
+            return Err(invalid(format!("an input image answered {status}")));
         }
         let bytes = response
             .bytes()
@@ -55,12 +51,11 @@ impl ComfyUI {
             .map_err(|e| unreachable(e.without_url()))?;
         if bytes.len() > MAX_IMAGE_BYTES {
             return Err(invalid(format!(
-                "image_ref is {} bytes, the most is {MAX_IMAGE_BYTES}",
+                "an input image is {} bytes, the most is {MAX_IMAGE_BYTES}",
                 bytes.len()
             )));
         }
-        // named after the prompt: nothing else can have the same name
-        let name = format!("plap-{id}.{}", image_extension(&source.0));
+        let name = format!("{stem}.{}", image_extension(&source.0));
         let part = reqwest::multipart::Part::bytes(bytes.to_vec()).file_name(name.clone());
         let form = reqwest::multipart::Form::new()
             .part("image", part)
@@ -128,31 +123,42 @@ fn slot_error(e: SlotError) -> DomainError {
     invalid(e.to_string())
 }
 
-/// The workflow's nodes with the task's models in their slots. Nothing else of the workflow is
-/// changed: every other model stays the one it names.
+/// The workflow's nodes with the task's models in their slots, once the task fits the workflow.
+/// Nothing else of the workflow is changed: every other model stays the one it names.
 fn with_models(params: &Prepared, workflow: &WorkflowFile) -> Result<PromptNodes, DomainError> {
     let mut filled = workflow.clone();
     filled.set_models(&params.models).map_err(slot_error)?;
-    if let InferenceArgs::Anima(args) = &params.args {
-        filled.set_loras(&args.loras).map_err(slot_error)?;
+    match &params.args {
+        InferenceArgs::Anima(args) => filled.set_loras(&args.loras).map_err(slot_error)?,
+        InferenceArgs::LTX(args) => filled
+            .meta
+            .check_last_frame(args.last_image_ref.is_some())
+            .map_err(slot_error)?,
     }
     Ok(filled.nodes)
 }
 
-/// the workflow with the values of this task filled in. `image` is the name the input image
-/// has on the server, for the tasks that start from one.
+/// the names the input images of a task have on the server
+#[derive(Debug, Default)]
+struct Images {
+    first: Option<String>,
+    last: Option<String>,
+}
+
+/// the workflow with the values of this task filled in. `images` are those of the tasks that
+/// start from one.
 fn fill(
     id: &PromptId,
     params: &Prepared,
     workflow: &WorkflowFile,
-    image: Option<&str>,
+    images: &Images,
 ) -> Result<PromptNodes, DomainError> {
     let nodes = with_models(params, workflow)?;
     match &params.args {
         InferenceArgs::Anima(_) => fill_t2i(id, params, nodes),
         InferenceArgs::LTX(args) => {
-            let image = image.ok_or_else(|| invalid("i2v needs its input image"))?;
-            fill_i2v(id, params, args, nodes, image)
+            let last_frame = workflow.meta.last_frame.as_deref();
+            fill_i2v(id, params, args, nodes, images, last_frame)
         }
     }
 }
@@ -186,12 +192,28 @@ fn fill_i2v(
     params: &Prepared,
     args: &I2V,
     mut filled: PromptNodes,
-    image: &str,
+    images: &Images,
+    last_frame: Option<&str>,
 ) -> Result<PromptNodes, DomainError> {
     if args.duration.0 <= 0 || args.fps.0 <= 0 {
         return Err(invalid("duration and fps must be positive"));
     }
-    filled.set_input_image(image).map_err(missing)?;
+    let first = images
+        .first
+        .as_deref()
+        .ok_or_else(|| invalid("i2v needs its input image"))?;
+    filled.set_input_image(first, last_frame).map_err(missing)?;
+    if let Some(title) = last_frame {
+        if args.last_image_ref.is_some() {
+            let last = images
+                .last
+                .as_deref()
+                .ok_or_else(|| invalid("i2v needs its last image"))?;
+            filled.set_last_frame(title, last).map_err(missing)?;
+        } else {
+            filled.remove_node(title).map_err(slot_error)?;
+        }
+    }
     filled
         .set_video_prompt(&params.evaluated.finalized().0)
         .map_err(missing)?;
@@ -267,11 +289,21 @@ impl DiffusionClient for ComfyUI {
     ) -> Result<(), DomainError> {
         // what can be refused is refused before an image is moved
         with_models(params, workflow)?;
-        let image = match &params.args {
-            InferenceArgs::LTX(args) => Some(self.upload_image(id, args).await?),
-            InferenceArgs::Anima(_) => None,
-        };
-        let filled = fill(id, params, workflow, image.as_deref())?;
+        let mut images = Images::default();
+        if let InferenceArgs::LTX(args) = &params.args {
+            let source = args
+                .image_ref
+                .as_ref()
+                .ok_or_else(|| invalid("i2v needs an image_ref"))?;
+            // named after the prompt: nothing else can have the same name
+            let stem = format!("plap-{id}");
+            images.first = Some(self.upload_image(&stem, source).await?);
+            if let Some(source) = &args.last_image_ref {
+                let stem = format!("plap-{id}-last");
+                images.last = Some(self.upload_image(&stem, source).await?);
+            }
+        }
+        let filled = fill(id, params, workflow, &images)?;
         let body = json!({
             "prompt": filled,
             "prompt_id": id,
@@ -322,7 +354,7 @@ mod tests {
         types::unit::{Counter, Px},
     };
 
-    use domain::storyboard::inference::{I2V, T2I};
+    use domain::storyboard::inference::T2I;
 
     use super::*;
 
@@ -334,6 +366,12 @@ mod tests {
         include_str!("../../../../../samples/inputs/jsons/infras/comfyui/workflows/t2i-anima.json");
     const LTX_SAMPLE: &str =
         include_str!("../../../../../samples/inputs/jsons/infras/comfyui/workflows/i2v-ltx.json");
+    const FLF_SAMPLE: &str = include_str!(
+        "../../../../../samples/inputs/jsons/infras/comfyui/workflows/i2v-minimax-flf.json"
+    );
+    const FLF_UPSCALE_SAMPLE: &str = include_str!(
+        "../../../../../samples/inputs/jsons/infras/comfyui/workflows/i2v-minimax-flf-upscale.json"
+    );
 
     fn workflow(sample: &str) -> WorkflowFile {
         serde_json::from_str(sample).expect("sample is a workflow file")
@@ -368,7 +406,12 @@ mod tests {
     #[test]
     fn fills_the_t2i_workflow() -> Result<(), DomainError> {
         let t2i = workflow(T2I_SAMPLE);
-        let filled = serde_json::to_value(fill(&id(), &task("model.safetensors"), &t2i, None)?)?;
+        let filled = serde_json::to_value(fill(
+            &id(),
+            &task("model.safetensors"),
+            &t2i,
+            &Images::default(),
+        )?)?;
         let node = |n: &str| filled[n]["inputs"].clone();
         assert_eq!(node("1")["unet_name"], "model.safetensors");
         assert_eq!(node("4")["text"], "refined");
@@ -386,7 +429,7 @@ mod tests {
 
     #[test]
     fn a_model_slot_without_a_pick_is_refused() {
-        let result = fill(&id(), &task(""), &workflow(T2I_SAMPLE), None);
+        let result = fill(&id(), &task(""), &workflow(T2I_SAMPLE), &Images::default());
         assert!(matches!(result, Err(DomainError::ValidationError(_))));
     }
 
@@ -400,16 +443,70 @@ mod tests {
                 duration: pkg::types::time::Second(6),
                 fps: Counter(24),
                 image_ref: Some(URL("https://bucket.example/a/photo.webp?sig=1".into())),
+                last_image_ref: None,
                 megapixels: None,
             }),
         }
+    }
+
+    fn uploaded(first: Option<&str>, last: Option<&str>) -> Images {
+        Images {
+            first: first.map(str::to_string),
+            last: last.map(str::to_string),
+        }
+    }
+
+    fn with_last_image(mut task: Prepared) -> Prepared {
+        if let InferenceArgs::LTX(args) = &mut task.args {
+            args.last_image_ref = Some(URL("https://bucket.example/a/end.png".into()));
+        }
+        task
+    }
+
+    #[test]
+    fn each_image_goes_into_its_own_node() -> Result<(), DomainError> {
+        let task = with_last_image(i2v_task("mine.safetensors"));
+        let images = uploaded(Some("start.webp"), Some("end.png"));
+        let filled = serde_json::to_value(fill(&id(), &task, &workflow(FLF_SAMPLE), &images)?)?;
+        assert_eq!(filled["114"]["inputs"]["image"], "start.webp");
+        assert_eq!(filled["115"]["inputs"]["image"], "end.png");
+        Ok(())
+    }
+
+    #[test]
+    fn without_a_last_image_its_node_is_removed() -> Result<(), DomainError> {
+        let task = i2v_task("mine.safetensors");
+        let images = uploaded(Some("start.webp"), None);
+        for sample in [FLF_SAMPLE, FLF_UPSCALE_SAMPLE] {
+            let filled = serde_json::to_value(fill(&id(), &task, &workflow(sample), &images)?)?;
+            assert!(filled.get("115").is_none());
+            assert!(filled["105:104"]["inputs"].get("last_frame").is_none());
+            assert_eq!(
+                filled["105:104"]["inputs"]["first_frame"],
+                json!(["114", 0])
+            );
+            assert_eq!(filled["114"]["inputs"]["image"], "start.webp");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_last_image_is_refused_by_a_workflow_that_cannot_end_on_one() {
+        let images = uploaded(Some("a.png"), Some("b.png"));
+        let task = with_last_image(i2v_task("m.safetensors"));
+        assert!(fill(&id(), &task, &workflow(LTX_SAMPLE), &images).is_err());
     }
 
     #[test]
     fn fills_the_i2v_workflow() -> Result<(), DomainError> {
         let task = i2v_task("mine.safetensors");
         let ltx = workflow(LTX_SAMPLE);
-        let filled = serde_json::to_value(fill(&id(), &task, &ltx, Some("plap-x.webp"))?)?;
+        let filled = serde_json::to_value(fill(
+            &id(),
+            &task,
+            &ltx,
+            &uploaded(Some("plap-x.webp"), None),
+        )?)?;
         for slot_node in ["320:316", "320:279", "320:317"] {
             assert_eq!(filled[slot_node]["inputs"]["ckpt_name"], "mine.safetensors");
         }
@@ -431,7 +528,7 @@ mod tests {
     fn i2v_is_refused_without_what_it_cannot_do_without() {
         let refused = |task: &Prepared, wf: &WorkflowFile, image: Option<&str>| {
             matches!(
-                fill(&id(), task, wf, image),
+                fill(&id(), task, wf, &uploaded(image, None)),
                 Err(DomainError::ValidationError(_))
             )
         };

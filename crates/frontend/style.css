@@ -608,6 +608,12 @@ body {
   width: 160px;
 }
 
+.scene-frame {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 .dropzone {
   display: grid;
   place-items: center;

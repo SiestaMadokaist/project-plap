@@ -49,8 +49,8 @@ use web_sys::HtmlElement;
 use self::{
     args::ArgsInput,
     generate::{generate_scene, GenerateButton, Generation, QueueRange, Route},
-    image::ImageState,
-    image::SceneImage,
+    image::SceneImages,
+    image::{Frame, ImageState},
     library::Library,
     models::{load_user_models, UserModels},
     story_dialog::StoryDialog,
@@ -99,6 +99,7 @@ fn blank_draft(tipe: StorylineType) -> Draft {
             duration: Second(10),
             fps: Counter(20),
             image_ref: None,
+            last_image_ref: None,
             megapixels: None,
         }),
     };
@@ -128,8 +129,8 @@ struct Doc {
     refining: HashSet<usize>,
     /// `(done, total)` while every scene is being refined
     refine_progress: Option<(usize, usize)>,
-    /// this session's image uploads, by scene key
-    images: HashMap<usize, ImageState>,
+    /// this session's image uploads, by scene key and frame
+    images: HashMap<(usize, Frame), ImageState>,
     /// the last request to generate each scene, by scene key
     generations: HashMap<usize, Generation>,
     /// what the picked workflow takes, `None` until it is known
@@ -196,7 +197,7 @@ impl Doc {
             self.keys.remove(position);
             self.errors.remove(&key);
             self.generations.remove(&key);
-            self.forget_image(key);
+            self.forget_images(key);
         }
     }
 
@@ -236,7 +237,7 @@ impl Doc {
     /// Drops every scene, which turns pending work on them into a no-op.
     fn clear(&mut self) {
         for key in self.keys.clone() {
-            self.forget_image(key);
+            self.forget_images(key);
         }
         self.storyline.scenes.clear();
         self.keys.clear();
@@ -524,7 +525,7 @@ fn SceneRow(
     plap: StoredValue<PlapApi>,
     user_models: UserModels,
 ) -> impl IntoView {
-    // only image-to-video scenes have a source image
+    // only image-to-video scenes have images
     let has_image = doc.with_untracked(|d| {
         d.scene(scene)
             .is_some_and(|draft| matches!(draft.args, InferenceArgs::LTX(_)))
@@ -772,7 +773,7 @@ fn SceneRow(
             </div>
 
             <div class="scene-columns" class:with-image=has_image>
-                {has_image.then(|| view! { <SceneImage doc scene api=uploads /> })}
+                {has_image.then(|| view! { <SceneImages doc scene api=uploads /> })}
 
                 <div class="scene-column">
                     <label class="field-label">"Raw"</label>
@@ -975,6 +976,23 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
 
     let new_open = RwSignal::new(false);
 
+    // the browser asks before closing or reloading over unsaved changes
+    let leaving = window_event_listener(leptos::ev::beforeunload, move |ev| {
+        if library.has_unsaved() {
+            ev.prevent_default();
+            // what browsers that ignore `prevent_default` go by
+            ev.set_return_value("unsaved changes");
+        }
+    });
+    on_cleanup(move || leaving.remove());
+    // the header's links switch pages inside the app, which the above doesn't see
+    let may_leave = Callback::new(move |()| {
+        !library.has_unsaved()
+            || window()
+                .confirm_with_message("Leave the Storyboard? Unsaved changes will be lost.")
+                .unwrap_or(false)
+    });
+
     let on_theme = move |ev: leptos::ev::Event| {
         let value = event_target_value(&ev);
         library.open_theme(Theme::try_from(value).ok());
@@ -995,7 +1013,7 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
 
     view! {
         <main class="dash" on:dragover=ignore_files on:drop=ignore_files>
-            <DashBar jwt=account set_session />
+            <DashBar jwt=account set_session may_leave />
             <LivePreview jwt=preview />
 
             <section class="dash-body wide">

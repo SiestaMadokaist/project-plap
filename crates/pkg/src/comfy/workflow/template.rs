@@ -75,6 +75,20 @@ pub struct WorkflowMeta {
     /// none: the workflow takes no LoRA
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loras: Option<LoraSlot>,
+    /// the title of the `LoadImage` of the image the video may end on; a task without one has
+    /// that node removed. None: the workflow only starts from an image
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_frame: Option<String>,
+}
+
+impl WorkflowMeta {
+    /// A last image is only for a workflow that can end on one.
+    pub fn check_last_frame(&self, given: bool) -> Result<(), SlotError> {
+        match (&self.last_frame, given) {
+            (None, true) => Err(SlotError::NoLastFrame),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// A bare export (no `meta`) is refused rather than taken for a graph.
@@ -101,6 +115,8 @@ pub enum SlotError {
     Broken(String, String),
     #[error("this workflow takes no LoRA")]
     NoLoras,
+    #[error("this workflow takes no last_image_ref")]
+    NoLastFrame,
 }
 
 fn title_of(node: &ApiNode) -> Option<String> {
@@ -138,6 +154,34 @@ impl PromptNodes {
             *input = file.into();
             *node = serde_json::from_value(value).map_err(broken)?;
         }
+        Ok(())
+    }
+
+    /// Removes the node titled `title`, and every input that read from it. Only for a node
+    /// whose readers can do without.
+    pub fn remove_node(&mut self, title: &str) -> Result<(), SlotError> {
+        let ids: Vec<String> = self
+            .nodes()
+            .filter(|(_, node)| title_of(node).as_deref() == Some(title))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let id = match ids.as_slice() {
+            [id] => id.clone(),
+            [] => return Err(SlotError::NoNode(title.to_string())),
+            _ => return Err(SlotError::SameTitle(title.to_string())),
+        };
+        let broken = |e: serde_json::Error| SlotError::Broken(title.to_string(), e.to_string());
+        let mut nodes = serde_json::to_value(&*self).map_err(broken)?;
+        let Some(map) = nodes.as_object_mut() else {
+            return Err(SlotError::NoNode(title.to_string()));
+        };
+        map.remove(&id);
+        for node in map.values_mut() {
+            if let Some(inputs) = node["inputs"].as_object_mut() {
+                inputs.retain(|_, input| input[0].as_str() != Some(id.as_str()));
+            }
+        }
+        *self = serde_json::from_value(nodes).map_err(broken)?;
         Ok(())
     }
 
@@ -242,10 +286,26 @@ mod tests {
 
     #[test]
     fn every_sample_is_a_workflow_file() {
-        for name in ["t2i-anima.json", "i2v-ltx.json", "i2v-minimax.json"] {
+        for name in [
+            "t2i-anima.json",
+            "i2v-ltx.json",
+            "i2v-minimax.json",
+            "i2v-minimax-flf.json",
+            "i2v-minimax-flf-upscale.json",
+        ] {
             let file = sample(name);
             assert_eq!(file.meta.models.len(), 1, "{name}");
         }
+    }
+
+    #[test]
+    fn a_last_image_is_only_for_a_workflow_that_can_end_on_one() {
+        let flf = sample("i2v-minimax-flf.json").meta;
+        assert_eq!(flf.check_last_frame(true), Ok(()));
+        assert_eq!(flf.check_last_frame(false), Ok(()));
+        let i2v = sample("i2v-minimax.json").meta;
+        assert_eq!(i2v.check_last_frame(false), Ok(()));
+        assert_eq!(i2v.check_last_frame(true), Err(SlotError::NoLastFrame));
     }
 
     #[test]
@@ -326,7 +386,10 @@ mod tests {
         let mut file = sample("t2i-anima.json");
         file.set_loras(&["a.safetensors".into(), "b.safetensors".into()])
             .unwrap();
-        assert_eq!(inputs(&file, "lora:1")["model"], serde_json::json!(["1", 0]));
+        assert_eq!(
+            inputs(&file, "lora:1")["model"],
+            serde_json::json!(["1", 0])
+        );
         assert_eq!(inputs(&file, "lora:1")["lora_name"], "a.safetensors");
         assert_eq!(
             inputs(&file, "lora:2")["model"],

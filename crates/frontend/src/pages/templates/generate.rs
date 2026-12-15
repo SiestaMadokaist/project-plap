@@ -123,13 +123,20 @@ impl Doc {
                 return Err("This workflow takes no LoRA: remove the scene's LoRAs");
             }
         }
+        let mut args = draft.args.clone();
+        if let InferenceArgs::LTX(i2v) = &mut args {
+            // kept in the draft, for switching back to a workflow that takes one
+            if meta.last_frame.is_none() {
+                i2v.last_image_ref = None;
+            }
+        }
         Ok(Prepared {
             workflow: Some(workflow),
             // signed by the api
             output_stem: None,
             models: self.storyline.models.clone(),
             evaluated,
-            args: draft.args.clone(),
+            args,
         })
     }
 }

@@ -64,6 +64,9 @@ pub struct I2V {
     pub fps: unit::Counter,
     // default: none
     pub image_ref: Option<URL>,
+    /// the image the video ends on, for the workflows that take one
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_image_ref: Option<URL>,
     /// size of the video, at most [`MAX_MEGAPIXELS`]; default: the workflow's own
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub megapixels: Option<f64>,
@@ -91,6 +94,7 @@ mod tests {
             duration: Second(10),
             fps: unit::Counter(20),
             image_ref: None,
+            last_image_ref: None,
             megapixels,
         };
         for ok in [None, Some(0.1), Some(MAX_MEGAPIXELS)] {
@@ -117,6 +121,7 @@ mod tests {
             duration: Second(10),
             fps: unit::Counter(20),
             image_ref: None,
+            last_image_ref: None,
             megapixels: None,
         });
         assert_eq!(video.medium(), Medium::Video);

@@ -8,7 +8,11 @@ use domain::{
     storyboard::{inference::InferenceArgs, prepared::Prepared},
     user::User,
 };
-use pkg::{comfy::workflow::template::WorkflowFile, macros::trait_clients, types::time::Timestamp};
+use pkg::{
+    comfy::workflow::template::WorkflowFile,
+    macros::trait_clients,
+    types::{strings::URL, time::Timestamp},
+};
 
 use crate::application::{
     ports::{
@@ -46,7 +50,7 @@ pub struct Checked {
     pub workflow: WorkflowFile,
 }
 
-/// The image of an i2v task is fetched by the server that runs it, so it has to be one of ours:
+/// Each image of an i2v task is fetched by the server that runs it, so it has to be one of ours:
 /// anything else would have a machine of ours fetch whatever address it was given.
 fn assert_own_image<C: InferenceChecks>(clients: &C, task: &Prepared) -> Result<(), DomainError> {
     let InferenceArgs::LTX(args) = &task.args else {
@@ -60,15 +64,16 @@ fn assert_own_image<C: InferenceChecks>(clients: &C, task: &Prepared) -> Result<
         .output_storage()
         .public_url(&StoragePath(String::new()));
     // `..` could walk out of our folder
-    if !image.0.starts_with(&own) || image.0.contains("..") {
+    let ours = |url: &URL| url.0.starts_with(&own) && !url.0.contains("..");
+    if !ours(image) || !args.last_image_ref.as_ref().is_none_or(ours) {
         return Err(DomainError::ValidationError(
-            "image_ref must be a file of the output storage".into(),
+            "image_ref and last_image_ref must be files of the output storage".into(),
         ));
     }
     Ok(())
 }
 
-/// Checks every task, each against the kind of its own arguments: its image is ours, it names a
+/// Checks every task, each against the kind of its own arguments: its images are ours, it names a
 /// workflow of its kind, and it picks, for every model slot of that workflow, one of the user's
 /// models that fits it. Nothing is queued or sent before all of them pass.
 ///
@@ -106,8 +111,12 @@ pub async fn check_tasks<C: InferenceChecks>(
     let mut checked = Vec::new();
     for (task, workflow) in tasks.iter().zip(workflows) {
         assert_models(user, &workflow.meta, &task.models)?;
-        if let InferenceArgs::Anima(args) = &task.args {
-            assert_loras(user, &workflow.meta, &args.loras)?;
+        match &task.args {
+            InferenceArgs::Anima(args) => assert_loras(user, &workflow.meta, &args.loras)?,
+            InferenceArgs::LTX(args) => workflow
+                .meta
+                .check_last_frame(args.last_image_ref.is_some())
+                .map_err(|e| DomainError::ValidationError(e.to_string()))?,
         }
         let mut task = task.clone();
         task.output_stem = match task.args {
@@ -139,7 +148,6 @@ pub mod fixtures {
         prompt::{base::Compiled, evaluated::Evaluated},
         types::{
             crypto::Eth0x,
-            strings::URL,
             time::Second,
             unit::{Counter, Px},
         },
@@ -161,9 +169,13 @@ pub mod fixtures {
     pub const LTX_SAMPLE: &str = include_str!(
         "../../../../../../../samples/inputs/jsons/infras/comfyui/workflows/i2v-ltx.json"
     );
+    pub const FLF_SAMPLE: &str = include_str!(
+        "../../../../../../../samples/inputs/jsons/infras/comfyui/workflows/i2v-minimax-flf.json"
+    );
     /// where the tasks find them
     pub const T2I_PATH: &str = "workflows/t2i/portrait.json";
     pub const LTX_PATH: &str = "workflows/i2v/ltx.json";
+    pub const FLF_PATH: &str = "workflows/i2v/flf.json";
     pub const OWN: &str = "https://s3.example/bucket/outputs/";
 
     pub fn signer() -> HmacAttribution {
@@ -179,12 +191,13 @@ pub mod fixtures {
     }
 
     impl Clients {
-        /// The model storage holds the two sample workflows; nothing is sent anywhere.
+        /// The model storage holds the sample workflows; nothing is sent anywhere.
         pub fn with_workflows() -> Self {
             let mut model = MockStorageClient::new();
             model.expect_read().returning(|path| match path.0.as_str() {
                 T2I_PATH => Ok(T2I_SAMPLE.into()),
                 LTX_PATH => Ok(LTX_SAMPLE.into()),
+                FLF_PATH => Ok(FLF_SAMPLE.into()),
                 _ => Err(DomainError::NotFound),
             });
             let mut clients = Self::unused();
@@ -267,7 +280,7 @@ pub mod fixtures {
         }
     }
 
-    /// alice may run one anima diffusion model, one LTX checkpoint and one SDXL checkpoint
+    /// alice may run an anima and a minimax diffusion model, an LTX and an SDXL checkpoint
     pub fn user() -> User {
         User {
             username: Username("alice".into()),
@@ -279,6 +292,7 @@ pub mod fixtures {
             models: vec![
                 allowed("anima.safetensors", Loader::Unet, "anima"),
                 allowed("ltx.safetensors", Loader::Checkpoint, "ltx"),
+                allowed("minimax.safetensors", Loader::Unet, "minimax"),
                 allowed("sdxl.safetensors", Loader::Checkpoint, "sdxl"),
                 allowed("style.safetensors", Loader::Lora, "anima"),
                 allowed("motion.safetensors", Loader::Lora, "ltx"),
@@ -321,6 +335,7 @@ pub mod fixtures {
                 duration: Second(10),
                 fps: Counter(20),
                 image_ref: image.map(|url| URL(url.into())),
+                last_image_ref: None,
                 megapixels: None,
             }),
         }
@@ -402,6 +417,32 @@ mod tests {
             assert!(refused(result), "{image:?}");
         }
         assert!(refused(check(&clients, vec![]).await));
+    }
+
+    #[tokio::test]
+    async fn a_last_image_is_optional_ours_and_only_where_it_can_end() {
+        let clients = Clients::with_workflows();
+        let task = |name: &str, model: &str, last: Option<String>| {
+            let mut task = i2v_task();
+            task.workflow = Some(workflow(name));
+            task.models = picked("video", model);
+            if let InferenceArgs::LTX(args) = &mut task.args {
+                args.last_image_ref = last.map(URL);
+            }
+            vec![task]
+        };
+        let flf = |last| task("flf", "minimax.safetensors", last);
+        let own = Some(format!("{OWN}alice/end.png"));
+        assert!(check(&clients, flf(own.clone())).await.is_ok());
+        assert!(check(&clients, flf(None)).await.is_ok());
+        assert!(
+            check(&clients, flf(Some("https://evil.example/end.png".into())))
+                .await
+                .is_err()
+        );
+        assert!(check(&clients, task("ltx", "ltx.safetensors", own))
+            .await
+            .is_err());
     }
 
     #[tokio::test]

@@ -156,6 +156,7 @@ mod tests {
                     family: "ltx".into(),
                 }],
                 loras: None,
+                last_frame: None,
             }
         }
 

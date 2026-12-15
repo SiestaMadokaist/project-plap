@@ -116,14 +116,30 @@ impl PromptNodes {
     pub const DURATION_TITLE: &'static str = "Duration";
     pub const FRAME_RATE_TITLE: &'static str = "Frame Rate";
 
-    /// `name` is a file in ComfyUI's input folder
-    pub fn set_input_image(&mut self, name: &str) -> Result<(), MissingNode> {
+    /// The image the video starts from. `name` is a file in ComfyUI's input folder;
+    /// `last_frame` is the title of the node of the image it ends on, which is not this one.
+    pub fn set_input_image(
+        &mut self,
+        name: &str,
+        last_frame: Option<&str>,
+    ) -> Result<(), MissingNode> {
+        let Some(ApiNode::Known(LoadImage(node))) = self.0.values_mut().find(
+            |v| matches!(v, ApiNode::Known(LoadImage(n)) if Some(n.meta.title()) != last_frame),
+        ) else {
+            return Err(MissingNode("LoadImage"));
+        };
+        node.inputs.image = name.into();
+        Ok(())
+    }
+
+    /// the image the video ends on, in the `LoadImage` titled `title`
+    pub fn set_last_frame(&mut self, title: &str, name: &str) -> Result<(), MissingNode> {
         let Some(ApiNode::Known(LoadImage(node))) = self
             .0
             .values_mut()
-            .find(|v| matches!(v, ApiNode::Known(LoadImage(_))))
+            .find(|v| matches!(v, ApiNode::Known(LoadImage(n)) if n.meta.title() == title))
         else {
-            return Err(MissingNode("LoadImage"));
+            return Err(MissingNode("LoadImage of the last frame"));
         };
         node.inputs.image = name.into();
         Ok(())
@@ -298,7 +314,7 @@ mod tests {
     #[test]
     fn fills_in_an_ltx_template() -> Result<(), Box<dyn std::error::Error>> {
         let mut nodes: PromptNodes = serde_json::from_value(ltx_nodes()?)?;
-        nodes.set_input_image("photo.png").unwrap();
+        nodes.set_input_image("photo.png", None).unwrap();
         nodes.set_video_prompt("a dog runs").unwrap();
         nodes.set_duration(6).unwrap();
         nodes.set_frame_rate(24).unwrap();
@@ -332,7 +348,7 @@ mod tests {
     fn a_minimax_template_takes_the_same_inputs() -> Result<(), Box<dyn std::error::Error>> {
         let mut file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(MINIMAX)?)?;
         let mut nodes: PromptNodes = serde_json::from_value(file["nodes"].take())?;
-        nodes.set_input_image("photo.png").unwrap();
+        nodes.set_input_image("photo.png", None).unwrap();
         nodes.set_video_prompt("a dog runs").unwrap();
         nodes.set_duration(6).unwrap();
         nodes.set_frame_rate(30).unwrap();
@@ -422,7 +438,10 @@ mod tests {
     #[test]
     fn a_t2i_template_is_not_an_ltx_one() -> Result<(), testhelper::Error> {
         let mut nodes = nodes()?;
-        assert_eq!(nodes.set_input_image("x"), Err(MissingNode("LoadImage")));
+        assert_eq!(
+            nodes.set_input_image("x", None),
+            Err(MissingNode("LoadImage"))
+        );
         assert_eq!(nodes.set_noise_seed(1), Err(MissingNode("RandomNoise")));
         assert_eq!(
             nodes.set_video_file_stem("x"),

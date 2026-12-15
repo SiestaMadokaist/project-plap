@@ -38,6 +38,7 @@ fn preview_workflow() -> WorkflowFile {
         meta: WorkflowMeta {
             label: "preview".into(),
             loras: None,
+            last_frame: None,
             models: vec![ModelSlot {
                 slot: "image".into(),
                 titles: vec!["Load Diffusion Model".into()],

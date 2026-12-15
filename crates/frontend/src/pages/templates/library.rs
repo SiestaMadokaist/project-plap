@@ -89,6 +89,13 @@ impl Library {
             .with(|o| o.iter().find(|(id, _)| *id == selected).cloned())
     }
 
+    /// Whether any storyline opened or made here has unsaved changes, on show or
+    /// not. Not reactive: for asking at the moment it matters.
+    pub fn has_unsaved(&self) -> bool {
+        self.opened
+            .with_untracked(|o| o.iter().any(|(_, doc)| doc.with_untracked(Doc::is_unsaved)))
+    }
+
     /// Fetches the themes.
     pub fn refresh(self) {
         let api = self.api.get_value();
