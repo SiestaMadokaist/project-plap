@@ -31,7 +31,7 @@ pub trait DiffusionClient: Send + Sync {
         &self,
         id: &PromptId,
         params: &storyboard::prepared::Prepared,
-        workflow: &Option<comfy::workflow::api::PromptNodes>,
+        workflow: &comfy::workflow::template::WorkflowFile,
     ) -> Result<(), DomainError>;
 
     async fn status(&self, id: &PromptId) -> Result<PromptStatus, DomainError>;
@@ -46,7 +46,7 @@ impl<T: DiffusionClient> DiffusionClient for Arc<T> {
         &self,
         id: &PromptId,
         params: &storyboard::prepared::Prepared,
-        workflow: &Option<comfy::workflow::api::PromptNodes>,
+        workflow: &comfy::workflow::template::WorkflowFile,
     ) -> Result<(), DomainError> {
         self.as_ref().submit(id, params, workflow).await
     }

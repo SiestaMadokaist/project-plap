@@ -18,7 +18,8 @@ use pkg::{
 use super::*;
 use crate::application::ports::{
     clients::{
-        container::{HasCivitai, HasDiffusion, HasModelStorage},
+        container::{HasCivitai, HasDiffusion, HasModelStorage, HasNotification},
+        notification::MockNotificationClient,
         diffusions::{DiffusionClient, MockDiffusionClient, PromptStatus},
         inference_model_provider::InferenceModelProvider,
         storage::MockStorageClient,
@@ -51,6 +52,12 @@ impl HasModelStorage for Clients {
         &self.storage
     }
 }
+impl HasNotification for Clients {
+    type Notification = MockNotificationClient;
+    fn notification(&self) -> MockNotificationClient {
+        unimplemented!("inference never announces a download")
+    }
+}
 impl HasCivitai for Clients {
     fn civitai(&self) -> Box<dyn InferenceModelProvider> {
         unimplemented!("inference never downloads models")
@@ -73,24 +80,38 @@ fn diffusion(statuses: Vec<PromptStatus>, submits: usize) -> MockDiffusionClient
     client
 }
 
+/// the workflow every task names, as the model storage holds it
+const T2I: &str = "workflows/t2i/portrait.json";
+const T2I_SAMPLE: &str = include_str!(
+    "../../../../../../../samples/inputs/jsons/infras/comfyui/workflows/t2i-anima.json"
+);
+
 fn clients(diffusion: MockDiffusionClient) -> Clients {
+    let mut storage = MockStorageClient::new();
+    storage
+        .expect_read()
+        .withf(|path| path.0 == T2I)
+        .returning(|_| Ok(T2I_SAMPLE.into()));
     Clients {
         diffusion: Arc::new(diffusion),
-        storage: MockStorageClient::new(),
+        storage,
     }
 }
 
 fn command(tasks: usize) -> CommandDomain {
     let task = Prepared {
-        wf_path: None,
-        checkpoint: String::new(),
+        output_stem: None,
+        workflow: Some(domain::storyboard::workflow::WorkflowName(
+            "portrait".into(),
+        )),
+        models: [("image".to_string(), "anima.safetensors".to_string())].into(),
         evaluated: Evaluated::new(Compiled("a scene".into())),
         args: InferenceArgs::Anima(T2I {
             height: Px(512),
             width: Px(512),
             n: Counter(1),
             step: Counter(1),
-            image_ref: None,
+            loras: Vec::new(),
         }),
     };
     CommandDomain::inference(

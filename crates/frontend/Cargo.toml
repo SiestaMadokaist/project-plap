@@ -16,6 +16,7 @@ wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 # drag and drop, shortcuts, copying and inputs on the templates page
 web-sys = { version = "0.3", features = [
+    "BeforeUnloadEvent",
     "Blob",
     "Clipboard",
     "DataTransfer",
@@ -27,6 +28,7 @@ web-sys = { version = "0.3", features = [
     "HtmlMediaElement",
     "HtmlVideoElement",
     "KeyboardEvent",
+    "MouseEvent",
     "Navigator",
     "Url",
     "Window",

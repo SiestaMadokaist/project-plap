@@ -1,11 +1,14 @@
 use domain::{
     errors::DomainError,
-    storyboard::storyline::{Storyline, StorylineId},
+    storyboard::{
+        storyline::{Storyline, StorylineId},
+        workflow::Theme,
+    },
 };
 use dto::{
     resources::templates::{
-        DeleteTemplatePayload, ListStoryTemplate, ReadTemplatePayload, ReadTemplateResponse,
-        WriteTemplatePayload,
+        DeleteTemplatePayload, ListStoryTemplate, ListTemplatePayload, ReadTemplatePayload,
+        ReadTemplateResponse, ThemesResponse, WriteTemplatePayload,
     },
     response::{Placeholder, Response},
 };
@@ -23,14 +26,22 @@ impl TemplateApi {
         Self { auth, host }
     }
 
-    /// Ids of every template belonging to the caller.
-    pub async fn list(&self) -> Result<Vec<String>, DomainError> {
+    /// The themes the caller keeps templates in.
+    pub async fn themes(&self) -> Result<Vec<Theme>, DomainError> {
+        let url = self.host.e("/story/themes");
+        let builder = Request::post(&url.0)
+            .build()
+            .map_err(|x| DomainError::Serialize(x.to_string()))?;
+        Ok(self.send::<ThemesResponse>(builder).await?.get()?.themes)
+    }
+
+    /// Ids of the caller's templates in `theme`.
+    pub async fn list(&self, theme: Theme) -> Result<Vec<StorylineId>, DomainError> {
         let url = self.host.e("/story/templates");
         let builder = Request::post(&url.0)
-            .json(&serde_json::json!({}))
+            .json(&ListTemplatePayload { theme })
             .map_err(|x| DomainError::Serialize(x.to_string()))?;
-        let resp = self.send::<ListStoryTemplate>(builder).await?.get()?;
-        Ok(resp.list.into_iter().map(|id| id.0).collect())
+        Ok(self.send::<ListStoryTemplate>(builder).await?.get()?.list)
     }
 
     /// Fetch one template.

@@ -70,6 +70,14 @@ pub struct LoadImage {
     other: serde_json::Map<String, serde_json::Value>,
 }
 
+/// Scales the input image to `megapixels` in total, keeping its ratio: that sets the video's size.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct ImageScaleToTotalPixels {
+    pub megapixels: serde_json::Value,
+    #[serde(flatten)]
+    other: serde_json::Map<String, serde_json::Value>,
+}
+
 /// A number, or a link to the node that computes it.
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct PrimitiveInt {

@@ -9,7 +9,9 @@ http:
   body:
     type: json
     data: |-
-      {}
+      {
+        "theme": "beach-vacation"
+      }
   auth:
     type: bearer
     token: "{{token}}"
@@ -21,4 +23,6 @@ settings:
   maxRedirects: 5
 
 docs: |-
-  List the caller's story templates. No payload.
+  The caller's stories of one theme, as ids:
+  `{"list": [{"theme": "beach-vacation", "name": "v1.i2v"}, {"theme": "beach-vacation", "name": "v1.t2i"}], ...}`.
+  Sorted by name, so `v1.i2v` and `v1.t2i` of one story are next to each other. Themes come from /story/themes.

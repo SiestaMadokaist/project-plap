@@ -5,6 +5,10 @@ mod args;
 mod generate;
 mod image;
 mod library;
+mod loras;
+mod models;
+mod story_dialog;
+mod workflow;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -14,14 +18,16 @@ use std::{
 
 use domain::{
     errors::DomainError,
-    storage::{StorageBucket, StoragePath},
+    storage::StorageBucket,
     storyboard::{
         draft::Draft,
         inference::{InferenceArgs, Medium, I2V, T2I},
         storyline::{Storyline, StorylineId, StorylineType},
+        workflow::Theme,
     },
 };
 use leptos::prelude::*;
+use pkg::comfy::workflow::template::WorkflowMeta;
 use pkg::{
     auth::claims::JWT,
     prompt::{
@@ -42,10 +48,13 @@ use web_sys::HtmlElement;
 
 use self::{
     args::ArgsInput,
-    generate::{generate_scene, GenerateButton, Generation},
-    image::ImageState,
-    image::SceneImage,
+    generate::{generate_scene, GenerateButton, Generation, QueueRange, Route},
+    image::SceneImages,
+    image::{Frame, ImageState},
     library::Library,
+    models::{load_user_models, UserModels},
+    story_dialog::StoryDialog,
+    workflow::WorkflowPicker,
 };
 use crate::{
     api::{plap::PlapApi, template::TemplateApi, upload::UploadApi, worker::WorkerApi},
@@ -59,24 +68,6 @@ use crate::{
 const EDIT_DEBOUNCE: Duration = Duration::from_secs(1);
 /// How long the "copied" note stays up.
 const COPIED_NOTE: Duration = Duration::from_secs(2);
-
-/// The `(label, path)` of the workflow a new storyline of type `tipe` uses.
-fn workflow_for(tipe: StorylineType) -> (&'static str, &'static str) {
-    match tipe {
-        StorylineType::T2I => ("T2I-ANIMA", "workflows/t2i-anima.json"),
-        StorylineType::I2V => ("I2V-LTX", "workflows/i2v-ltx.json"),
-    }
-}
-
-/// The checkpoint a new storyline of type `tipe` uses. Empty leaves the one the
-/// workflow names.
-fn checkpoint_for(tipe: StorylineType) -> &'static str {
-    match tipe {
-        StorylineType::T2I => "Diving-Anima_v9.0.safetensors",
-        // StorylineType::T2I => "rinfanima7030.safetensors",
-        StorylineType::I2V => "",
-    }
-}
 
 /// The short name of a storyline type, as shown on the page and in the tab.
 fn tipe_label(tipe: StorylineType) -> &'static str {
@@ -94,18 +85,6 @@ fn tipe_attr(tipe: Option<StorylineType>) -> Option<&'static str> {
     })
 }
 
-/// How a stored workflow is shown: its label if it's a known one, else the path.
-fn workflow_label(path: Option<&StoragePath>) -> String {
-    let Some(path) = path else {
-        return "(none)".to_string();
-    };
-    [StorylineType::T2I, StorylineType::I2V]
-        .map(workflow_for)
-        .into_iter()
-        .find(|(_, known)| *known == path.0)
-        .map_or_else(|| path.0.clone(), |(label, _)| label.to_string())
-}
-
 /// An empty scene with the default args for `tipe`.
 fn blank_draft(tipe: StorylineType) -> Draft {
     let args = match tipe {
@@ -114,12 +93,14 @@ fn blank_draft(tipe: StorylineType) -> Draft {
             height: Px(1008),
             n: Counter(1),
             step: Counter(8),
-            image_ref: None,
+            loras: Vec::new(),
         }),
         StorylineType::I2V => InferenceArgs::LTX(I2V {
             duration: Second(10),
             fps: Counter(20),
             image_ref: None,
+            last_image_ref: None,
+            megapixels: None,
         }),
     };
     Draft {
@@ -148,10 +129,12 @@ struct Doc {
     refining: HashSet<usize>,
     /// `(done, total)` while every scene is being refined
     refine_progress: Option<(usize, usize)>,
-    /// this session's image uploads, by scene key
-    images: HashMap<usize, ImageState>,
+    /// this session's image uploads, by scene key and frame
+    images: HashMap<(usize, Frame), ImageState>,
     /// the last request to generate each scene, by scene key
     generations: HashMap<usize, Generation>,
+    /// what the picked workflow takes, `None` until it is known
+    meta: Option<WorkflowMeta>,
 }
 
 impl Doc {
@@ -170,6 +153,7 @@ impl Doc {
             refine_progress: None,
             images: HashMap::new(),
             generations: HashMap::new(),
+            meta: None,
         }
     }
 
@@ -213,7 +197,7 @@ impl Doc {
             self.keys.remove(position);
             self.errors.remove(&key);
             self.generations.remove(&key);
-            self.forget_image(key);
+            self.forget_images(key);
         }
     }
 
@@ -253,7 +237,7 @@ impl Doc {
     /// Drops every scene, which turns pending work on them into a no-op.
     fn clear(&mut self) {
         for key in self.keys.clone() {
-            self.forget_image(key);
+            self.forget_images(key);
         }
         self.storyline.scenes.clear();
         self.keys.clear();
@@ -487,21 +471,23 @@ fn ParamEditor(
     }
 }
 
-/// Storyline-wide settings: the workflow (fixed at creation) on the left, the params shared by every
-/// scene on the right.
+/// Storyline-wide settings: the workflow, picked from the ones the server has for
+/// the storyline's type, on the left; the params shared by every scene on the right.
 #[component]
-fn StorylineSettings(doc: RwSignal<Doc>, api: StoredValue<WorkerApi>) -> impl IntoView {
+fn StorylineSettings(
+    doc: RwSignal<Doc>,
+    api: StoredValue<WorkerApi>,
+    plap: StoredValue<PlapApi>,
+    user_models: UserModels,
+) -> impl IntoView {
     let progress = Memo::new(move |_| doc.with(|d| d.refine_progress));
     let rows = RwSignal::new(doc.with_untracked(|d| to_rows(&d.storyline.params)));
     let on_change = Callback::new(move |params| doc.update(|d| d.storyline.params = params));
 
-    let workflow = doc.with_untracked(|d| workflow_label(d.storyline.wf_path.as_ref()));
-
     view! {
         <div class="scene-columns">
             <div class="scene-column">
-                <label class="field-label">"Workflow"</label>
-                <input class="panel-input" readonly=true value=workflow />
+                <WorkflowPicker doc plap user_models />
             </div>
 
             <div class="scene-column">
@@ -537,9 +523,9 @@ fn SceneRow(
     api: StoredValue<WorkerApi>,
     uploads: StoredValue<UploadApi>,
     plap: StoredValue<PlapApi>,
-    library: Library,
+    user_models: UserModels,
 ) -> impl IntoView {
-    // only image-to-video scenes have a source image
+    // only image-to-video scenes have images
     let has_image = doc.with_untracked(|d| {
         d.scene(scene)
             .is_some_and(|draft| matches!(draft.args, InferenceArgs::LTX(_)))
@@ -635,40 +621,42 @@ fn SceneRow(
     };
 
     // same as refining: evaluate first, and stop if that fails
-    let generate = move || {
+    let generate = move |route: Route| {
         sync_and_evaluate();
         if doc.with_untracked(|d| !d.errors.contains_key(&scene)) {
-            spawn_local(generate_scene(doc, plap.get_value(), scene));
+            spawn_local(generate_scene(doc, plap.get_value(), scene, route));
         }
     };
 
-    // Ctrl+Enter generates from anywhere in the scene
+    // from anywhere in the scene: Ctrl+Enter queues, Ctrl+` (the ~ key) calls,
+    // Ctrl+Space refines
     let on_scene_key = move |ev: leptos::ev::KeyboardEvent| {
-        if !ev.ctrl_key() || ev.alt_key() || ev.key() != "Enter" {
-            return;
-        }
-        ev.prevent_default();
-        // a number box only commits when it loses focus
-        let focused: HtmlElement = event_target(&ev);
-        // neither call fails for an element that has focus
-        let _ = focused.blur();
-        let _ = focused.focus();
-        generate();
-    };
-
-    // Ctrl+S saves the storyline, Ctrl+Space refines this scene
-    let on_shortcut = move |ev: leptos::ev::KeyboardEvent| {
         if !ev.ctrl_key() || ev.alt_key() {
             return;
         }
-        if ev.key().eq_ignore_ascii_case("s") {
-            // instead of the browser's "save page"
-            ev.prevent_default();
+        // the page saves; this scene first catches up with its debounced edits
+        if is_save_key(&ev) {
             sync_and_evaluate();
-            library.save(doc);
-        } else if ev.code() == "Space" {
-            ev.prevent_default();
-            refine();
+            return;
+        }
+        // by physical key: "Backquote" is both ` and ~
+        let route = match ev.code().as_str() {
+            "Enter" | "NumpadEnter" if !ev.shift_key() => Some(Route::Queue),
+            "Backquote" => Some(Route::Call),
+            "Space" => None,
+            _ => return,
+        };
+        ev.prevent_default();
+        // holding the keys down sends once
+        if ev.repeat() {
+            return;
+        }
+        match route {
+            Some(route) => {
+                commit_focused(&ev);
+                generate(route);
+            }
+            None => refine(),
         }
     };
 
@@ -785,7 +773,7 @@ fn SceneRow(
             </div>
 
             <div class="scene-columns" class:with-image=has_image>
-                {has_image.then(|| view! { <SceneImage doc scene api=uploads /> })}
+                {has_image.then(|| view! { <SceneImages doc scene api=uploads /> })}
 
                 <div class="scene-column">
                     <label class="field-label">"Raw"</label>
@@ -793,7 +781,6 @@ fn SceneRow(
                         class="panel-input tpl-textarea tpl-raw"
                         prop:value=content
                         on:input=on_content
-                        on:keydown=on_shortcut
                     ></textarea>
 
                     {move || error().map(|e| view! { <p class="auth-error">{e}</p> })}
@@ -809,17 +796,18 @@ fn SceneRow(
                     <textarea
                         class="panel-input tpl-textarea"
                         placeholder="optional, evaluate first"
-                        disabled=move || refining.get() || evaluated.get().is_none()
+                        readonly=move || refining.get()
+                        disabled=move || evaluated.get().is_none()
                         prop:value=refined
                         on:input=on_refined_input
                         on:click=on_refined_click
                     ></textarea>
 
-                    <GenerateButton doc scene on_generate=Callback::new(move |()| generate()) />
+                    <GenerateButton doc scene on_generate=Callback::new(generate) />
                 </div>
 
                 <div class="scene-column">
-                    <ArgsInput doc scene />
+                    <ArgsInput doc scene user_models />
                     <ParamEditor label="Scene params" rows on_change=on_params />
                 </div>
             </div>
@@ -831,6 +819,19 @@ fn SceneRow(
     }
 }
 
+fn is_save_key(ev: &leptos::ev::KeyboardEvent) -> bool {
+    ev.key().eq_ignore_ascii_case("s")
+}
+
+/// Makes the focused field commit what was typed: a number box only does when it
+/// loses focus.
+fn commit_focused(ev: &leptos::ev::KeyboardEvent) {
+    let focused: HtmlElement = event_target(ev);
+    // neither call fails for an element that has focus
+    let _ = focused.blur();
+    let _ = focused.focus();
+}
+
 /// The selected storyline as a list of its drafts.
 #[component]
 fn StorylineView(
@@ -839,6 +840,7 @@ fn StorylineView(
     uploads: StoredValue<UploadApi>,
     plap: StoredValue<PlapApi>,
     library: Library,
+    user_models: UserModels,
 ) -> impl IntoView {
     let tipe = doc.with_untracked(|d| d.storyline.tipe);
     let id = doc.with_untracked(|d| d.storyline.id.to_string());
@@ -859,6 +861,22 @@ fn StorylineView(
     };
 
     let on_add = move |_| doc.update(|d| d.push(blank_draft(tipe)));
+    let save_as_open = RwSignal::new(false);
+
+    // Ctrl+S saves from anywhere on the page
+    let save_key = window_event_listener(leptos::ev::keydown, move |ev| {
+        if !ev.ctrl_key() || ev.alt_key() || !is_save_key(&ev) {
+            return;
+        }
+        // instead of the browser's "save page"
+        ev.prevent_default();
+        // the dialog has its own Save
+        if !save_as_open.get_untracked() {
+            commit_focused(&ev);
+            library.save(doc);
+        }
+    });
+    on_cleanup(move || save_key.remove());
 
     view! {
         <section class="panel template-panel" data-tipe=tipe_label(tipe).to_lowercase()>
@@ -883,13 +901,21 @@ fn StorylineView(
                     >
                         {move || if saving.get() { "Saving…" } else { "Save" }}
                     </button>
+                    <button
+                        class="ghost-btn"
+                        title="Keep a copy under another theme, name or kind"
+                        disabled=move || saving.get() || deleting.get()
+                        on:click=move |_| save_as_open.set(true)
+                    >
+                        "Save as…"
+                    </button>
                 </div>
             </header>
 
             <div class="tpl-body">
                 {move || sync_error().map(|e| view! { <p class="auth-error">{e}</p> })}
 
-                <StorylineSettings doc api />
+                <StorylineSettings doc api plap user_models />
 
                 <div class="tpl-inferences">
                     <div class="tpl-inferences-head">
@@ -898,17 +924,19 @@ fn StorylineView(
                             "+ Add scene"
                         </button>
                     </div>
+                    <QueueRange doc plap />
                     <ul class="item-list tpl-inference-list">
                         <For
                             each=move || doc.with(|d| d.keys.clone())
                             key=|scene| *scene
                             children=move |scene| {
-                                view! { <SceneRow doc scene dragging api uploads plap library /> }
+                                view! { <SceneRow doc scene dragging api uploads plap user_models /> }
                             }
                         />
                     </ul>
                 </div>
             </div>
+            <StoryDialog doc=Some(doc) library open=save_as_open />
         </section>
     }
 }
@@ -923,16 +951,18 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
     let plap = StoredValue::new(PlapApi::new(
         jwt.clone(),
         host.clone(),
+        URL(ENV.api_remote.into()),
         StorageBucket(ENV.model_bucket.to_string()),
         StorageBucket(ENV.io_bucket.to_string()),
     ));
     let library = Library::new(TemplateApi::new(jwt, host));
     library.refresh();
+    let user_models = load_user_models(plap);
 
     // the picker is coloured by the type of what's open
     let picked_tipe = move || {
         let selected = library.selected.get()?;
-        tipe_attr(library.tipe_of(&selected))
+        tipe_attr(Some(Library::tipe_of(&selected)))
     };
 
     // the tab says which kind of storyline is open
@@ -944,17 +974,33 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
         None => "Storyboard · Project-Plap".to_string(),
     });
 
-    let new_name = RwSignal::new(String::new());
+    let new_open = RwSignal::new(false);
+
+    // the browser asks before closing or reloading over unsaved changes
+    let leaving = window_event_listener(leptos::ev::beforeunload, move |ev| {
+        if library.has_unsaved() {
+            ev.prevent_default();
+            // what browsers that ignore `prevent_default` go by
+            ev.set_return_value("unsaved changes");
+        }
+    });
+    on_cleanup(move || leaving.remove());
+    // the header's links switch pages inside the app, which the above doesn't see
+    let may_leave = Callback::new(move |()| {
+        !library.has_unsaved()
+            || window()
+                .confirm_with_message("Leave the Storyboard? Unsaved changes will be lost.")
+                .unwrap_or(false)
+    });
+
+    let on_theme = move |ev: leptos::ev::Event| {
+        let value = event_target_value(&ev);
+        library.open_theme(Theme::try_from(value).ok());
+    };
 
     let on_select = move |ev: leptos::ev::Event| {
         let value = event_target_value(&ev);
-        library.open((!value.is_empty()).then_some(StorylineId(value)));
-    };
-
-    let on_new = move |tipe: StorylineType| {
-        if library.create(&new_name.get_untracked(), tipe) {
-            new_name.set(String::new());
-        }
+        library.open(StorylineId::from_file(&format!("{value}.json")));
     };
 
     // a file dropped outside a drop zone would make the browser open it, losing
@@ -967,7 +1013,7 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
 
     view! {
         <main class="dash" on:dragover=ignore_files on:drop=ignore_files>
-            <DashBar jwt=account set_session />
+            <DashBar jwt=account set_session may_leave />
             <LivePreview jwt=preview />
 
             <section class="dash-body wide">
@@ -976,9 +1022,33 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
                 {move || library.error.get().map(|e| view! { <p class="auth-error">{e}</p> })}
 
                 <div class="tpl-picker">
+                    <select class="panel-input tpl-select" on:change=on_theme>
+                        <option value="" prop:selected=move || library.theme.get().is_none()>
+                            "— choose a theme —"
+                        </option>
+                        <For
+                            each=move || library.themes()
+                            key=|theme| theme.clone()
+                            children=move |theme| {
+                                let this = theme.clone();
+                                let label = theme.0.clone();
+                                view! {
+                                    <option
+                                        value=theme.0
+                                        prop:selected=move || {
+                                            library.theme.get().as_ref() == Some(&this)
+                                        }
+                                    >
+                                        {label}
+                                    </option>
+                                }
+                            }
+                        />
+                    </select>
                     <select
                         class="panel-input tpl-select"
                         data-tipe=picked_tipe
+                        disabled=move || library.theme.get().is_none()
                         on:change=on_select
                     >
                         <option value="" prop:selected=move || library.selected.get().is_none()>
@@ -988,13 +1058,13 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
                             each=move || library.ids()
                             key=|id| id.clone()
                             children=move |id| {
-                                let value = id.0.clone();
-                                let label = id.0.clone();
-                                let of = id.clone();
+                                let value = id.to_string();
+                                let label = id.name.0.clone();
+                                let tipe = tipe_attr(Some(Library::tipe_of(&id)));
                                 view! {
                                     <option
                                         value=value
-                                        data-tipe=move || tipe_attr(library.tipe_of(&of))
+                                        data-tipe=tipe
                                         prop:selected=move || {
                                             library.selected.get().as_ref() == Some(&id)
                                         }
@@ -1005,18 +1075,10 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
                             }
                         />
                     </select>
-                    <input
-                        class="panel-input tpl-select"
-                        placeholder="new storyline name"
-                        prop:value=move || new_name.get()
-                        on:input=move |ev| new_name.set(event_target_value(&ev))
-                    />
-                    <button class="ghost-btn" on:click=move |_| on_new(StorylineType::T2I)>
-                        "+ New T2I"
+                    <button class="ghost-btn" on:click=move |_| new_open.set(true)>
+                        "+ New…"
                     </button>
-                    <button class="ghost-btn" on:click=move |_| on_new(StorylineType::I2V)>
-                        "+ New I2V"
-                    </button>
+                    <StoryDialog doc=None library open=new_open />
                 </div>
 
                 {move || {
@@ -1029,7 +1091,7 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
                 <For
                     each=move || library.current()
                     key=|(id, _)| id.clone()
-                    children=move |(_, doc)| view! { <StorylineView doc api uploads plap library /> }
+                    children=move |(_, doc)| view! { <StorylineView doc api uploads plap library user_models /> }
                 />
             </section>
         </main>

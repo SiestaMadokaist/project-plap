@@ -1,0 +1,30 @@
+info:
+  name: Spawn a GPU instance
+  type: http
+  seq: 2
+
+http:
+  method: POST
+  url: "{{baseUrl}}/hq/compute/spawn"
+  body:
+    type: json
+    data: |-
+      {
+        "instance_type": "g6.xlarge",
+        "spot": true
+      }
+  auth:
+    type: bearer
+    token: "{{token}}"
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  Launches one instance, `pending` when this answers (`ip` is null until it is up: poll list).
+  It launches from what the api is set up with (GPU_LAUNCH_TEMPLATE / GPU_LAUNCH_VERSION / GPU_IMAGE_ID): the caller only picks `instance_type` (one the control plane allows) and `spot`.
+  Your own address (X-Forwarded-For / the gateway's source ip) is let in the firewall first. If it can't be read the request is refused (400) and nothing is launched.
+  A spot instance can't be stopped, only terminated. For creators only, for now.

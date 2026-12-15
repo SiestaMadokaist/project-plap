@@ -1,7 +1,11 @@
-//! The source image of an image-to-video scene: a thumbnail that takes a dropped
-//! or picked file and uploads it.
+//! The images of an image-to-video scene, the one it starts from and, for the
+//! workflows that take one, the one it ends on: thumbnails that take a dropped or
+//! picked file and upload it.
 
-use domain::{storage::StoragePrefix, storyboard::inference::InferenceArgs};
+use domain::{
+    storage::StoragePrefix,
+    storyboard::inference::{InferenceArgs, I2V},
+};
 use leptos::prelude::*;
 use pkg::types::strings::{Filename, URL};
 use wasm_bindgen_futures::spawn_local;
@@ -15,6 +19,30 @@ const IMAGE_PREFIX: &str = "input";
 /// The limit the presign endpoint enforces.
 const MAX_IMAGE_BYTES: u32 = 20 * 1024 * 1024;
 
+/// Which of a video's images: the one it starts from, or the one it ends on.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Frame {
+    First,
+    Last,
+}
+
+impl Frame {
+    /// Where `args` keep this frame's image.
+    fn url(self, args: &I2V) -> Option<&URL> {
+        match self {
+            Frame::First => args.image_ref.as_ref(),
+            Frame::Last => args.last_image_ref.as_ref(),
+        }
+    }
+
+    fn set_url(self, args: &mut I2V, url: URL) {
+        match self {
+            Frame::First => args.image_ref = Some(url),
+            Frame::Last => args.last_image_ref = Some(url),
+        }
+    }
+}
+
 /// What this session knows about a scene's image, beyond the stored url.
 #[derive(Default)]
 pub(super) struct ImageState {
@@ -27,26 +55,28 @@ pub(super) struct ImageState {
 }
 
 impl Doc {
-    /// Releases what's held for scene `key`'s image.
-    pub(super) fn forget_image(&mut self, key: usize) {
-        if let Some(image) = self.images.remove(&key) {
-            for url in image.preview.iter().chain(&image.replaced) {
-                revoke(url);
+    /// Releases what's held for scene `key`'s images.
+    pub(super) fn forget_images(&mut self, key: usize) {
+        for frame in [Frame::First, Frame::Last] {
+            if let Some(image) = self.images.remove(&(key, frame)) {
+                for url in image.preview.iter().chain(&image.replaced) {
+                    revoke(url);
+                }
             }
         }
     }
 
-    /// Marks scene `key` as uploading, showing `preview` meanwhile. Returns
-    /// whether it may start: one upload at a time per scene.
-    fn start_upload(&mut self, key: usize, preview: Option<String>) -> bool {
-        let busy = self.images.get(&key).is_some_and(|x| x.uploading);
+    /// Marks scene `key`'s `frame` as uploading, showing `preview` meanwhile.
+    /// Returns whether it may start: one upload at a time per image.
+    fn start_upload(&mut self, key: usize, frame: Frame, preview: Option<String>) -> bool {
+        let busy = self.images.get(&(key, frame)).is_some_and(|x| x.uploading);
         if busy || self.scene(key).is_none() {
             if let Some(preview) = preview {
                 revoke(&preview);
             }
             return false;
         }
-        let image = self.images.entry(key).or_default();
+        let image = self.images.entry((key, frame)).or_default();
         image.replaced = std::mem::replace(&mut image.preview, preview);
         image.uploading = true;
         image.error = None;
@@ -54,9 +84,9 @@ impl Doc {
     }
 
     /// Stores the url in the draft. On failure the previous image comes back.
-    fn finish_upload(&mut self, key: usize, reply: Result<URL, String>) {
+    fn finish_upload(&mut self, key: usize, frame: Frame, reply: Result<URL, String>) {
         // gone if the scene was deleted meanwhile
-        let Some(image) = self.images.get_mut(&key) else {
+        let Some(image) = self.images.get_mut(&(key, frame)) else {
             return;
         };
         image.uploading = false;
@@ -69,7 +99,7 @@ impl Doc {
                 if let Some(InferenceArgs::LTX(i2v)) =
                     self.scene_mut(key).map(|draft| &mut draft.args)
                 {
-                    i2v.image_ref = Some(url);
+                    frame.set_url(i2v, url);
                 }
             }
             Err(e) => {
@@ -82,11 +112,13 @@ impl Doc {
     }
 
     pub(super) fn is_uploading(&self, key: usize) -> bool {
-        self.images.get(&key).is_some_and(|x| x.uploading)
+        [Frame::First, Frame::Last]
+            .iter()
+            .any(|frame| self.images.get(&(key, *frame)).is_some_and(|x| x.uploading))
     }
 
-    fn image_error(&mut self, key: usize, error: String) {
-        self.images.entry(key).or_default().error = Some(error);
+    fn image_error(&mut self, key: usize, frame: Frame, error: String) {
+        self.images.entry((key, frame)).or_default().error = Some(error);
     }
 }
 
@@ -130,23 +162,23 @@ fn problem(file: &File) -> Option<&'static str> {
     }
 }
 
-/// Checks `file`, then uploads it as scene `scene`'s image.
-fn take_file(doc: RwSignal<Doc>, scene: usize, api: UploadApi, file: File) {
+/// Checks `file`, then uploads it as scene `scene`'s `frame`.
+fn take_file(doc: RwSignal<Doc>, scene: usize, frame: Frame, api: UploadApi, file: File) {
     if let Some(problem) = problem(&file) {
-        doc.update(|d| d.image_error(scene, problem.to_string()));
+        doc.update(|d| d.image_error(scene, frame, problem.to_string()));
         return;
     }
     let stamp = js_sys::Date::now() as u64;
     let filename = match Filename::try_from(storage_name(stamp, &file.name())) {
         Ok(filename) => filename,
         Err(e) => {
-            doc.update(|d| d.image_error(scene, e.to_string()));
+            doc.update(|d| d.image_error(scene, frame, e.to_string()));
             return;
         }
     };
     // without a preview the upload still works
     let preview = Url::create_object_url_with_blob(&file).ok();
-    if doc.try_update(|d| d.start_upload(scene, preview)) != Some(true) {
+    if doc.try_update(|d| d.start_upload(scene, frame, preview)) != Some(true) {
         return;
     }
     spawn_local(async move {
@@ -154,40 +186,71 @@ fn take_file(doc: RwSignal<Doc>, scene: usize, api: UploadApi, file: File) {
             .upload(&file, StoragePrefix::from(IMAGE_PREFIX), filename)
             .await
             .map_err(|e| format!("Failed to upload: {e}"));
-        doc.try_update(|d| d.finish_upload(scene, reply));
+        doc.try_update(|d| d.finish_upload(scene, frame, reply));
     });
 }
 
-/// A fixed-size thumbnail of scene `scene`'s image. Drop a file on it, or click
-/// it to pick one.
+/// The image column of scene `scene`: its first frame, and its last one if the
+/// picked workflow ends on an image.
 #[component]
-pub(super) fn SceneImage(
+pub(super) fn SceneImages(
     doc: RwSignal<Doc>,
     scene: usize,
     api: StoredValue<UploadApi>,
 ) -> impl IntoView {
+    let ends_on_image =
+        Memo::new(move |_| doc.with(|d| d.meta.as_ref().is_some_and(|m| m.last_frame.is_some())));
+
+    view! {
+        <div class="scene-column scene-image">
+            <SceneImage doc scene frame=Frame::First api />
+            <Show when=move || ends_on_image.get()>
+                <SceneImage doc scene frame=Frame::Last api />
+            </Show>
+        </div>
+    }
+}
+
+/// A fixed-size thumbnail of one of scene `scene`'s images. Drop a file on it,
+/// or click it to pick one.
+#[component]
+fn SceneImage(
+    doc: RwSignal<Doc>,
+    scene: usize,
+    frame: Frame,
+    api: StoredValue<UploadApi>,
+) -> impl IntoView {
+    let (name, alt) = match frame {
+        Frame::First => ("Image", "Source image"),
+        Frame::Last => ("Last image (optional)", "Last image"),
+    };
     let stored = Memo::new(move |_| {
         doc.with(|d| match d.scene(scene).map(|draft| &draft.args) {
-            Some(InferenceArgs::LTX(i2v)) => i2v
-                .image_ref
-                .as_ref()
+            Some(InferenceArgs::LTX(i2v)) => frame
+                .url(i2v)
                 .map(|url| url.0.clone())
                 .filter(|url| !url.is_empty()),
             _ => None,
         })
     });
-    let preview =
-        Memo::new(move |_| doc.with(|d| d.images.get(&scene).and_then(|x| x.preview.clone())));
-    let uploading =
-        Memo::new(move |_| doc.with(|d| d.images.get(&scene).is_some_and(|x| x.uploading)));
-    let error = move || doc.with(|d| d.images.get(&scene).and_then(|x| x.error.clone()));
+    let preview = Memo::new(move |_| {
+        doc.with(|d| {
+            d.images
+                .get(&(scene, frame))
+                .and_then(|x| x.preview.clone())
+        })
+    });
+    let uploading = Memo::new(move |_| {
+        doc.with(|d| d.images.get(&(scene, frame)).is_some_and(|x| x.uploading))
+    });
+    let error = move || doc.with(|d| d.images.get(&(scene, frame)).and_then(|x| x.error.clone()));
     // the source that failed to load, so that a new one is tried again
     let broken = RwSignal::new(None::<String>);
     let over = RwSignal::new(false);
 
     let take = move |files: Option<web_sys::FileList>| {
         if let Some(file) = files.and_then(|files| files.get(0)) {
-            take_file(doc, scene, api.get_value(), file);
+            take_file(doc, scene, frame, api.get_value(), file);
         }
     };
     // anything but files, such as a scene being reordered, is left to the row
@@ -228,7 +291,7 @@ pub(super) fn SceneImage(
         view! {
             <img
                 src=source
-                alt="Source image"
+                alt=alt
                 draggable="false"
                 on:error=move |_| broken.set(Some(failed.clone()))
             />
@@ -237,9 +300,10 @@ pub(super) fn SceneImage(
     };
 
     view! {
-        <div class="scene-column scene-image">
+        <div class="scene-frame">
             <span class="field-label">
-                {move || if uploading.get() { "Image · uploading…" } else { "Image" }}
+                {name}
+                {move || uploading.get().then_some(" · uploading…")}
             </span>
             <label
                 class="dropzone"
@@ -259,7 +323,7 @@ pub(super) fn SceneImage(
                                 "View full size"
                             </button>
                             <Show when=move || viewing.get()>
-                                <ImageModal source=source.clone() open=viewing />
+                                <ImageModal source=source.clone() alt open=viewing />
                             </Show>
                         }
                     })
@@ -272,22 +336,23 @@ pub(super) fn SceneImage(
 /// `source` as large as the screen allows, over everything else. Click outside
 /// the image, the ✕ or Esc closes it.
 #[component]
-fn ImageModal(source: String, open: RwSignal<bool>) -> impl IntoView {
+fn ImageModal(source: String, alt: &'static str, open: RwSignal<bool>) -> impl IntoView {
     // removed together with the modal
-    window_event_listener(leptos::ev::keydown, move |ev| {
+    let esc = window_event_listener(leptos::ev::keydown, move |ev| {
         if ev.key() == "Escape" {
             open.set(false);
         }
     });
+    on_cleanup(move || esc.remove());
 
     view! {
-        <div class="modal" on:click=move |_| open.set(false)>
-            <button class="modal-close" title="Close (Esc)" on:click=move |_| open.set(false)>
+        <div class="lightbox" on:click=move |_| open.set(false)>
+            <button class="lightbox-close" title="Close (Esc)" on:click=move |_| open.set(false)>
                 "✕"
             </button>
             <img
                 src=source
-                alt="Source image, full size"
+                alt=alt
                 // the image itself isn't a place to close from
                 on:click=|ev| ev.stop_propagation()
             />

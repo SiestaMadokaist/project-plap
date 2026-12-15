@@ -9,6 +9,7 @@ use std::collections::HashMap;
 /// Missing keys fall back to the defaults in `src/env.rs`.
 const KEYS: &[&str] = &[
     "PLAP_API_BASE",
+    "PLAP_API_REMOTE",
     "PLAP_MODEL_BUCKET",
     "PLAP_IO_BUCKET",
     "PLAP_WS",

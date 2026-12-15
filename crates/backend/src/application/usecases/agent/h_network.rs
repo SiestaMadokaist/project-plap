@@ -1,6 +1,7 @@
 // #[cfg(feature = "datatransfer")]
 use crate::application::ports::clients::{
-    container::{HasCivitai, HasModelStorage},
+    container::{HasCivitai, HasModelStorage, HasNotification},
+    notification::NotificationClient,
     storage::StorageClient,
 };
 // #[cfg(feature = "datatransfer")]
@@ -14,7 +15,15 @@ use pkg::{
     civitai::{self, dto::model_version::ModelVersionDTO},
     macros::trait_clients,
 };
-trait_clients!(HandleNetworkClients, HasModelStorage, HasCivitai);
+trait_clients!(
+    HandleNetworkClients,
+    HasModelStorage,
+    HasCivitai,
+    HasNotification
+);
+
+/// a download bigger than this is worth telling someone about: it takes long enough to walk away
+const LARGE_DOWNLOAD_BYTES: u64 = 5 * 1024 * 1024 * 1024;
 
 pub struct HandleNetwork<'a, C: HandleNetworkClients> {
     clients: &'a C,
@@ -42,6 +51,19 @@ impl<'a, C: HandleNetworkClients> HandleNetwork<'a, C> {
         StoragePath(s)
     }
 
+    /// Says so if `what`, now on this machine, was big. A message that fails changes nothing:
+    /// the download is done.
+    async fn announce_if_large(&self, what: &str, bytes: u64) {
+        if bytes <= LARGE_DOWNLOAD_BYTES {
+            return;
+        }
+        let gib = bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+        let message = format!("Downloaded {what} ({gib:.1} GiB).");
+        if let Err(e) = self.clients.notification().notify(&message).await {
+            tracing::warn!("could not say that {what} was downloaded: {e}");
+        }
+    }
+
     async fn handle_network(&self) -> Result<Progression, DomainError> {
         let arg = self.args;
         let mut progress = self.progress.clone();
@@ -50,7 +72,8 @@ impl<'a, C: HandleNetworkClients> HandleNetwork<'a, C> {
                 ModelDst::Local(d) => {
                     let storage = self.clients.model_storage();
                     let abs_path = storage.abs_path(&d.path);
-                    storage.download(&s.path, &abs_path).await?;
+                    let bytes = storage.download(&s.path, &abs_path).await?;
+                    self.announce_if_large(&s.path.0, bytes).await;
                     if d.forward {
                         let fwd = d.path.to_str().unwrap_or_default();
                         if fwd.is_empty() {
@@ -99,6 +122,9 @@ impl<'a, C: HandleNetworkClients> HandleNetwork<'a, C> {
                     api.download(id, &path)
                         .await
                         .map_err(|x| DomainError::HttpConnectionFailed(x.to_string()))?;
+                    // a size that can't be read only means nothing is said
+                    let bytes = tokio::fs::metadata(&path).await.map_or(0, |m| m.len());
+                    self.announce_if_large(&mv.name(), bytes).await;
                     if args.forward {
                         let storage = self.clients.model_storage();
                         let model_path = Self::remote_path(&mv, ".safetensors");
@@ -152,6 +178,7 @@ mod tests {
     struct MockContainer {
         storage: MockStorageClient,
         civitai: Rc<MockInferenceModelProvider>,
+        said: Said,
     }
 
     fn civitai() -> MockInferenceModelProvider {
@@ -186,6 +213,7 @@ mod tests {
             let s = Self {
                 storage,
                 civitai: Rc::new(civitai),
+                said: Said::default(),
             };
             Rc::new(s)
         }
@@ -195,6 +223,24 @@ mod tests {
         type ModelStorage = MockStorageClient;
         fn model_storage(&self) -> &Self::ModelStorage {
             &self.storage
+        }
+    }
+
+    /// keeps what it was told
+    #[derive(Clone, Default)]
+    struct Said(Rc<std::cell::RefCell<Vec<String>>>);
+
+    impl NotificationClient for Said {
+        async fn notify(&self, info: &str) -> Result<(), DomainError> {
+            self.0.borrow_mut().push(info.into());
+            Ok(())
+        }
+    }
+
+    impl HasNotification for MockContainer {
+        type Notification = Said;
+        fn notification(&self) -> Said {
+            self.said.clone()
         }
     }
 
@@ -230,6 +276,37 @@ mod tests {
         let result = handler.exec().await;
         assert!(result.is_done());
         Ok(())
+    }
+
+    /// copies `bytes` from s3 to this machine, and gives back what was said about it
+    async fn said_after_downloading(bytes: u64) -> Vec<String> {
+        let mut storage = MockStorageClient::new();
+        storage.expect_abs_path().returning(|p| p.to_path_buf());
+        storage.expect_download().returning(move |_, _| Ok(bytes));
+        let clients = MockContainer::new(storage, tests::civitai());
+        let args: NetworkArgs = serde_json::from_value(serde_json::json!({
+            "src": {"provider": "s3", "data": {"bucket": "b", "path": "setup/minimax/"}},
+            "dst": {"provider": "localhost", "data": {"forward": false, "path": "models/"}},
+        }))
+        .unwrap();
+        let progress = Progression::new(Index0(1), INDEX_ZERO);
+        let result = HandleNetwork::new(clients.as_ref(), &args, progress)
+            .exec()
+            .await;
+        assert!(result.is_done());
+        let said = clients.said.0.borrow().clone();
+        said
+    }
+
+    #[tokio::test]
+    async fn only_a_download_over_5_gib_is_announced() {
+        assert!(said_after_downloading(LARGE_DOWNLOAD_BYTES)
+            .await
+            .is_empty());
+        assert_eq!(
+            said_after_downloading(48 * 1024 * 1024 * 1024).await,
+            ["Downloaded setup/minimax/ (48.0 GiB)."]
+        );
     }
 
     #[tokio::test]

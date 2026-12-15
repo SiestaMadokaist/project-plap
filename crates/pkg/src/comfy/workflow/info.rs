@@ -77,8 +77,8 @@ mod tests {
         if let Known::ClipTextEncode(nv) = mprompt.expect("exists") {
             let wv = nv.widgets_values_named.as_ref().unwrap();
             assert!(wv.text.starts_with("(( highly detailed, best quality"));
-            assert!(wv.text.ends_with("and showing seductive smirk.\n"));
-            assert!(wv.text.contains("Ganyu Costume with light blue wigs"));
+            assert!(wv.text.ends_with("and standing still among the ferns.\n"));
+            assert!(wv.text.contains("a red fox in a forest"));
         } else {
             assert_eq!("TEXT must exist", "text doesnt exist");
         }

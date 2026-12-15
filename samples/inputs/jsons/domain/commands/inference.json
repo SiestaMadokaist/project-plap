@@ -5,7 +5,7 @@
         "lora1.safetensors",
         "lora2.safetensors"
     ],
-    "positive": "(( highly detailed, photograph, realistic, photorealistic, cosplay photoshoot, detailed skin texture real skin ))\non stage, piano, playing piano\n(( concert, vip, room interior, spotlight, wide screen ))\n1girl, solo\nbackview, facing away, from behind, pov from behind, dynamic angle, side-view, from side\n Ganyu \\(Genshin Impact\\).\nshe is wearing Ganyu Costume, looking back at viewer with seductive smirk.",
+    "positive": "(inference) a red fox in a snowy forest mountain",
     "negative": "some negatives string",
     "width": 720,
     "height": 968,

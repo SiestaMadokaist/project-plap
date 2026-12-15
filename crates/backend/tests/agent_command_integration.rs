@@ -75,15 +75,16 @@ async fn create_table(client: &Client, table: &str) {
 
 async fn scenario(repo: &DDBAgentCommandRepository) {
     let task = Prepared {
-        wf_path: None,
-        checkpoint: String::new(),
+        output_stem: None,
+        workflow: None,
+        models: Default::default(),
         evaluated: Evaluated::new(Compiled("a scene".into())),
         args: InferenceArgs::Anima(T2I {
             height: Px(512),
             width: Px(512),
             n: Counter(1),
             step: Counter(1),
-            image_ref: None,
+            loras: Vec::new(),
         }),
     };
     let id = ActionId("batch".into());

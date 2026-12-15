@@ -39,3 +39,12 @@ output "frontend_bucket" {
 output "frontend_distribution_id" {
   value = aws_cloudfront_distribution.frontend.id
 }
+
+output "ec2_url" {
+  description = "Public origin of the EC2 control plane: what plap-api and the workers call."
+  value       = "https://${var.ec2_domain}"
+}
+
+output "lambda_ec2_arn" {
+  value = aws_lambda_function.ec2.arn
+}

@@ -5,6 +5,12 @@ use serde::{Deserialize, Serialize};
 pub enum AuthorizedRoute {
     #[serde(rename = "/models/list")]
     ListModels,
+    #[serde(rename = "/workflows/list")]
+    WorkflowList,
+    #[serde(rename = "/workflows/meta")]
+    WorkflowMeta,
+    #[serde(rename = "/users/models")]
+    UserModels,
     #[serde(rename = "/models/preview")]
     ModelPreview,
     #[serde(rename = "/agents/command/cp")]
@@ -15,8 +21,16 @@ pub enum AuthorizedRoute {
     CommandDelete,
     // #[serde(rename = "/agents/command/delete")]
     // AgentCommandDelete,
-    #[serde(rename = "/agents/command/generate")]
-    AgentCommandGenerate,
+    #[serde(rename = "/agents/command/push/queue")]
+    CommandQueue,
+    #[serde(rename = "/agents/command/push/call")]
+    CommandCall,
+    #[serde(rename = "/hq/compute/list")]
+    ComputeList,
+    #[serde(rename = "/hq/compute/spawn")]
+    ComputeSpawn,
+    #[serde(rename = "/hq/compute/control")]
+    ComputeControl,
     #[serde(rename = "/hq/upload/presign")]
     HQUploadPresign,
     #[serde(rename = "/hq/upload/presign/attributed")]
@@ -27,6 +41,8 @@ pub enum AuthorizedRoute {
     HQUploadDates,
     #[serde(rename = "/story/templates")]
     TemplateList,
+    #[serde(rename = "/story/themes")]
+    TemplateThemes,
     #[serde(rename = "/story/templates/create")]
     TemplateWrite,
     #[serde(rename = "/story/templates/delete")]

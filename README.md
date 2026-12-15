@@ -104,6 +104,13 @@ terraform/
 | translate_deathflag | `cron(30 * * * ? *)` (hourly, :30) | `cron/translate`, novel `n4449cj` |
 | translate_re0 | `cron(0 * * * ? *)` (hourly, :00) | `cron/translate`, novel `n2267be` |
 
+## Stories
+
+Saved storylines are kept per user and theme: `<username>/<theme>/<name>.json` in the template storage, where `name` is `<base>.t2i` or `<base>.i2v` (so `alice/beach-vacation/v1.t2i.json` and `alice/beach-vacation/v1.i2v.json` are two stories of one theme). A story's id is `{ "theme", "name" }`; the kind in the name must match its `tipe`.
+
+- `POST /story/themes` gives the caller's themes, `POST /story/templates {theme}` the stories of one theme (loaded per theme, since you mostly stay in one). A new theme exists once a story is saved in it.
+- Stories saved without a theme (the old flat layout) are not listed.
+
 ## Websocket
 
 Tells a user's browser that a file is on its way into their folder.
@@ -120,11 +127,13 @@ Tells a user's browser that a file is on its way into their folder.
 
 - Polls the `agent_commands` DynamoDB table and works on the unfinished command with the lowest `priority`.
 - An inference command is a batch: one task is sent to ComfyUI (`INFERENCE_HOST`) at a time, and the queue is read again after each one.
-- The API decides the checkpoint, not the request: a task runs with the `t2i_checkpoint` (image) or `i2v_checkpoint` (video) of the logged-in user, whatever `checkpoint` it carries. A user without a `t2i_checkpoint` gets the workflow's own.
-- i2v (video) tasks never reach the queue: the API sends them straight to the ComfyUI at `I2V_HOST` (set in `envs/.env.api`), with the workflow `workflows/i2v-LTX_2.3` of the model storage. The API copies the task's `image_ref` (it must be a file of the output storage) onto that server first. A user without an `i2v_checkpoint` is refused. The answer has `prompt_ids` instead of a `command`.
-- The API names the video ComfyUI saves after a proof that the user asked for it: `<username>-<issued_at>-<mac>_<counter>_.mp4`, where the mac is an HMAC-SHA256 made with `USER_SALT` (`envs/.env.api`, at least 16 characters, never given to a worker). `worker-external` reads the proof from the file name and asks `POST /hq/upload/presign/attributed`; the API checks the mac and that the proof is at most 5 minutes old, and signs an upload into that user's folder. A file with no proof, or one the API refuses (expired, invalid), is uploaded into the worker's own folder.
+- A workflow file is `{ "meta": { "label", "models": [{ "slot", "titles", "loader", "family" }] }, "nodes": <ComfyUI API export> }` (samples in `samples/inputs/jsons/infras/comfyui/workflows/`). A bare export is refused.
+- Workflows are general, not tied to a story: the model storage holds them as `workflows/<kind>/<name>.json` (`workflows/t2i/portrait.json`, `workflows/i2v/ltx.json`), with a plain name (lowercase letters, digits, `_` and `-`). `/workflows/list {kind}` gives the names of one kind. A task names its workflow as `"workflow": "portrait"`, never as a path; the kind is the one its arguments have (anima → t2i, ltx → i2v), so it can only use a workflow of its own kind. It also picks a model for each slot (`models: { "<slot>": "<file>" }`). The API refuses the request unless each pick is in the user's `models` list (`{ file, loader, family }`, kept by hand in the users table) with the slot's `loader` and `family`. The worker puts each pick into the nodes titled in its slot (`unet_name` or `ckpt_name`); every other model stays the workflow's own.
+- Two ways to run the same tasks, so the frontend decides with two buttons: `POST /agents/command/push/queue` puts the batch in the agent queue as one command (`{command}`; the worker runs it, and its progress is the command's), and `POST /agents/command/push/call` sends it straight to the ComfyUI at `I2V_HOST` (`{prompt_ids}`, no command, nothing to watch). Both take any task, t2i or i2v, run the same checks, and refuse the whole batch if one task fails. An i2v task's `image_ref` must be a file of the output storage; the API copies it onto the server that runs the task.
+- The API names the video ComfyUI saves after a proof that the user asked for it: `<username>-<issued_at>-<mac>_<counter>_.mp4`, where the mac is an HMAC-SHA256 made with `USER_SALT` (`envs/.env.api`, at least 16 characters, never given to a worker). It is made when the request arrives, queued or called, and a queued task carries it as `output_stem` (a request can't set it). `worker-external` reads the proof from the file name and asks `POST /hq/upload/presign/attributed`. Only a user with `role: worker` may, and the proof may be as old as that worker's own `attribution_ttl` seconds (default 300): a worker of ours can be given an hour (a queued job waits), one we trust less keeps 5 minutes. A file with no proof, or one the API refuses (expired, invalid), is uploaded into the worker's own folder.
+- A user's `role` is `creator` (the default, also for accounts made before roles) or `worker`, and `attribution_ttl` (seconds, worker only) is set by hand in the users table, like `models`.
 - Usernames are lowercase letters, digits, `_` and `-` only, checked wherever one is read (token, database, request).
-- A task without `wf_path` uses [`workflows/t2i-anima.json`](workflows/t2i-anima.json). Only Anima (text to image) is supported so far.
+- A task must name its workflow: there is no built-in default.
 - A rejected, failed or interrupted prompt fails its command. If ComfyUI or DynamoDB is unreachable, the command stays queued.
 - Generated files stay in ComfyUI's output folder; the worker doesn't upload them.
 - Copies models from / to S3 using the `datatransfer` feature described above.
@@ -151,7 +160,7 @@ Tells a user's browser that a file is on its way into their folder.
 |---|---|
 | `public/` | `challenge`, `login`, `health` (no auth) |
 | `models/` | `list`, `preview` |
-| `agents/` | `cp-model`, `list`, `delete`, `generate` |
+| `agents/` | `cp-model`, `list`, `delete`, `push/queue`, `push/call` |
 | `hq/` | `presign` |
 | `story/` | `list`, `create`, `read`, `delete` |
 
@@ -217,3 +226,74 @@ To deploy a different stage:
 ```bash
 make deploy STAGE=staging
 ```
+
+## EC2 control plane (`nodes/ec2`)
+
+A small node + typescript Lambda at `https://plap-ec2.ramadoka.com` (terraform: `terraform/ec2.tf`), so plap-api and the workers call it instead of going through plap-api. It runs in `var.region` (ap-southeast-1, with the users table) but works on instances in `ec2_region` (default `us-east-1`, where the models are): its EC2 client, the security group, the IAM ARNs, and the ids you give it (`ImageId`, `LaunchTemplateId`) are all of that region. It launches (spot) GPU instances, controls them, and keeps the caller's ip whitelisted in their security group. Like plap-api, every route is a `POST` with a JSON body.
+
+| route | body | answer |
+|---|---|---|
+| `/compute/list` | | `{instances}`: ours that aren't gone. Callers take the ids to act on from here |
+| `/compute/status` | `{instance_id}` | `{instance}` |
+| `/compute/spawn` | `{input, ip?}` | `{instance}`, `pending`: wait for it on `status` |
+| `/compute/start` | `{instance_id, ip?}` | `{instance}`, `ip` is whitelisted first (not for spot) |
+| `/compute/stop` | `{instance_id}` | `{instance}` (not for spot) |
+| `/compute/reboot`, `/compute/terminate` | `{instance_id}` | `{instance}` |
+| `/compute/whitelist` | `{ip}` | `{}` |
+| `/compute/dns/set` | `{ip}` | `{name, ip}`: points `plap-engine.ramadoka.com` at `ip` |
+| `/compute/dns/clear` | `{ip}` | `{name, released}`: removes it, only if it still points at `ip` |
+
+An instance is `{id, state, type, publicIp, privateIp, name, spot, launchedAt}`.
+
+**Which instances.** There is no fixed id: instances come and go. The ones it controls are the ones with the tag `plap:managed=true`, which it puts on at launch; anything else is "unknown instance" (400), and IAM refuses it as well (the control actions need that tag on the resource).
+
+**The engine's name.** `plap-engine.ramadoka.com` (`ec2_engine_domain`, an A record, TTL 60s) is where ComfyUI is reached (`http://plap-engine.ramadoka.com:8188`). Nothing changes it on spawn: the instance does, once it is up, by calling `/compute/dns/set` with its own public ip (worker-trusted, signed as a `worker`), and `/compute/dns/clear` when it goes away. `set` refuses any ip that is not the public address of one of our pending or running instances, so a caller can't aim the name at somewhere else; `clear` deletes only if the record still points at that ip, so a late shutdown can't remove a newer instance's record. IPv4 only, and the IAM role may change only that one name, of type A, in the zone.
+
+**Spawn.** `input` is the EC2 `RunInstances` input, in its own names, but only `ImageId`, `InstanceType`, `LaunchTemplate` (`LaunchTemplateId`, `Version`) and `InstanceMarketOptions` (`{MarketType: "spot"}`) are taken; one of `ImageId` or `LaunchTemplate` is needed. Any other key is a 400, not ignored: a caller that could set `UserData`, `IamInstanceProfile`, `SecurityGroupIds` or tags could run its own code with our instance profile, so those come from the launch template or are fixed by the service (the profile is the launch template's, or `ec2_instance_profile` when spawning from an `ImageId` alone; either way only the role `ec2_instance_role` can be passed. The count is one). `InstanceType` has to be one of `ec2_instance_types` (with none, nothing can be spawned, and IAM has no launch permission), and at most `ec2_max_instances` of ours may exist at once.
+
+```json
+{ "input": { "ImageId": "ami-0123456789abcdef0", "InstanceType": "g5.xlarge",
+             "InstanceMarketOptions": { "MarketType": "spot" } }, "ip": "203.0.113.7" }
+```
+
+**Who may call.** A caller is a user of plap-api (the `users` table) whose `role` is `api` (plap-api itself) or `worker`, set by hand like `models`. There is no session and no shared key: every request is signed with the caller's wallet (the same key that logs it into plap-api: `API_PRIVKEY`, whose address is the user's `address`).
+
+- Headers: `x-timestamp` = unix seconds (decimal), `x-signature` = `0x` + 65 bytes of hex (`r || s || v`, `v` = 27/28), the EIP-191 `personal_sign` of this text, with `\n` between the lines:
+
+  ```
+  plap-ec2 v1
+  POST /compute/start
+  1797034352
+  <sha256 of the exact body bytes, lowercase hex>
+  ```
+
+  An empty body hashes the empty string. The route, the body and the time are in it, so a signature fits one call only, and is refused when the time is more than 60 seconds off.
+- There is no `x-address`: the signer's address is recovered from the signature and looked up by the table's `address` index. No signature, or a bad or old one, is 401; a wallet that isn't a user with role `api` or `worker` is 403.
+- What is found is remembered for a day in the Lambda's memory, as `<address>:<role>`; a refusal is never remembered. So a role taken away still works until the day ends or the Lambda is redeployed (`make deploy-ec2`), and a grant works at once. A recycled Lambda starts with an empty memory.
+- It is replayable for the minute the time allows, by someone who could read the request: TLS covers that.
+
+**plap-api's side.** `crates/backend/src/infras/ec2.rs` (`PlapEc2`, behind the `ComputeClient` port, `HasCompute`) signs every call with the api's own wallet. Three variables in `envs/.env.api`, all or none (one without the others stops the api at start):
+
+| variable | value |
+|---|---|
+| `EC2_URL` | `https://plap-ec2.ramadoka.com`: an origin, no path (the route is what is signed) |
+| `API_PRIVKEY` | the api's own wallet, not `AUTH_PRIVKEY` (which only signs login challenges) |
+| `API_ADDRESS` | its address, lowercase; checked against the key at start, and the `address` of the api's row in the users table (`role = "api"`) |
+
+With none of them set (a local run) every compute call is a `Prerequisite` error. `signed_message` there and `signedMessage` in `nodes/ec2/src/signed.ts` say the same text; a test holds the Rust signature to the bytes the node code makes for it, so a change to either shows up in the other's tests. The api's own timeout (10s on the Lambda) is why the client gives up after 9s.
+
+**For the frontend: `/hq/compute/*`.** plap-api exposes the control plane to creators (the role `creator` only, for now), all `POST`:
+
+| route | body | answer |
+|---|---|---|
+| `/hq/compute/list` | `{}` | `{instances: [{ip, id, is_spot, status, type}]}` |
+| `/hq/compute/spawn` | `{instance_type?, spot?}` | the instance, `pending` |
+| `/hq/compute/control` | `{instance_id, command}`, command = `start`, `stop`, `reboot` or `terminate` | the instance |
+
+The caller never sends where to launch from or its own address. A spawn launches from `GPU_LAUNCH_TEMPLATE` (with `GPU_LAUNCH_VERSION`) and/or `GPU_IMAGE_ID` in `envs/.env.api` (ids of the control plane's region, empty = spawn refused). The address that is let in is read from the request: the API Gateway's source ip, or else the last address of `X-Forwarded-For` (the one our proxy appended; with a CDN in front, which appends its own, this has to change). `spawn`, `start` and `reboot` are refused with a 400 when it can't be read, and nothing is launched or started.
+
+**The rest**
+- The whitelist opens every tcp and udp port to that ip (a single address, never a range), and revokes the rules it made earlier for another address of the same family (it marks its own rules, and never touches others).
+- All configuration is read in `nodes/ec2/src/env.ts` (`ENV`), nothing else touches `process.env`; terraform sets it (`STAGE`, `EC2_REGION`, `DNS_NAME`, `HOSTED_ZONE_ID`, `SECURITY_GROUP`, `TAG_KEY`, `IAM_INSTANCE_PROFILE`, `INSTANCE_TYPES`, `MAX_INSTANCES`).
+- `make test-ec2` runs the typecheck and tests; `make deploy-ec2` builds, packages and applies the targeted plan. Put `ec2_instance_types` (and `ec2_max_instances`) in a gitignored `terraform/terraform.tfvars`.
+- Not ported from `project-ramadoka`: billing, model downloads, the queued (delayed) stop, the launch userscript (use the launch template's user data) and the persistent spot request workflow (terminate is enough for one-time spot).

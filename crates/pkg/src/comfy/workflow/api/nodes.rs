@@ -45,6 +45,8 @@ pub enum Known {
     AudioTextEncoderLoader(NodeInput<inputs::CkptName>),
     #[serde(rename = "LoadImage")]
     LoadImage(NodeInput<inputs::LoadImage>),
+    #[serde(rename = "ImageScaleToTotalPixels")]
+    ImageScale(NodeInput<inputs::ImageScaleToTotalPixels>),
     #[serde(rename = "PrimitiveInt")]
     PrimitiveInt(NodeInput<inputs::PrimitiveInt>),
     #[serde(rename = "PrimitiveStringMultiline")]

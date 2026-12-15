@@ -1,5 +1,6 @@
 pub mod attribution;
 pub mod authorizer;
+pub mod compute;
 pub mod container;
 pub mod diffusions;
 pub mod inference_model_provider;

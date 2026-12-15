@@ -301,7 +301,7 @@ impl StorageClient for S3Storage {
     }
 
     // #[cfg(feature = "datatransfer")]
-    async fn download(&self, remote: &StoragePath, local: &Path) -> Result<(), DomainError> {
+    async fn download(&self, remote: &StoragePath, local: &Path) -> Result<u64, DomainError> {
         tracing::debug!("starting download");
         let same_region = self.is_same_region().await?;
         if !same_region {
@@ -314,7 +314,8 @@ impl StorageClient for S3Storage {
         let (size, recursive) = self.remote_extent(&key).await?;
         self.assert_within_limit(size)?;
         let args = self.download_args(remote, local, recursive)?;
-        self.spawn_cp(&args).await
+        self.spawn_cp(&args).await?;
+        Ok(size.max(0) as u64)
     }
 
     // #[cfg(feature = "datatransfer")]

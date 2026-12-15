@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use domain::{
-    commands::compute::{ComputeArgs, ComputeCommand, ComputeRegion},
+    commands::compute::{ComputeCommand, ComputeInstanceID},
     errors::DomainError,
     storage::{StorageBucket, StoragePath, StoragePrefix},
 };
@@ -11,21 +11,15 @@ use wasm_bindgen::JsValue;
 use wasm_bindgen_futures::spawn_local;
 
 use crate::{
-    api::plap::PlapApi,
+    api::plap::{PlapApi, BOOTSTRAP_PREFIX},
     components::{dash_bar::DashBar, page_title::use_page_title},
     env::ENV,
     session,
 };
 
-/// Every region an EC2 engine may be configured for — see
-/// `domain::commands::compute::ComputeRegion`. No enumeration helper exists on
-/// the domain type itself, so the panel's region picker lists them by hand.
-const COMPUTE_REGIONS: [ComputeRegion; 1] = [
-    // ComputeRegion::AwsApSoutheast1,
-    // ComputeRegion::AWSApSoutheast2,
-    // ComputeRegion::AWSApSoutheast3,
-    ComputeRegion::AWSUsEast1,
-];
+/// The GPU instance types the backend lets a creator spawn. `None` is the
+/// template's own type.
+const INSTANCE_TYPES: [&str; 2] = ["g6.xlarge", "g7e.2xlarge"];
 
 /// The two prefixes the panels list. Trailing slash keeps the match tight
 /// (so `loras/` doesn't also pull in a sibling like `loras_xl/`).
@@ -511,7 +505,7 @@ fn ModelList(
     }
 }
 
-/// Standalone action panel: queue the `bootstraps/ -> models/` copy.
+/// Standalone action panel: queue the [`BOOTSTRAP_PREFIX`] `-> models/` copy.
 /// Sits above the "Diffusion models" list in its column.
 #[component]
 fn SyncBootstraps(api: PlapApi, bump_queue: WriteSignal<u32>) -> impl IntoView {
@@ -523,7 +517,7 @@ fn SyncBootstraps(api: PlapApi, bump_queue: WriteSignal<u32>) -> impl IntoView {
         spawn_local(async move {
             match api.cp_bootstraps().await {
                 Ok(_) => {
-                    set_status.set("Queued bootstraps/ -> models/".to_string());
+                    set_status.set(format!("Queued {BOOTSTRAP_PREFIX} -> models/"));
                     bump_queue.update(|n| *n += 1);
                 }
                 Err(e) => set_status.set(format!("Bootstrap sync failed: {e}")),
@@ -535,7 +529,7 @@ fn SyncBootstraps(api: PlapApi, bump_queue: WriteSignal<u32>) -> impl IntoView {
         <section class="panel">
             <header class="panel-head">
                 <h2 class="panel-title">"Bootstraps"</h2>
-                <span class="panel-prefix">"bootstraps/ -> models/"</span>
+                <span class="panel-prefix">{format!("{BOOTSTRAP_PREFIX} -> models/")}</span>
             </header>
 
             {move || {
@@ -545,7 +539,7 @@ fn SyncBootstraps(api: PlapApi, bump_queue: WriteSignal<u32>) -> impl IntoView {
 
             <div class="panel-actions">
                 <button class="ghost-btn" on:click=on_sync>
-                    "Sync bootstraps -> models/"
+                    {format!("Sync {BOOTSTRAP_PREFIX} -> models/")}
                 </button>
             </div>
         </section>
@@ -745,42 +739,37 @@ fn AgentCommands(
 }
 
 /// Launch/list/start/stop/reboot panel for the EC2 instances behind `hq`.
-/// Listing, launch, and per-instance actions are all scoped to whichever
-/// region is currently selected in the picker.
+/// Only creators may use it; anyone else gets the backend's error.
 #[component]
 fn ComputePanel(api: PlapApi, set_session: WriteSignal<Option<JWT>>) -> impl IntoView {
     let (status, set_status) = signal(String::new());
-    let (region, set_region) = signal(COMPUTE_REGIONS[0]);
+    // empty = the template's own type
+    let (instance_type, set_instance_type) = signal(String::new());
     let (reload, set_reload) = signal(0u32);
 
     let items = LocalResource::new({
         let api = api.clone();
         move || {
             let api = api.clone();
-            let region = region.get();
             reload.track();
-            async move { api.list_compute(region).await }
+            async move { api.list_compute().await }
         }
     });
 
-    let on_region_change = move |ev: leptos::ev::Event| {
-        let raw = event_target_value(&ev);
-        if let Ok(r) = ComputeRegion::try_from(raw.as_str()) {
-            set_region.set(r);
-        }
-    };
+    let on_type_change =
+        move |ev: leptos::ev::Event| set_instance_type.set(event_target_value(&ev));
 
     // shared by the "Launch on demand" / "Launch spot instance" buttons — uses
-    // whichever region is currently selected in the picker above.
+    // whichever instance type is selected in the picker above.
     let launch = {
         let api = api.clone();
         move |spot: bool| {
             let api = api.clone();
-            let region = region.get_untracked();
+            let tipe = Some(instance_type.get_untracked()).filter(|t| !t.is_empty());
             let kind = if spot { "spot" } else { "on-demand" };
-            set_status.set(format!("Launching {kind} instance in {region}…"));
+            set_status.set(format!("Launching {kind} instance…"));
             spawn_local(async move {
-                match api.launch_compute(spot, region).await {
+                match api.spawn_compute(tipe, spot).await {
                     Ok(dto) => set_status.set(format!("Launched {kind} {}", dto.0.id)),
                     Err(e) => set_status.set(format!("Launch failed: {e}")),
                 }
@@ -797,18 +786,12 @@ fn ComputePanel(api: PlapApi, set_session: WriteSignal<Option<JWT>>) -> impl Int
     // shared by the Start/Stop/Reboot buttons on every row — only the command differs.
     let dispatch = {
         let api = api.clone();
-        move |id: domain::commands::compute::ComputeInstanceID, command: ComputeCommand| {
+        move |id: ComputeInstanceID, command: ComputeCommand| {
             let api = api.clone();
-            let region = region.get_untracked();
             let label = format!("{command:?}");
             set_status.set(format!("{label} {id}…"));
             spawn_local(async move {
-                let args = ComputeArgs {
-                    instance_id: id.clone(),
-                    command,
-                    region,
-                };
-                match api.control_compute(args).await {
+                match api.control_compute(id.clone(), command).await {
                     Ok(_) => set_status.set(format!("{label} sent to {id}")),
                     Err(e) => set_status.set(format!("{label} on {id} failed: {e}")),
                 }
@@ -821,18 +804,13 @@ fn ComputePanel(api: PlapApi, set_session: WriteSignal<Option<JWT>>) -> impl Int
         <section class="panel compute-panel">
             <header class="panel-head">
                 <h2 class="panel-title">"Compute"</h2>
-                <select class="panel-input compute-region" on:change=on_region_change>
-                    {COMPUTE_REGIONS
+                <select class="panel-input compute-region" on:change=on_type_change>
+                    <option value="" selected=true>
+                        "template type"
+                    </option>
+                    {INSTANCE_TYPES
                         .iter()
-                        .map(|r| {
-                            let value = r.to_string();
-                            let r = *r;
-                            view! {
-                                <option value=value.clone() selected=move || region.get() == r>
-                                    {value.clone()}
-                                </option>
-                            }
-                        })
+                        .map(|t| view! { <option value=*t>{*t}</option> })
                         .collect_view()}
                 </select>
                 <button class="ghost-btn" on:click=on_launch_on_demand>
@@ -868,7 +846,7 @@ fn ComputePanel(api: PlapApi, set_session: WriteSignal<Option<JWT>>) -> impl Int
                                     if resp.instances.is_empty() {
                                         return view! {
                                             <p class="muted panel-note">
-                                                "No instances in this region."
+                                                "No instances."
                                             </p>
                                         }
                                             .into_any();
@@ -878,6 +856,7 @@ fn ComputePanel(api: PlapApi, set_session: WriteSignal<Option<JWT>>) -> impl Int
                                         .into_iter()
                                         .map(|inst| {
                                             let id = inst.id.clone();
+                                            let is_spot = inst.is_spot;
                                             let ip = inst
                                                 .ip
                                                 .map(|ip| ip.to_string())
@@ -920,9 +899,15 @@ fn ComputePanel(api: PlapApi, set_session: WriteSignal<Option<JWT>>) -> impl Int
                                                         <button class="peek-btn" on:click=start>
                                                             "Start"
                                                         </button>
-                                                        <button class="peek-btn" on:click=stop>
-                                                            "Stop"
-                                                        </button>
+                                                        // a spot instance can only be terminated
+                                                        {(!is_spot)
+                                                            .then(|| {
+                                                                view! {
+                                                                    <button class="peek-btn" on:click=stop>
+                                                                        "Stop"
+                                                                    </button>
+                                                                }
+                                                            })}
                                                         <button class="peek-btn" on:click=reboot>
                                                             "Reboot"
                                                         </button>
@@ -972,7 +957,8 @@ pub fn Controls(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVie
     let account = jwt.clone();
     let api = PlapApi::new(
         jwt,
-        URL(ENV.api_base.to_string()),
+        URL(ENV.api_remote.to_string()),
+        URL(ENV.api_remote.to_string()),
         StorageBucket(ENV.model_bucket.to_string()),
         StorageBucket(ENV.io_bucket.to_string()),
     );
