@@ -1,7 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use aws_config::SdkConfig;
-use domain::ctx;
+use domain::{ctx, storyboard::workflow::WorkflowKind};
 use reqwest::header::{HeaderMap, HeaderValue};
 
 use crate::env::{DiffusionEnv, RemoteEnv};
@@ -81,12 +81,12 @@ impl<C: ClientCtx> HasModelStorage for EC2DiffusionClients<'_, C> {
 }
 
 impl HasDiffusion for EC2DiffusionClients<'_, ctx::Context> {
-    fn diffusion(&self) -> Box<dyn DiffusionClient> {
+    fn diffusion(&self, kind: WorkflowKind) -> Box<dyn DiffusionClient> {
         let additional = HeaderMap::new();
         // every call only queues or looks up a prompt, none waits for the generation
         let builder = internal_builder(self.ctx, additional).timeout(Duration::from_secs(30));
         let client = builder.build().expect("client build must not fail");
-        let comfyui = ComfyUI::new(client, self.env.inference_host.clone());
+        let comfyui = ComfyUI::new(client, self.env.host(kind).clone());
         Box::new(comfyui)
     }
 }

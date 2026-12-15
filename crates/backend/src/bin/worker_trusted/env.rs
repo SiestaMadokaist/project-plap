@@ -1,4 +1,4 @@
-use domain::storage::StoragePrefix;
+use domain::{storage::StoragePrefix, storyboard::workflow::WorkflowKind};
 use pkg::{
     enums::stage::Stage,
     types::{crypto::EthPriv, strings::URL},
@@ -87,7 +87,10 @@ pub struct DiffusionEnv {
     pub model_bucket: String,
     pub model_rootdir: StoragePrefix,
 
-    pub inference_host: URL,
+    /// ComfyUI server text to image prompts go to, e.g. `http://gpu.example:8188`
+    pub t2i_host: URL,
+    /// ComfyUI server image to video prompts go to; the same as `t2i_host` on a box that does both
+    pub i2v_host: URL,
 
     pub remote: Option<RemoteEnv>,
 }
@@ -119,9 +122,8 @@ impl DiffusionEnv {
                 .map(StoragePrefix)
                 .expect("MODEL_ROOTDIR must be set"),
 
-            inference_host: env::var("INFERENCE_HOST")
-                .map(URL)
-                .expect("INFERENCE_HOST must be set"),
+            t2i_host: env::var("T2I_HOST").map(URL).expect("T2I_HOST must be set"),
+            i2v_host: env::var("I2V_HOST").map(URL).expect("I2V_HOST must be set"),
 
             remote: RemoteEnv::read(|name| env::var(name).ok()),
         }
@@ -133,6 +135,14 @@ impl DiffusionEnv {
 
     pub fn civitai_host(&self) -> URL {
         URL(self.civitai_host.clone())
+    }
+
+    /// the server that runs the workflows of `kind`
+    pub fn host(&self, kind: WorkflowKind) -> &URL {
+        match kind {
+            WorkflowKind::T2i => &self.t2i_host,
+            WorkflowKind::I2v => &self.i2v_host,
+        }
     }
 
     pub fn stage(&self) -> Stage {

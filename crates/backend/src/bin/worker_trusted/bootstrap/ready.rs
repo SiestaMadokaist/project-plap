@@ -11,9 +11,9 @@ use crate::env::{DiscordEnv, RemoteEnv};
 
 const MESSAGE: &str = "ComfyUI is ready.";
 
-/// Looks every `env.ready_poll` until ComfyUI at `comfyui` answers, then says so, once per start
-/// of the worker. Never fails it: the queue runs without the message.
-pub async fn announce_when_ready(env: &RemoteEnv, comfyui: &str) {
+/// Looks every `env.ready_poll` until ComfyUI answers at each of `hosts`, then says so, once per
+/// start of the worker. Never fails it: the queue runs without the message.
+pub async fn announce_when_ready(env: &RemoteEnv, hosts: &[&str]) {
     let Some(DiscordEnv {
         username,
         webhook_url,
@@ -26,13 +26,17 @@ pub async fn announce_when_ready(env: &RemoteEnv, comfyui: &str) {
         username.clone(),
         webhook_url.clone(),
     );
-    announce(&discord, comfyui, env.ready_poll).await;
+    announce(&discord, hosts, env.ready_poll).await;
 }
 
 /// a message that could not be sent is tried again after the next look
-async fn announce<N: NotificationClient>(to: &N, comfyui: &str, every: Duration) {
+async fn announce<N: NotificationClient>(to: &N, hosts: &[&str], every: Duration) {
+    // a box that does both has the same address twice
+    let mut hosts = hosts.to_vec();
+    hosts.sort_unstable();
+    hosts.dedup();
     loop {
-        if is_up(comfyui).await {
+        if all_up(&hosts).await {
             match to.notify(MESSAGE).await {
                 Ok(()) => return tracing::info!("said that ComfyUI is ready"),
                 Err(e) => tracing::warn!("could not say that ComfyUI is ready: {e}"),
@@ -40,6 +44,15 @@ async fn announce<N: NotificationClient>(to: &N, comfyui: &str, every: Duration)
         }
         tokio::time::sleep(every).await;
     }
+}
+
+async fn all_up(hosts: &[&str]) -> bool {
+    for host in hosts {
+        if !is_up(host).await {
+            return false;
+        }
+    }
+    true
 }
 
 async fn is_up(comfyui: &str) -> bool {
@@ -103,7 +116,7 @@ mod tests {
             failures: 0,
             sent: AtomicUsize::new(0),
         };
-        announce(&to, &base, Duration::from_millis(5)).await;
+        announce(&to, &[&base], Duration::from_millis(5)).await;
         assert_eq!(looks.load(Ordering::SeqCst), 3);
         assert_eq!(to.sent.load(Ordering::SeqCst), 1);
     }
@@ -115,7 +128,7 @@ mod tests {
             failures: 1,
             sent: AtomicUsize::new(0),
         };
-        announce(&to, &base, Duration::from_millis(5)).await;
+        announce(&to, &[&base], Duration::from_millis(5)).await;
         assert_eq!(to.sent.load(Ordering::SeqCst), 2);
     }
 }

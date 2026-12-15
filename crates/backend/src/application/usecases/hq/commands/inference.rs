@@ -137,7 +137,7 @@ pub mod fixtures {
     use domain::{
         storyboard::{
             inference::{I2V, T2I},
-            workflow::WorkflowName,
+            workflow::{WorkflowKind, WorkflowName},
         },
         user::{AllowedModel, Role},
     };
@@ -226,7 +226,7 @@ pub mod fixtures {
     }
 
     impl HasDiffusion for Clients {
-        fn diffusion(&self) -> Box<dyn DiffusionClient> {
+        fn diffusion(&self, _: WorkflowKind) -> Box<dyn DiffusionClient> {
             Box::new(self.diffusion.clone())
         }
     }

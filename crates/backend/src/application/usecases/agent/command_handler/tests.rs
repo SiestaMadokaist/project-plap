@@ -5,6 +5,7 @@ use domain::{
     storyboard::{
         inference::{InferenceArgs, T2I},
         prepared::Prepared,
+        workflow::WorkflowKind,
     },
 };
 use pkg::{
@@ -19,9 +20,9 @@ use super::*;
 use crate::application::ports::{
     clients::{
         container::{HasCivitai, HasDiffusion, HasModelStorage, HasNotification},
-        notification::MockNotificationClient,
         diffusions::{DiffusionClient, MockDiffusionClient, PromptStatus},
         inference_model_provider::InferenceModelProvider,
+        notification::MockNotificationClient,
         storage::MockStorageClient,
     },
     repository::{agent_command::MockAgentCommandRepository, container::HasAgentCommand},
@@ -42,7 +43,8 @@ struct Clients {
 }
 
 impl HasDiffusion for Clients {
-    fn diffusion(&self) -> Box<dyn DiffusionClient> {
+    fn diffusion(&self, kind: WorkflowKind) -> Box<dyn DiffusionClient> {
+        assert_eq!(kind, WorkflowKind::T2i, "a t2i task goes to the t2i server");
         Box::new(self.diffusion.clone())
     }
 }

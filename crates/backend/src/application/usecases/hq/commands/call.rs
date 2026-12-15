@@ -47,9 +47,9 @@ impl<R: CallInferenceRepos, C: InferenceChecks + HasDiffusion> UsecaseAPI<CallIn
     async fn exec(&self) -> Result<CallInferenceResponse, DomainError> {
         let user = load_user(self.repos, self.ctx).await?;
         let checked = check_tasks(self.clients, &user, &self.payload.tasks, self.now).await?;
-        let diffusion = self.clients.diffusion();
         let mut prompt_ids = Vec::new();
         for checked in checked {
+            let diffusion = self.clients.diffusion(checked.task.args.workflow_kind());
             let id = PromptId(uuid::Uuid::new_v4().to_string());
             diffusion
                 .submit(&id, &checked.task, &checked.workflow)

@@ -1,4 +1,4 @@
-use domain::commands::compute::GpuPreset;
+use domain::{commands::compute::GpuPreset, storyboard::workflow::WorkflowKind};
 
 use crate::application::ports::clients::{
     attribution::AttributionSigner, authorizer::Authorizer, compute::ComputeClient,
@@ -70,7 +70,8 @@ pub trait HasNotification {
 // Doesn't fit impl_has!: no associated type, returns a trait object instead
 // (see the "runtime-chosen A1111 vs ComfyUI" discussion).
 pub trait HasDiffusion {
-    fn diffusion(&self) -> Box<dyn DiffusionClient>;
+    /// the server that runs the workflows of `kind`: each kind may have a server of its own
+    fn diffusion(&self, kind: WorkflowKind) -> Box<dyn DiffusionClient>;
 }
 
 pub trait HasCivitai {

@@ -50,10 +50,11 @@ async fn main() -> anyhow::Result<()> {
             result = upload_outputs(remote) => result,
         }
     };
+    let hosts = [env.t2i_host.0.as_str(), env.i2v_host.0.as_str()];
     let (result, (), ()) = tokio::join!(
         work,
         engine_dns::point_at_this_box(remote),
-        ready::announce_when_ready(remote, &env.inference_host.0),
+        ready::announce_when_ready(remote, &hosts),
     );
     result
 }
