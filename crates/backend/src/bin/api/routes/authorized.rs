@@ -7,19 +7,22 @@ use backend::application::{
     usecases::{
         hq::{
             commands::{
-                cp_model::CPModelSvc, delete_command::DeleteCommand, inference::PushInferenceSvc,
-                list_command::ListCommand,
+                call::CallInferenceSvc, cp_model::CPModelSvc, delete_command::DeleteCommand,
+                list_command::ListCommand, queue::QueueInferenceSvc,
             },
+            compute::{control::InstanceControlSvc, list::InstanceListSvc, spawn::SpawnSvc},
             models::{list::GetListSvc, preview::PreviewSvc},
             uploads::{
                 dates::ListUploadDatesSvc, list::ListUploadsSvc, presign::PresignUploadSvc,
                 presign_attributed::PresignAttributedSvc,
             },
+            users::models::UserModelsSvc,
+            workflows::{list::WorkflowListSvc, meta::WorkflowMetaSvc},
         },
         refiner::refine::RefineSvc,
         template::{
             delete::TemplateDeleteSvc, list::TemplateListSvc, read::TemplateReadSvc,
-            write::TemplateWriteSvc,
+            themes::TemplateThemesSvc, write::TemplateWriteSvc,
         },
         ws::notify::NotifyNewFile,
     },
@@ -31,21 +34,26 @@ use pkg::{
     types::time::{Timestamp, TimestampMS},
 };
 
-use crate::http::app::{reply, AppState, Ctx, Payload, Reply};
+use crate::http::app::{reply, AppState, ClientIp, Ctx, Payload, Reply};
 
 pub fn router() -> Router<AppState> {
     use AuthorizedRoute as R;
     Router::new()
         .route(&R::ListModels.to_string(), post(list_models))
+        .route(&R::WorkflowList.to_string(), post(workflow_list))
+        .route(&R::WorkflowMeta.to_string(), post(workflow_meta))
+        .route(&R::UserModels.to_string(), post(user_models))
         .route(&R::ModelPreview.to_string(), post(model_preview))
         .route(&R::AgentModelCP.to_string(), post(agent_model_cp))
-        .route(
-            &R::AgentCommandGenerate.to_string(),
-            post(agent_command_generate),
-        )
+        .route(&R::CommandQueue.to_string(), post(command_queue))
+        .route(&R::CommandCall.to_string(), post(command_call))
+        .route(&R::ComputeList.to_string(), post(compute_list))
+        .route(&R::ComputeSpawn.to_string(), post(compute_spawn))
+        .route(&R::ComputeControl.to_string(), post(compute_control))
         .route(&R::CommandList.to_string(), post(command_list))
         .route(&R::CommandDelete.to_string(), post(command_delete))
         .route(&R::TemplateList.to_string(), post(template_list))
+        .route(&R::TemplateThemes.to_string(), post(template_themes))
         .route(&R::TemplateWrite.to_string(), post(template_write))
         .route(&R::TemplateDelete.to_string(), post(template_delete))
         .route(&R::TemplateRead.to_string(), post(template_read))
@@ -64,6 +72,20 @@ async fn list_models(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Pay
     reply(GetListSvc::new(&clients, p.try_into()?).exec().await)
 }
 
+async fn workflow_list(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(WorkflowListSvc::new(&clients, p.try_into()?).exec().await)
+}
+
+async fn workflow_meta(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(WorkflowMetaSvc::new(&clients, p.try_into()?).exec().await)
+}
+
+async fn user_models(State(app): State<AppState>, Ctx(ctx): Ctx) -> Reply {
+    reply(UserModelsSvc::new(app.repos.as_ref(), &ctx).exec().await)
+}
+
 async fn model_preview(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
     let clients = app.clients.start(&ctx);
     reply(PreviewSvc::new(&clients, p.try_into()?).exec().await)
@@ -77,14 +99,10 @@ async fn agent_model_cp(State(app): State<AppState>, Payload(p): Payload) -> Rep
     )
 }
 
-async fn agent_command_generate(
-    State(app): State<AppState>,
-    Ctx(ctx): Ctx,
-    Payload(p): Payload,
-) -> Reply {
+async fn command_queue(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
     let clients = app.clients.start(&ctx);
     reply(
-        PushInferenceSvc::new(
+        QueueInferenceSvc::new(
             app.repos.as_ref(),
             &clients,
             &ctx,
@@ -93,6 +111,58 @@ async fn agent_command_generate(
         )
         .exec()
         .await,
+    )
+}
+
+async fn command_call(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(
+        CallInferenceSvc::new(
+            app.repos.as_ref(),
+            &clients,
+            &ctx,
+            p.try_into()?,
+            Timestamp::now(),
+        )
+        .exec()
+        .await,
+    )
+}
+
+async fn compute_list(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(
+        InstanceListSvc::new(app.repos.as_ref(), &clients, &ctx, p.try_into()?)
+            .exec()
+            .await,
+    )
+}
+
+async fn compute_spawn(
+    State(app): State<AppState>,
+    Ctx(ctx): Ctx,
+    ClientIp(ip): ClientIp,
+    Payload(p): Payload,
+) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(
+        SpawnSvc::new(app.repos.as_ref(), &clients, &ctx, p.try_into()?, ip)
+            .exec()
+            .await,
+    )
+}
+
+async fn compute_control(
+    State(app): State<AppState>,
+    Ctx(ctx): Ctx,
+    ClientIp(ip): ClientIp,
+    Payload(p): Payload,
+) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(
+        InstanceControlSvc::new(app.repos.as_ref(), &clients, &ctx, p.try_into()?, ip)
+            .exec()
+            .await,
     )
 }
 
@@ -112,8 +182,20 @@ async fn command_delete(State(app): State<AppState>, Payload(p): Payload) -> Rep
     )
 }
 
-async fn template_list(State(app): State<AppState>, Ctx(ctx): Ctx) -> Reply {
-    reply(TemplateListSvc::new(app.repos.as_ref(), &ctx).exec().await)
+async fn template_list(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    reply(
+        TemplateListSvc::new(app.repos.as_ref(), &ctx, p.try_into()?)
+            .exec()
+            .await,
+    )
+}
+
+async fn template_themes(State(app): State<AppState>, Ctx(ctx): Ctx) -> Reply {
+    reply(
+        TemplateThemesSvc::new(app.repos.as_ref(), &ctx)
+            .exec()
+            .await,
+    )
 }
 
 async fn template_write(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
@@ -187,9 +269,15 @@ async fn upload_presign_attributed(
     let payload: PresignAttributedPayload = p.try_into()?;
     // whose folder it goes to, and so whose room: the usecase checks the proof for it
     let username = payload.username.clone();
-    let signed = PresignAttributedSvc::new(&clients, &ctx, payload, TimestampMS::now())
-        .exec()
-        .await;
+    let signed = PresignAttributedSvc::new(
+        app.repos.as_ref(),
+        &clients,
+        &ctx,
+        payload,
+        TimestampMS::now(),
+    )
+    .exec()
+    .await;
     announce(&app, &ctx, &username, &signed).await;
     reply(signed)
 }

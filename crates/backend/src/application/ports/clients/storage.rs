@@ -44,7 +44,8 @@ pub trait StorageClient {
     // #[cfg(feature = "datatransfer")]
     async fn upload(&self, local: &Path, remote: &StoragePath) -> Result<(), DomainError>;
     // #[cfg(feature = "datatransfer")]
-    async fn download(&self, remote: &StoragePath, local: &Path) -> Result<(), DomainError>;
+    /// Returns how many bytes there were to copy.
+    async fn download(&self, remote: &StoragePath, local: &Path) -> Result<u64, DomainError>;
 
     // #[cfg(feature = "datatransfer")]
     fn abs_path(&self, path: &Path) -> PathBuf;

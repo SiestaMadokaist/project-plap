@@ -3,35 +3,52 @@ use std::path::PathBuf;
 use domain::{
     commands::{
         command::{ActionId, CommandDomain, CommandStage},
-        compute::{ComputeArgs, ComputeRegion},
+        compute::{ComputeCommand, ComputeInstanceID},
         network::{LocalArgs, ModelDst, ModelSrc, NetworkArgs, S3Args},
     },
     errors::DomainError,
     storage::{StorageBucket, StoragePath, StoragePrefix},
-    storyboard::{prepared::Prepared, storyline::StorylineId},
+    storyboard::{
+        prepared::Prepared,
+        storyline::{StorylineId, StorylineType},
+        workflow::WorkflowName,
+    },
+    user::AllowedModel,
 };
 use dto::{
     resources::{
         commands,
         commands::CpModelPayload,
         computes,
-        computes::{ComputeControlPayload, ComputeListPayload},
-        inference::{PushInferencePayload, PushInferenceResponse},
+        inference::{
+            CallInferencePayload, CallInferenceResponse, QueueInferencePayload,
+            QueueInferenceResponse,
+        },
         models,
+        workflows::{
+            UserModelsResponse, WorkflowKind, WorkflowListPayload, WorkflowListResponse,
+            WorkflowMetaPayload, WorkflowMetaResponse,
+        },
     },
     response::Response,
 };
 use gloo_net::http::Request;
 use pkg::{
     auth::claims::JWT,
+    comfy::workflow::template::WorkflowMeta,
     id::InferenceModelId,
     types::{strings::URL, time::Second},
 };
+
+/// The model storage prefix holding what the agent needs alongside the models.
+pub const BOOTSTRAP_PREFIX: &str = "setup/minimax/";
 
 #[derive(Clone)]
 pub struct PlapApi {
     auth: JWT,
     host: URL,
+    /// the API in front of the GPU server, which i2v is sent to
+    remote: URL,
     /// bucket the `comfyui/…` model tree is listed and copied from
     model_bucket: StorageBucket,
     /// bucket for generated input/output artifacts — not consumed yet, carried
@@ -44,12 +61,14 @@ impl PlapApi {
     pub fn new(
         auth: JWT,
         host: URL,
+        remote: URL,
         model_bucket: StorageBucket,
         io_bucket: StorageBucket,
     ) -> Self {
         Self {
             auth,
             host,
+            remote,
             model_bucket,
             io_bucket,
         }
@@ -67,6 +86,48 @@ impl PlapApi {
             .map_err(|x| DomainError::Serialize(x.to_string()))?;
         let resp = self.send::<models::GetListResponse>(builder).await?;
         resp.get()
+    }
+
+    /// The workflows of `kind` a task may name, sorted.
+    pub async fn list_workflows(
+        &self,
+        kind: WorkflowKind,
+    ) -> Result<Vec<WorkflowName>, DomainError> {
+        let url = self.host.e("/workflows/list");
+        let builder = Request::post(&url.0)
+            .json(&WorkflowListPayload { kind })
+            .map_err(|x| DomainError::Serialize(x.to_string()))?;
+        Ok(self
+            .send::<WorkflowListResponse>(builder)
+            .await?
+            .get()?
+            .workflows)
+    }
+
+    /// The model slots of the workflow `name` of `kind`, one of those `list_workflows` gives.
+    pub async fn workflow_meta(
+        &self,
+        kind: WorkflowKind,
+        name: WorkflowName,
+    ) -> Result<WorkflowMeta, DomainError> {
+        let url = self.host.e("/workflows/meta");
+        let builder = Request::post(&url.0)
+            .json(&WorkflowMetaPayload { kind, name })
+            .map_err(|x| DomainError::Serialize(x.to_string()))?;
+        Ok(self.send::<WorkflowMetaResponse>(builder).await?.get()?.0)
+    }
+
+    /// The models the logged-in user may run.
+    pub async fn user_models(&self) -> Result<Vec<AllowedModel>, DomainError> {
+        let url = self.host.e("/users/models");
+        let builder = Request::post(&url.0)
+            .build()
+            .map_err(|x| DomainError::Serialize(x.to_string()))?;
+        Ok(self
+            .send::<UserModelsResponse>(builder)
+            .await?
+            .get()?
+            .models)
     }
 
     /// Queue an s3 -> localhost copy of `src` (a key relative to the model
@@ -103,17 +164,17 @@ impl PlapApi {
         Ok(resp.command)
     }
 
-    /// Queue the fixed `bootstraps/ -> models/` prefix copy — the comfyui
+    /// Queue the fixed [`BOOTSTRAP_PREFIX`] `-> models/` copy — the comfyui
     /// runtime configs the agent needs alongside the models. Unlike [`Self::cp_model`]
-    /// the destination stays flat at `models/` (not `models/bootstraps/`).
+    /// the destination stays flat at `models/`, without the prefix.
     pub async fn cp_bootstraps(&self) -> Result<CommandDomain, DomainError> {
         let payload = CpModelPayload {
-            action_id: ActionId("Network-bootstraps/".into()),
+            action_id: ActionId(format!("Network-{BOOTSTRAP_PREFIX}")),
             priority: js_sys::Date::now() as u64,
             args: NetworkArgs::new(
                 ModelSrc::S3(S3Args {
                     bucket: self.model_bucket.clone(),
-                    path: StoragePath("bootstraps/".into()),
+                    path: StoragePath(BOOTSTRAP_PREFIX.into()),
                 }),
                 ModelDst::Local(LocalArgs {
                     forward: false,
@@ -160,26 +221,51 @@ impl PlapApi {
         Ok(resp.command)
     }
 
-    /// Generate one scene of `storyline`: queued as a command, or for I2V sent
-    /// straight to the server (see [`PushInferenceResponse`]).
-    pub async fn generate(
+    /// Where a scene of `tipe` is sent: text to image to the base API, i2v to the remote one.
+    fn host_for(&self, tipe: StorylineType) -> &URL {
+        match tipe {
+            StorylineType::T2I => &self.host,
+            StorylineType::I2V => &self.remote,
+        }
+    }
+
+    /// Queue scenes of `storyline` as one command, for the worker to run in order.
+    pub async fn queue(
         &self,
         storyline: &StorylineId,
-        task: Prepared,
-    ) -> Result<PushInferenceResponse, DomainError> {
+        tipe: StorylineType,
+        tasks: Vec<Prepared>,
+    ) -> Result<QueueInferenceResponse, DomainError> {
         let now = js_sys::Date::now() as u64;
         // unique per request, so generating a scene again queues another command
-        let action_id = ActionId(format!("Inference-{storyline}-{now}"));
-        let payload = PushInferencePayload {
+        let action_id = ActionId(format!(
+            "Inference-{}-{}-{now}",
+            storyline.theme, storyline.name
+        ));
+        let payload = QueueInferencePayload {
             action_id,
-            tasks: vec![task],
+            tasks,
             priority: now,
         };
-        let url = self.host.e("/agents/command/generate");
+        let url = self.host_for(tipe).e("/agents/command/push/queue");
         let builder = Request::post(&url.0)
             .json(&payload)
             .map_err(|x| DomainError::Serialize(x.to_string()))?;
-        self.send::<PushInferenceResponse>(builder).await?.get()
+        self.send::<QueueInferenceResponse>(builder).await?.get()
+    }
+
+    /// Send one scene straight to the GPU server: no queue, no command.
+    pub async fn call(
+        &self,
+        tipe: StorylineType,
+        task: Prepared,
+    ) -> Result<CallInferenceResponse, DomainError> {
+        let payload = CallInferencePayload { tasks: vec![task] };
+        let url = self.host_for(tipe).e("/agents/command/push/call");
+        let builder = Request::post(&url.0)
+            .json(&payload)
+            .map_err(|x| DomainError::Serialize(x.to_string()))?;
+        self.send::<CallInferenceResponse>(builder).await?.get()
     }
 
     /// Drop one queued command by its `action_id`.
@@ -235,30 +321,29 @@ impl PlapApi {
         self.send::<models::PreviewResponse>(builder).await?.get()
     }
 
-    /// Launch a new compute instance using the caller's launch config for `region`.
-    /// `spot: true` requests spot capacity; `false` launches on-demand.
-    pub async fn launch_compute(
+    /// Launch a new compute instance. `instance_type` is one the backend allows
+    /// (`None` takes the template's own); `spot` requests spot capacity.
+    pub async fn spawn_compute(
         &self,
+        instance_type: Option<String>,
         spot: bool,
-        region: ComputeRegion,
     ) -> Result<computes::ComputeDTO, DomainError> {
-        let payload = computes::LaunchPayload { spot, region };
-        let url = self.host.e("/hq/instance/launch");
+        let payload = computes::SpawnPayload {
+            instance_type,
+            spot,
+        };
+        let url = self.host.e("/hq/compute/spawn");
         let builder = Request::post(&url.0)
             .json(&payload)
             .map_err(|x| DomainError::Serialize(x.to_string()))?;
         self.send::<computes::ComputeDTO>(builder).await?.get()
     }
 
-    /// List compute instances visible in `region`.
-    pub async fn list_compute(
-        &self,
-        region: ComputeRegion,
-    ) -> Result<computes::ComputeListResponse, DomainError> {
-        let payload = ComputeListPayload { region };
-        let url = self.host.e("/hq/instance/list");
+    /// List the compute instances.
+    pub async fn list_compute(&self) -> Result<computes::ComputeListResponse, DomainError> {
+        let url = self.host.e("/hq/compute/list");
         let builder = Request::post(&url.0)
-            .json(&payload)
+            .json(&computes::InstanceListPayload::default())
             .map_err(|x| DomainError::Serialize(x.to_string()))?;
         self.send::<computes::ComputeListResponse>(builder)
             .await?
@@ -268,10 +353,14 @@ impl PlapApi {
     /// Send a start/stop/reboot/terminate command to one compute instance.
     pub async fn control_compute(
         &self,
-        args: ComputeArgs,
+        instance_id: ComputeInstanceID,
+        command: ComputeCommand,
     ) -> Result<computes::ComputeDTO, DomainError> {
-        let payload = ComputeControlPayload(args);
-        let url = self.host.e("/hq/instance/control");
+        let payload = computes::InstanceControlPayload {
+            instance_id,
+            command,
+        };
+        let url = self.host.e("/hq/compute/control");
         let builder = Request::post(&url.0)
             .json(&payload)
             .map_err(|x| DomainError::Serialize(x.to_string()))?;

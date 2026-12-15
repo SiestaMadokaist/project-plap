@@ -1,0 +1,30 @@
+info:
+  name: Workflow meta
+  type: http
+  seq: 5
+
+http:
+  method: POST
+  url: "{{baseUrl}}/workflows/meta"
+  body:
+    type: json
+    data: |-
+      {
+        "kind": "i2v",
+        "name": "ltx"
+      }
+  auth:
+    type: bearer
+    token: "{{token}}"
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  The label and model slots of one workflow, for the slot dropdowns:
+  `{"label": "LTX 2.3 I2V", "models": [{"slot": "video", "titles": [...], "loader": "checkpoint", "family": "ltx"}]}`.
+  `kind` and `name` are as `/workflows/list` gives them. The path is built from them (`workflows/<kind>/<name>.json`),
+  so nothing else can be read. Never returns the nodes.

@@ -1,8 +1,11 @@
+use domain::commands::compute::GpuPreset;
+
 use crate::application::ports::clients::{
-    attribution::AttributionSigner, authorizer::Authorizer, diffusions::DiffusionClient,
-    inference_model_provider::InferenceModelProvider, notification::NotificationClient,
-    push::PushClient, raws::RawsClient, refiner::RefinerClient, storage::StorageClient,
-    token::TokenValidator, translator::TranslatorClient, uploads::UploadClient,
+    attribution::AttributionSigner, authorizer::Authorizer, compute::ComputeClient,
+    diffusions::DiffusionClient, inference_model_provider::InferenceModelProvider,
+    notification::NotificationClient, push::PushClient, raws::RawsClient, refiner::RefinerClient,
+    storage::StorageClient, token::TokenValidator, translator::TranslatorClient,
+    uploads::UploadClient,
 };
 
 pub trait HasTranslator {
@@ -33,6 +36,16 @@ pub trait HasAttributionSigner {
 pub trait HasUploadClient {
     type Upload: UploadClient;
     fn upload_client(&self) -> &Self::Upload;
+}
+
+pub trait HasCompute {
+    type Compute: ComputeClient;
+    fn compute(&self) -> &Self::Compute;
+}
+
+/// what a spawn launches from
+pub trait HasGpuPreset {
+    fn gpu_preset(&self) -> &GpuPreset;
 }
 
 pub trait HasPush {

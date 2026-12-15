@@ -18,7 +18,7 @@ impl DiffusionClient for A1111 {
         &self,
         _id: &PromptId,
         _params: &storyboard::prepared::Prepared,
-        _workflow: &Option<comfy::workflow::api::PromptNodes>,
+        _workflow: &comfy::workflow::template::WorkflowFile,
     ) -> Result<(), DomainError> {
         let _ = &self.base_url;
         Err(DomainError::NotImplemented)

@@ -2,17 +2,20 @@ use std::{sync::Arc, time::Duration};
 
 use crate::env::ApiEnv;
 use aws_config::SdkConfig;
-use backend::infras::push::ApiGatewayPush;
+use backend::infras::{ec2::PlapEc2, push::ApiGatewayPush};
 use backend::{
     application::{
         ports::clients::{
             container::{
-                HasAttributionSigner, HasAuthValidator, HasDiffusion, HasModelStorage,
-                HasNotification, HasOutputStorage, HasPush, HasRefiner,
+                HasAttributionSigner, HasAuthValidator, HasCompute, HasDiffusion, HasGpuPreset,
+                HasModelStorage, HasNotification, HasOutputStorage, HasPush, HasRefiner,
             },
             diffusions::DiffusionClient,
         },
-        usecases::translations::traits::ClientCtx,
+        usecases::{
+            hq::workflows::cache::{HasWorkflowCache, WorkflowCache},
+            translations::traits::ClientCtx,
+        },
     },
     infras::{
         attribution::HmacAttribution, authorizer::client::EthAuth, diffusions::comfyui::ComfyUI,
@@ -31,6 +34,8 @@ struct StaticClients {
     refiner: OllamaRefiner,
     attribution: HmacAttribution,
     push: ApiGatewayPush,
+    compute: PlapEc2,
+    workflows: WorkflowCache,
 }
 
 pub struct ApiClients<'a, C: ClientCtx> {
@@ -43,6 +48,8 @@ pub struct ApiClients<'a, C: ClientCtx> {
 const MAX_SIZE: i64 = 100 * 1024 * 1024;
 /// sending an i2v prompt includes moving its input image
 const I2V_TIMEOUT: Duration = Duration::from_secs(60);
+/// under the api lambda's own timeout (10s): a launch takes a few seconds
+const COMPUTE_TIMEOUT: Duration = Duration::from_secs(9);
 /// generous: a local model may have to be loaded before it can answer
 const REFINER_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -53,6 +60,7 @@ impl StaticClients {
 
     pub fn new(env: &ApiEnv, config: &SdkConfig) -> Self {
         Self {
+            workflows: WorkflowCache::default(),
             output_storage: S3Storage::new(
                 config.clone(),
                 env.output_region
@@ -89,6 +97,19 @@ impl StaticClients {
             .expect("AUTH_PRIVKEY must be a valid secp256k1 scalar"),
             attribution: HmacAttribution::new(&env.user_salt).expect("USER_SALT is not usable"),
             push: ApiGatewayPush::new(config, env.ws_management_endpoint.as_ref()),
+            compute: match &env.ec2 {
+                Some(ec2) => PlapEc2::new(
+                    reqwest::Client::builder()
+                        .timeout(COMPUTE_TIMEOUT)
+                        .build()
+                        .expect("build compute http client cannot fail"),
+                    &ec2.url,
+                    &ec2.privkey,
+                    &ec2.address,
+                )
+                .expect("EC2_URL, API_PRIVKEY and API_ADDRESS must agree"),
+                None => PlapEc2::disabled(),
+            },
             refiner: OllamaRefiner::new(
                 reqwest::Client::builder()
                     .timeout(REFINER_TIMEOUT)
@@ -164,6 +185,12 @@ impl<A: ClientCtx> HasModelStorage for ApiClients<'_, A> {
     }
 }
 
+impl<A: ClientCtx> HasWorkflowCache for ApiClients<'_, A> {
+    fn workflow_cache(&self) -> &WorkflowCache {
+        &self.statics.workflows
+    }
+}
+
 impl<A: ClientCtx> HasRefiner for ApiClients<'_, A> {
     type Refiner = OllamaRefiner;
     fn refiner(&self) -> &Self::Refiner {
@@ -175,6 +202,19 @@ impl<A: ClientCtx> HasAttributionSigner for ApiClients<'_, A> {
     type Signer = HmacAttribution;
     fn attribution_signer(&self) -> &Self::Signer {
         &self.statics.attribution
+    }
+}
+
+impl<A: ClientCtx> HasCompute for ApiClients<'_, A> {
+    type Compute = PlapEc2;
+    fn compute(&self) -> &Self::Compute {
+        &self.statics.compute
+    }
+}
+
+impl<A: ClientCtx> HasGpuPreset for ApiClients<'_, A> {
+    fn gpu_preset(&self) -> &domain::commands::compute::GpuPreset {
+        &self.env.gpu
     }
 }
 

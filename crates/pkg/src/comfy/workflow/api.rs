@@ -7,9 +7,8 @@ use crate::{
         api::nodes::{
             ApiNode,
             Known::{
-                AudioTextEncoderLoader, AudioVaeLoader, CheckpointLoader, ClipText, KSampler,
-                LoadImage, PrimitiveInt, PrimitiveString, RandomNoise, SD3Latent, SaveVideo,
-                UnetLoader,
+                ClipText, ImageScale, KSampler, LoadImage, PrimitiveInt, PrimitiveString,
+                RandomNoise, SD3Latent, SaveVideo,
             },
         },
         info::ExtraData,
@@ -53,6 +52,14 @@ impl ExifExport {
 }
 
 impl PromptNodes {
+    pub fn nodes(&self) -> impl Iterator<Item = (&String, &ApiNode)> {
+        self.0.iter()
+    }
+
+    pub fn node_mut(&mut self, id: &str) -> Option<&mut ApiNode> {
+        self.0.get_mut(id)
+    }
+
     pub fn len(&self) -> usize {
         self.0.len()
     }
@@ -109,35 +116,30 @@ impl PromptNodes {
     pub const DURATION_TITLE: &'static str = "Duration";
     pub const FRAME_RATE_TITLE: &'static str = "Frame Rate";
 
-    /// The checkpoint of an LTX template. Its audio vae and text encoder load from the same
-    /// file, so they follow when the template has them.
-    pub fn set_ltx_checkpoint(&mut self, v: &str) -> Result<(), MissingNode> {
-        let mut found = false;
-        for node in self.0.values_mut() {
-            match node {
-                ApiNode::Known(CheckpointLoader(n)) => {
-                    n.inputs.ckpt_name = v.into();
-                    found = true;
-                }
-                ApiNode::Known(AudioVaeLoader(n)) | ApiNode::Known(AudioTextEncoderLoader(n)) => {
-                    n.inputs.ckpt_name = v.into();
-                }
-                _ => {}
-            }
-        }
-        found
-            .then_some(())
-            .ok_or(MissingNode("CheckpointLoaderSimple"))
+    /// The image the video starts from. `name` is a file in ComfyUI's input folder;
+    /// `last_frame` is the title of the node of the image it ends on, which is not this one.
+    pub fn set_input_image(
+        &mut self,
+        name: &str,
+        last_frame: Option<&str>,
+    ) -> Result<(), MissingNode> {
+        let Some(ApiNode::Known(LoadImage(node))) = self.0.values_mut().find(
+            |v| matches!(v, ApiNode::Known(LoadImage(n)) if Some(n.meta.title()) != last_frame),
+        ) else {
+            return Err(MissingNode("LoadImage"));
+        };
+        node.inputs.image = name.into();
+        Ok(())
     }
 
-    /// `name` is a file in ComfyUI's input folder
-    pub fn set_input_image(&mut self, name: &str) -> Result<(), MissingNode> {
+    /// the image the video ends on, in the `LoadImage` titled `title`
+    pub fn set_last_frame(&mut self, title: &str, name: &str) -> Result<(), MissingNode> {
         let Some(ApiNode::Known(LoadImage(node))) = self
             .0
             .values_mut()
-            .find(|v| matches!(v, ApiNode::Known(LoadImage(_))))
+            .find(|v| matches!(v, ApiNode::Known(LoadImage(n)) if n.meta.title() == title))
         else {
-            return Err(MissingNode("LoadImage"));
+            return Err(MissingNode("LoadImage of the last frame"));
         };
         node.inputs.image = name.into();
         Ok(())
@@ -186,6 +188,16 @@ impl PromptNodes {
         Ok(())
     }
 
+    /// The size of the video, in megapixels of the scaled input image. A template that doesn't
+    /// scale its image that way (LTX) is left as it is.
+    pub fn set_megapixels(&mut self, megapixels: f64) {
+        for node in self.0.values_mut() {
+            if let ApiNode::Known(ImageScale(n)) = node {
+                n.inputs.megapixels = megapixels.into();
+            }
+        }
+    }
+
     /// Has the template save its video as `<stem>_<counter>_.<extension>`, in the folder it
     /// already saves to: `video/LTX_2.3_i2v` becomes `video/<stem>`.
     pub fn set_video_file_stem(&mut self, stem: &str) -> Result<(), MissingNode> {
@@ -217,18 +229,6 @@ impl PromptNodes {
             }
         }
         found.then_some(()).ok_or(MissingNode("RandomNoise"))
-    }
-
-    pub fn set_checkpoint(&mut self, v: &str) -> Result<(), MissingNode> {
-        let Some(ApiNode::Known(UnetLoader(node))) = self
-            .0
-            .values_mut()
-            .find(|v| matches!(v, ApiNode::Known(UnetLoader(_))))
-        else {
-            return Err(MissingNode("UNETLoader"));
-        };
-        node.inputs.unet_name = v.into();
-        Ok(())
     }
 }
 
@@ -270,7 +270,6 @@ mod tests {
     #[test]
     fn fills_in_the_values() -> Result<(), Box<dyn std::error::Error>> {
         let mut nodes = nodes().map_err(|e| format!("{e:?}"))?;
-        nodes.set_checkpoint("other.safetensors").unwrap();
         nodes.set_positive("a new scene").unwrap();
         nodes.set_latent(Px(480), Px(640), 2).unwrap();
         nodes.set_sampling(42, 7).unwrap();
@@ -284,7 +283,6 @@ mod tests {
                 .map(|node| node["inputs"].clone())
                 .unwrap_or_else(|| panic!("no {class} node"))
         };
-        assert_eq!(inputs("UNETLoader")["unet_name"], "other.safetensors");
         assert_eq!(inputs("KSampler")["seed"], 42);
         assert_eq!(inputs("KSampler")["steps"], 7);
         assert_eq!(inputs("EmptySD3LatentImage")["width"], 480);
@@ -294,13 +292,19 @@ mod tests {
 
     const LTX: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../samples/inputs/jsons/infras/comfyui/workflows/i2v-LTX_2.3"
+        "/../../samples/inputs/jsons/infras/comfyui/workflows/i2v-ltx.json"
     );
+
+    /// the nodes of the LTX sample: the file wraps them in `{ "meta", "nodes" }`
+    fn ltx_nodes() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        let file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(LTX)?)?;
+        Ok(file["nodes"].clone())
+    }
 
     #[test]
     fn the_ltx_template_survives_being_read_and_written() -> Result<(), Box<dyn std::error::Error>>
     {
-        let original: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(LTX)?)?;
+        let original = ltx_nodes()?;
         let nodes: PromptNodes = serde_json::from_value(original.clone())?;
         assert_eq!(nodes.len(), 54);
         assert_eq!(serde_json::to_value(&nodes)?, original);
@@ -309,18 +313,13 @@ mod tests {
 
     #[test]
     fn fills_in_an_ltx_template() -> Result<(), Box<dyn std::error::Error>> {
-        let mut nodes: PromptNodes = serde_json::from_str(&std::fs::read_to_string(LTX)?)?;
-        nodes.set_ltx_checkpoint("mine.safetensors").unwrap();
-        nodes.set_input_image("photo.png").unwrap();
+        let mut nodes: PromptNodes = serde_json::from_value(ltx_nodes()?)?;
+        nodes.set_input_image("photo.png", None).unwrap();
         nodes.set_video_prompt("a dog runs").unwrap();
         nodes.set_duration(6).unwrap();
         nodes.set_frame_rate(24).unwrap();
         nodes.set_noise_seed(7).unwrap();
         let v = serde_json::to_value(&nodes)?;
-        // the checkpoint, and the loaders that read from the same file
-        for id in ["320:316", "320:279", "320:317"] {
-            assert_eq!(v[id]["inputs"]["ckpt_name"], "mine.safetensors", "{id}");
-        }
         assert_eq!(v["269"]["inputs"]["image"], "photo.png");
         assert_eq!(v["320:319"]["inputs"]["value"], "a dog runs");
         assert_eq!(v["320:301"]["inputs"]["value"], 6);
@@ -334,15 +333,59 @@ mod tests {
         );
         assert_eq!(
             v["320:317"]["inputs"]["text_encoder"],
-            "ltxav_text_encoder_loader.safetensors"
+            "gemma-3-12b-it-heretic-v2.safetensors"
         );
+        Ok(())
+    }
+
+    const MINIMAX: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../samples/inputs/jsons/infras/comfyui/workflows/i2v-minimax.json"
+    );
+
+    /// MiniMax takes its inputs from the same titled nodes as LTX: only its model loader differs.
+    #[test]
+    fn a_minimax_template_takes_the_same_inputs() -> Result<(), Box<dyn std::error::Error>> {
+        let mut file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(MINIMAX)?)?;
+        let mut nodes: PromptNodes = serde_json::from_value(file["nodes"].take())?;
+        nodes.set_input_image("photo.png", None).unwrap();
+        nodes.set_video_prompt("a dog runs").unwrap();
+        nodes.set_duration(6).unwrap();
+        nodes.set_frame_rate(30).unwrap();
+        nodes.set_noise_seed(7).unwrap();
+        nodes.set_video_file_stem("alice-1-abc").unwrap();
+        let v = serde_json::to_value(&nodes)?;
+        assert_eq!(v["114"]["inputs"]["image"], "photo.png");
+        assert_eq!(v["130"]["inputs"]["value"], "a dog runs");
+        assert_eq!(v["133"]["inputs"]["value"], 6);
+        assert_eq!(v["131"]["inputs"]["value"], 30);
+        assert_eq!(v["105:15"]["inputs"]["noise_seed"], 7);
+        assert_eq!(v["92"]["inputs"]["filename_prefix"], "video/alice-1-abc");
+        // the MiniMax node, the length and Create Video read them
+        assert_eq!(
+            v["105:104"]["inputs"]["prompt"],
+            serde_json::json!(["130", 0])
+        );
+        assert_eq!(
+            v["105:107"]["inputs"]["values.a"],
+            serde_json::json!(["133", 0])
+        );
+        assert_eq!(
+            v["105:107"]["inputs"]["values.b"],
+            serde_json::json!(["131", 0])
+        );
+        assert_eq!(
+            v["132"]["inputs"]["values.a"],
+            serde_json::json!(["131", 0])
+        );
+        assert_eq!(v["105:91"]["inputs"]["fps"], serde_json::json!(["132", 0]));
         Ok(())
     }
 
     #[test]
     fn the_video_is_saved_under_the_given_name_in_the_same_folder(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let mut nodes: PromptNodes = serde_json::from_str(&std::fs::read_to_string(LTX)?)?;
+        let mut nodes: PromptNodes = serde_json::from_value(ltx_nodes()?)?;
         let before = serde_json::to_value(&nodes)?;
         assert_eq!(
             before["75"]["inputs"]["filename_prefix"],
@@ -363,6 +406,23 @@ mod tests {
     }
 
     #[test]
+    fn megapixels_go_into_the_scale_node_and_a_template_without_one_is_left_alone() {
+        let mut nodes: PromptNodes = serde_json::from_value(serde_json::json!({
+            "119": {"class_type": "ImageScaleToTotalPixels", "inputs": {"megapixels": 0.4, "resolution_steps": 32}, "_meta": {"title": "Megapixels"}}
+        }))
+        .unwrap();
+        nodes.set_megapixels(0.6);
+        let v = serde_json::to_value(&nodes).unwrap();
+        assert_eq!(v["119"]["inputs"]["megapixels"], 0.6);
+        assert_eq!(v["119"]["inputs"]["resolution_steps"], 32);
+
+        let mut ltx: PromptNodes = serde_json::from_value(ltx_nodes().unwrap()).unwrap();
+        let before = serde_json::to_value(&ltx).unwrap();
+        ltx.set_megapixels(0.6);
+        assert_eq!(serde_json::to_value(&ltx).unwrap(), before);
+    }
+
+    #[test]
     fn a_prefix_without_a_folder_is_replaced_whole() {
         let mut nodes: PromptNodes = serde_json::from_value(serde_json::json!({
             "1": {"class_type": "SaveVideo", "inputs": {"filename_prefix": "clip", "video": ["2", 0]}, "_meta": {"title": "Save"}}
@@ -378,13 +438,15 @@ mod tests {
     #[test]
     fn a_t2i_template_is_not_an_ltx_one() -> Result<(), testhelper::Error> {
         let mut nodes = nodes()?;
-        assert_eq!(nodes.set_input_image("x"), Err(MissingNode("LoadImage")));
+        assert_eq!(
+            nodes.set_input_image("x", None),
+            Err(MissingNode("LoadImage"))
+        );
         assert_eq!(nodes.set_noise_seed(1), Err(MissingNode("RandomNoise")));
         assert_eq!(
             nodes.set_video_file_stem("x"),
             Err(MissingNode("SaveVideo"))
         );
-        assert!(nodes.set_ltx_checkpoint("x").is_err());
         Ok(())
     }
 
@@ -398,6 +460,5 @@ mod tests {
             nodes.set_latent(Px(1), Px(1), 1),
             Err(MissingNode("EmptySD3LatentImage"))
         );
-        assert_eq!(nodes.set_checkpoint("x"), Err(MissingNode("UNETLoader")));
     }
 }

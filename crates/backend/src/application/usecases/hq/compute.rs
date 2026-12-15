@@ -1,0 +1,154 @@
+//! The GPU instances, for the people who run them: through plap-ec2, as the api.
+
+pub mod control;
+pub mod list;
+pub mod spawn;
+
+use std::net::IpAddr;
+
+use domain::{ctx::Context, errors::DomainError, user::Role};
+
+use crate::application::ports::repository::{container::HasUser, user::UserRepository};
+
+/// Starting and ending machines costs money, so for now it is for creators only (which is all of
+/// us). A worker or the api calls plap-ec2 itself, not this.
+pub async fn assert_creator<R: HasUser>(repos: &R, ctx: &Context) -> Result<(), DomainError> {
+    let auth = ctx
+        .auth()
+        .ok_or(DomainError::NotAllowed("unauthorized".into()))?;
+    let user = repos.user().get(&auth.username).await?;
+    if user.role != Role::Creator {
+        return Err(DomainError::NotAllowed(
+            "only a creator can use compute".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// The address the caller is on, for the firewall. A spawn, a start or a reboot that can't let it in
+/// is refused: what it started, nobody could reach, and it would only cost money.
+pub fn need_ip(ip: Option<IpAddr>) -> Result<IpAddr, DomainError> {
+    ip.ok_or_else(|| {
+        DomainError::ValidationError("could not read your ip address, so it can't be let in".into())
+    })
+}
+
+/// Shared by the usecases' tests: a user, clients that are mocks, a context.
+#[cfg(test)]
+pub mod fixtures {
+    use domain::{
+        commands::compute::{ComputeInstance, ComputeInstanceID, GpuPreset, LaunchTemplate},
+        user::{Role, User},
+    };
+    use pkg::{
+        auth::claims::{AuthClaims, Username},
+        id::{TraceFlag, TraceId},
+        types::{crypto::Eth0x, time::Timestamp},
+    };
+
+    use super::*;
+    use crate::application::ports::{
+        clients::{
+            compute::MockComputeClient,
+            container::{HasCompute, HasGpuPreset},
+        },
+        repository::user::MockUserRepository,
+    };
+
+    pub struct Repos(pub MockUserRepository);
+
+    impl HasUser for Repos {
+        type User = MockUserRepository;
+        fn user(&self) -> &Self::User {
+            &self.0
+        }
+    }
+
+    pub struct Clients {
+        pub compute: MockComputeClient,
+        pub preset: GpuPreset,
+    }
+
+    impl HasCompute for Clients {
+        type Compute = MockComputeClient;
+        fn compute(&self) -> &Self::Compute {
+            &self.compute
+        }
+    }
+
+    impl HasGpuPreset for Clients {
+        fn gpu_preset(&self) -> &GpuPreset {
+            &self.preset
+        }
+    }
+
+    impl Clients {
+        pub fn new(compute: MockComputeClient) -> Self {
+            Self {
+                compute,
+                preset: GpuPreset {
+                    image_id: None,
+                    launch_template: Some(LaunchTemplate {
+                        id: "lt-0123456789abcdef0".into(),
+                        version: Some("3".into()),
+                    }),
+                },
+            }
+        }
+    }
+
+    pub fn alice() -> Context {
+        let claims = AuthClaims {
+            username: Username("alice".into()),
+            sub: "0x0".into(),
+            iat: Timestamp(0),
+            exp: Timestamp(0),
+        };
+        Context::new(
+            claims,
+            TraceId::new(TraceFlag::ServerGenerated, uuid::Uuid::new_v4()),
+        )
+    }
+
+    pub fn guest() -> Context {
+        Context::guest(TraceId::new(
+            TraceFlag::ServerGenerated,
+            uuid::Uuid::new_v4(),
+        ))
+    }
+
+    /// alice, with `role`
+    pub fn repos(role: Role) -> Repos {
+        let mut users = MockUserRepository::new();
+        users
+            .expect_get()
+            .withf(|id| id.0 == "alice")
+            .returning(move |_| {
+                Ok(User {
+                    username: Username("alice".into()),
+                    activated_at: Some(Timestamp(1)),
+                    address: Eth0x::eth("0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266").unwrap(),
+                    created_at: Timestamp(1),
+                    last_login: None,
+                    role,
+                    models: vec![],
+                    attribution_ttl: None,
+                })
+            });
+        Repos(users)
+    }
+
+    pub fn instance(id: &str, status: &str) -> ComputeInstance {
+        ComputeInstance {
+            ip: None,
+            id: ComputeInstanceID(id.into()),
+            is_spot: false,
+            status: status.into(),
+            tipe: "g6.xlarge".into(),
+        }
+    }
+
+    pub fn ip(s: &str) -> Option<IpAddr> {
+        Some(s.parse().unwrap())
+    }
+}
