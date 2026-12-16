@@ -580,7 +580,7 @@ fn I2vHostPanel(host: RwSignal<I2vHost>) -> impl IntoView {
                     .collect_view()}
             </select>
             <p class="muted panel-note">
-                "Where an i2v scene is queued from the Storyboard, and whose queue \"In progress\" shows."
+                "Where the Storyboard sends i2v scenes, and whose queue \"In progress\" shows. Remote queues them; Local sends them straight to the GPU server, with no queue."
             </p>
         </section>
     }

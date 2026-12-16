@@ -513,6 +513,17 @@ body {
   min-height: calc(88px + 4.5em);
 }
 
+.tpl-textarea.tpl-keyword {
+  min-height: 52px;
+}
+
+.keyword-preview {
+  margin: 0;
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .tpl-compiled {
   max-height: 160px;
   overflow-y: auto;

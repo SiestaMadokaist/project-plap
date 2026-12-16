@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::prompt::{
-    base::{Compiled, Params},
+    base::{Compiled, Params, VarName},
     error::PromptError,
     evaluated::Evaluated,
     template::Template,
@@ -12,13 +12,16 @@ use crate::prompt::{
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Raw {
     pub content: Template,
+    #[serde(default)]
+    pub keyword: Template,
     pub params: Params,
 }
 
 impl Raw {
-    pub fn new(content: Template) -> Raw {
+    pub fn new(content: Template, keyword: Template) -> Raw {
         Raw {
             content,
+            keyword,
             params: HashMap::new(),
         }
     }
@@ -30,9 +33,16 @@ impl Raw {
         }
     }
 
+    pub fn varnames(&self) -> Result<Vec<VarName>, PromptError> {
+        let mut c = self.content.varnames()?;
+        let k = self.keyword.varnames()?;
+        let _: () = c.extend(k);
+        Ok(c)
+    }
+
     fn combined(&self, defaults: Params) -> Result<Params, PromptError> {
         let mut result = HashMap::new();
-        let varnames = self.content.varnames()?;
+        let varnames = self.varnames()?;
         for vn in &varnames {
             // an unset local param falls back to the default
             let value = self
@@ -52,6 +62,12 @@ impl Raw {
         Ok(result)
     }
 
+    pub fn compiled_keyword(&self, defaults: Params) -> Result<Compiled, PromptError> {
+        let combined = self.combined(defaults)?;
+        let result = self.keyword.compile(combined)?;
+        Ok(result)
+    }
+
     pub fn evaluated(&self, defaults: Params) -> Result<Evaluated, PromptError> {
         let compiled = self.compiled(defaults)?;
         let evaluated = Evaluated::new(compiled);
@@ -64,7 +80,7 @@ mod tests {
     use std::collections::HashMap;
 
     use crate::prompt::{
-        base::{VarName, VarValue},
+        base::{Params, VarName, VarValue},
         error::PromptError,
         raw::Raw,
         template::Template,
@@ -93,7 +109,7 @@ mod tests {
             VarName("mc:female".to_string()),
             VarValue("lumine, genshin impact".to_string()),
         );
-        let raw = Raw::new(t);
+        let raw = Raw::new(t, Template::default());
         let compiled = raw.compiled(params);
         assert!(compiled.is_err());
         assert!(matches!(compiled, Err(PromptError::MissingVariable(_))));
@@ -113,7 +129,7 @@ mod tests {
             VarName("body:head".to_string()),
             VarValue("flower hair accessory, blonde hair,".to_string()),
         );
-        let raw = Raw::new(t);
+        let raw = Raw::new(t, Template::default());
         let text = raw.compiled(params)?.0;
         println!("{}", text);
         let index = text.find("lumine, genshin impact,\nflower");
@@ -134,7 +150,7 @@ mod tests {
         local: &[(&str, &str)],
         defaults: &[(&str, &str)],
     ) -> Result<String, PromptError> {
-        let mut raw = Raw::new(Template(text.to_string()));
+        let mut raw = Raw::new(Template(text.to_string()), Template::default());
         raw.set_params(&params(local));
         let evaluated = raw.evaluated(params(defaults))?;
         Ok(evaluated.finalized().0.clone())
@@ -294,10 +310,28 @@ mod tests {
 
     #[test]
     fn new_evaluation_is_not_refined() -> Result<(), PromptError> {
-        let raw = Raw::new(Template("a".to_string()));
+        let raw = Raw::new(Template("a".to_string()), Template::default());
         let evaluated = raw.evaluated(HashMap::new())?;
         assert!(evaluated.refined.is_none());
         assert_eq!(evaluated.original.0, "a");
         Ok(())
+    }
+
+    #[test]
+    fn a_variable_only_the_keyword_uses_gets_its_value() -> Result<(), PromptError> {
+        let mut raw = Raw::new(Template("a fox".into()), Template("%(style)".into()));
+        raw.set_params(&Params::from([(
+            VarName("style".into()),
+            VarValue("ink".into()),
+        )]));
+        assert_eq!(raw.compiled_keyword(Params::new())?.0, "ink");
+        Ok(())
+    }
+
+    #[test]
+    fn what_was_saved_before_keywords_still_reads() {
+        let old = serde_json::json!({"content": "a fox", "params": {}});
+        let raw: Raw = serde_json::from_value(old).expect("readable");
+        assert_eq!(raw.keyword, Template::default());
     }
 }

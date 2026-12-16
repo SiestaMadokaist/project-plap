@@ -105,7 +105,7 @@ fn blank_draft(tipe: StorylineType) -> Draft {
         }),
     };
     Draft {
-        raw: Raw::new(Template(String::new())),
+        raw: Raw::new(Template(String::new()), Template("".into())),
         evaluated: None,
         args,
     }
@@ -591,7 +591,7 @@ fn SceneRow(
     }));
     // a row for every variable the template uses, so the ones taking the
     // storyline's value show it. Only the editor changes: nothing is stored until an edit.
-    let used = doc.with_untracked(|d| d.scene(scene)?.raw.content.varnames().ok());
+    let used = doc.with_untracked(|d| d.scene(scene)?.raw.varnames().ok());
     if let Some(used) = used {
         rows.update(|r| sync_rows(r, &used));
     }
@@ -638,7 +638,7 @@ fn SceneRow(
         let found = doc.with_untracked(|d| {
             let draft = d.scene(scene)?;
             // an invalid name leaves the rows alone; evaluating reports it
-            let used = draft.raw.content.varnames().ok()?;
+            let used = draft.raw.varnames().ok()?;
             Some((used, d.storyline.params.clone()))
         });
         if let Some((used, defaults)) = found {
@@ -654,6 +654,7 @@ fn SceneRow(
     }
 
     let on_content_settled = debounced(EDIT_DEBOUNCE, sync_and_evaluate);
+    let on_keyword_settled = debounced(EDIT_DEBOUNCE, sync_and_evaluate);
     // params never add or remove rows, so a deleted row stays deleted
     let on_params_settled = debounced(EDIT_DEBOUNCE, evaluate);
 
@@ -665,6 +666,34 @@ fn SceneRow(
             }
         });
         on_content_settled();
+    };
+
+    let keyword = move || {
+        doc.with(|d| {
+            d.scene(scene)
+                .map(|draft| draft.raw.keyword.0.clone())
+                .unwrap_or_default()
+        })
+    };
+    // `None` until every variable has a value: the error for that is shown already
+    let compiled_keyword = Memo::new(move |_| {
+        doc.with(|d| {
+            let draft = d.scene(scene)?;
+            let compiled = draft
+                .raw
+                .compiled_keyword(d.storyline.params.clone())
+                .ok()?;
+            (!compiled.0.trim().is_empty()).then_some(compiled.0)
+        })
+    });
+    let on_keyword = move |ev: leptos::ev::Event| {
+        let keyword = Template(event_target_value(&ev));
+        doc.update(|d| {
+            if let Some(draft) = d.scene_mut(scene) {
+                draft.raw.keyword = keyword;
+            }
+        });
+        on_keyword_settled();
     };
 
     let on_params = Callback::new(move |params| {
@@ -840,6 +869,19 @@ fn SceneRow(
                         on:input=on_content
                     ></textarea>
 
+                    <label class="field-label">"Keyword"</label>
+                    <textarea
+                        class="panel-input tpl-textarea tpl-keyword"
+                        placeholder="optional, added after the prompt and never refined"
+                        prop:value=keyword
+                        on:input=on_keyword
+                    ></textarea>
+                    {move || {
+                        compiled_keyword
+                            .get()
+                            .map(|text| view! { <p class="muted keyword-preview">"→ " {text}</p> })
+                    }}
+
                     {move || error().map(|e| view! { <p class="auth-error">{e}</p> })}
 
                     <label class="field-label">"Evaluated"</label>
@@ -1007,7 +1049,8 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
     let api = StoredValue::new(WorkerApi::new(jwt.clone(), host.clone()));
     let uploads = StoredValue::new(UploadApi::new(jwt.clone(), host.clone()));
     // one instance per API: everything goes to the local one, except an i2v scene,
-    // which is queued on the one the controls page picked
+    // which goes to the one the controls page picked: queued on the remote one,
+    // sent straight to the GPU server (a call) from the local one
     let api_at = |base: &str| {
         PlapApi::new(
             jwt.clone(),
@@ -1017,9 +1060,11 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
         )
     };
     let plap = StoredValue::new(api_at(ENV.api_local));
+    let i2v_host = I2vHost::load();
     let senders = StoredValue::new(Senders {
         t2i: api_at(ENV.api_local),
-        i2v: api_at(I2vHost::load().url()),
+        i2v: api_at(i2v_host.url()),
+        i2v_host,
     });
     let library = Library::new(TemplateApi::new(jwt, host));
     library.refresh();

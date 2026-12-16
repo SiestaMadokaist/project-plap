@@ -315,6 +315,7 @@ pub mod fixtures {
             output_stem: None,
             models: picked("image", model),
             evaluated: Evaluated::new(Compiled("a scene".into())),
+            keyword: Default::default(),
             args: InferenceArgs::Anima(T2I {
                 height: Px(512),
                 width: Px(512),
@@ -331,6 +332,7 @@ pub mod fixtures {
             output_stem: None,
             models: picked("video", "ltx.safetensors"),
             evaluated: Evaluated::new(Compiled("a scene".into())),
+            keyword: Default::default(),
             args: InferenceArgs::LTX(I2V {
                 duration: Second(10),
                 fps: Counter(20),

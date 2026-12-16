@@ -82,6 +82,7 @@ async fn submits_and_tracks_prompts() {
         workflow: None,
         models: [("image".to_string(), model(&workflow))].into(),
         evaluated: Evaluated::new(Compiled("1girl, playing piano".into())),
+        keyword: Default::default(),
         args: InferenceArgs::Anima(T2I {
             height: Px(512),
             width: Px(512),
