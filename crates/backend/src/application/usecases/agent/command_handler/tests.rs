@@ -109,6 +109,7 @@ fn command(tasks: usize) -> CommandDomain {
         models: [("image".to_string(), "anima.safetensors".to_string())].into(),
         evaluated: Evaluated::new(Compiled("a scene".into())),
         keyword: Default::default(),
+        draft_id: None,
         args: InferenceArgs::Anima(T2I {
             height: Px(512),
             width: Px(512),

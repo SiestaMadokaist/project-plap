@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use chrono::NaiveDate;
+use domain::storyboard::draft::DraftID;
 use dto::resources::{uploads::UploadedFile, ws::ServerMessage};
 use gloo_storage::{LocalStorage, Storage};
 use leptos::prelude::*;
@@ -85,7 +86,12 @@ fn Media(file: UploadedFile, autoplay: RwSignal<bool>) -> impl IntoView {
 }
 
 #[component]
-pub fn LivePreview(jwt: JWT) -> impl IntoView {
+pub fn LivePreview(
+    jwt: JWT,
+    /// told about each result made from a draft: its id and where it is
+    #[prop(optional)]
+    on_draft: Option<Callback<(DraftID, String)>>,
+) -> impl IntoView {
     let api = StoredValue::new(UploadApi::new(jwt.clone(), URL(ENV.api_local.into())));
     let files = RwSignal::new(Vec::<UploadedFile>::new());
     let index = RwSignal::new(0_usize);
@@ -157,9 +163,16 @@ pub fn LivePreview(jwt: JWT) -> impl IntoView {
         }
     });
     let connection = notifications::listen(ENV.ws, jwt, move |message| {
-        let ServerMessage::NewFile { public_url, .. } = message;
+        let ServerMessage::NewFile {
+            public_url,
+            draft_id,
+            ..
+        } = message;
         // a first frame uploaded from this page is not a result
         if is_output(&public_url) {
+            if let (Some(id), Some(on_draft)) = (draft_id, on_draft) {
+                on_draft.run((id, public_url.clone()));
+            }
             awaited.set_value(Some(public_url));
             tries.set_value(0);
             look();

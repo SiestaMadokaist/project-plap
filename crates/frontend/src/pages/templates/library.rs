@@ -2,11 +2,12 @@
 //! template API.
 
 use domain::storyboard::{
+    draft::DraftID,
     storyline::{Storyline, StorylineId, StorylineType},
     workflow::{KindedName, Theme, WorkflowKind},
 };
 use leptos::prelude::*;
-use pkg::types::error::FormatError;
+use pkg::{auth::claims::Username, types::error::FormatError};
 use wasm_bindgen_futures::spawn_local;
 
 use super::{blank_draft, Doc};
@@ -15,6 +16,8 @@ use crate::api::template::TemplateApi;
 #[derive(Clone, Copy)]
 pub(super) struct Library {
     api: StoredValue<TemplateApi>,
+    /// who the drafts made here are by
+    author: StoredValue<Username>,
     /// owns the storyline signals, including the ones made outside of rendering
     owner: StoredValue<Option<Owner>>,
     /// the themes the user keeps templates in
@@ -32,9 +35,10 @@ pub(super) struct Library {
 
 impl Library {
     /// Must be called while the page is being built.
-    pub fn new(api: TemplateApi) -> Self {
+    pub fn new(api: TemplateApi, author: Username) -> Self {
         Self {
             api: StoredValue::new(api),
+            author: StoredValue::new(author),
             owner: StoredValue::new(Owner::current()),
             themes: RwSignal::new(Vec::new()),
             theme: RwSignal::new(None),
@@ -94,6 +98,20 @@ impl Library {
     pub fn has_unsaved(&self) -> bool {
         self.opened
             .with_untracked(|o| o.iter().any(|(_, doc)| doc.with_untracked(Doc::is_unsaved)))
+    }
+
+    /// Makes `url` the preview of the draft `id`, if a storyline opened here has
+    /// it.
+    pub fn set_preview(&self, id: DraftID, url: String) {
+        let docs: Vec<RwSignal<Doc>> = self
+            .opened
+            .with_untracked(|o| o.iter().map(|(_, doc)| *doc).collect());
+        for doc in docs {
+            // left alone otherwise, so nothing redraws
+            if doc.with_untracked(|d| d.wants_preview(&id, &url)) {
+                doc.update(|d| d.set_preview(&id, url.clone()));
+            }
+        }
     }
 
     /// Fetches the themes.
@@ -221,7 +239,12 @@ impl Library {
             storyline.models.clear();
             for scene in &mut storyline.scenes {
                 scene.args = blank_draft(tipe).args;
+                scene.preview = None;
             }
+        }
+        // the copy's drafts are its own: `Doc` gives them new ids
+        for scene in &mut storyline.scenes {
+            scene.id = None;
         }
         storyline.id = id.clone();
         self.error.set(None);
@@ -321,7 +344,7 @@ impl Library {
     }
 
     fn insert(self, id: StorylineId, storyline: Storyline, saved: Option<serde_json::Value>) {
-        let create = || RwSignal::new(Doc::new(storyline, saved));
+        let create = || RwSignal::new(Doc::new(storyline, saved, self.author.get_value()));
         let doc = self.owner.with_value(|owner| match owner {
             Some(owner) => owner.with(create),
             None => create(),

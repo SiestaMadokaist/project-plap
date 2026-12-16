@@ -120,17 +120,16 @@ mod tests {
             .expect_submit()
             .times(2)
             .withf(|id, task, workflow| {
-                let video = task.output_stem.as_deref().is_some_and(|stem| {
+                let proven = task.output_stem.as_deref().is_some_and(|stem| {
                     Attribution::from_file_name(&format!("{stem}_00001_.mp4"))
                         .is_some_and(|proof| proof.username.0 == "alice" && signer().verify(&proof))
                 });
-                uuid::Uuid::parse_str(&id.0).is_ok()
+                // each carries the proof, and its own workflow
+                proven
+                    && uuid::Uuid::parse_str(&id.0).is_ok()
                     && match task.models.keys().next().map(String::as_str) {
-                        // the image task has no proof; the video one carries it, and its workflow
-                        Some("image") => {
-                            task.output_stem.is_none() && workflow.meta.label == "Anima T2I"
-                        }
-                        Some("video") => video && workflow.meta.label == "LTX 2.3 I2V",
+                        Some("image") => workflow.meta.label == "Anima T2I",
+                        Some("video") => workflow.meta.label == "LTX 2.3 I2V",
                         _ => false,
                     }
             })

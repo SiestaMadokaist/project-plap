@@ -1,4 +1,7 @@
-use domain::{errors::DomainError, storyboard::inference::Medium};
+use domain::{
+    errors::DomainError,
+    storyboard::{draft::DraftID, inference::Medium},
+};
 use dto::resources::ws::ServerMessage;
 use pkg::{
     auth::claims::Username,
@@ -23,6 +26,7 @@ pub struct NotifyNewFile<'a, R: NotifyRepos, C: NotifyClients> {
     clients: &'a C,
     username: &'a Username,
     public_url: &'a str,
+    draft_id: Option<DraftID>,
     now: Timestamp,
 }
 
@@ -42,6 +46,7 @@ impl<'a, R: NotifyRepos, C: NotifyClients> NotifyNewFile<'a, R, C> {
         clients: &'a C,
         username: &'a Username,
         public_url: &'a str,
+        draft_id: Option<DraftID>,
         now: Timestamp,
     ) -> Self {
         Self {
@@ -49,6 +54,7 @@ impl<'a, R: NotifyRepos, C: NotifyClients> NotifyNewFile<'a, R, C> {
             clients,
             username,
             public_url,
+            draft_id,
             now,
         }
     }
@@ -65,6 +71,7 @@ impl<'a, R: NotifyRepos, C: NotifyClients> NotifyNewFile<'a, R, C> {
         let message = serde_json::to_vec(&ServerMessage::NewFile {
             medium,
             public_url: self.public_url.to_string(),
+            draft_id: self.draft_id.clone(),
         })?;
         let connections = self.repos.ws_connection();
         for connection in connections.by_user(self.username).await? {
@@ -119,7 +126,7 @@ mod tests {
 
     async fn notify(repos: &Repos, clients: &Clients, url: &str) -> Result<(), DomainError> {
         let alice = Username("alice".into());
-        NotifyNewFile::new(repos, clients, &alice, url, Timestamp(100))
+        NotifyNewFile::new(repos, clients, &alice, url, None, Timestamp(100))
             .exec()
             .await
     }

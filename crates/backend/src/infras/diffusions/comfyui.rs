@@ -182,6 +182,13 @@ fn fill_t2i(
     filled.set_positive(&params.to_submit()).map_err(missing)?;
     filled.set_latent(width, height, batch).map_err(missing)?;
     filled.set_sampling(seed(id)?, steps).map_err(missing)?;
+    // named after the proof of whose it is, when the api gave one. A workflow with a saver we
+    // don't know still runs: its images are then the worker's own
+    if let Some(stem) = &params.output_stem {
+        if let Err(e) = filled.set_image_file_stem(stem) {
+            tracing::warn!("images keep their own names: the workflow has no {}", e.0);
+        }
+    }
     Ok(filled)
 }
 
@@ -392,6 +399,7 @@ mod tests {
             evaluated: Evaluated::new(Compiled("original".into()))
                 .refined(Compiled("refined".into())),
             keyword: Default::default(),
+            draft_id: None,
             args: InferenceArgs::Anima(T2I {
                 height: Px(640),
                 width: Px(480),
@@ -446,6 +454,19 @@ mod tests {
     }
 
     #[test]
+    fn images_are_saved_under_the_proof() -> Result<(), DomainError> {
+        let mut t2i = task("model.safetensors");
+        t2i.output_stem = Some("alice-1-abc.alice-2".into());
+        let filled = fill(&id(), &t2i, &workflow(T2I_SAMPLE), &Images::default())?;
+        let filled = serde_json::to_value(filled)?;
+        assert_eq!(
+            filled["27"]["inputs"]["filename"],
+            "alice-1-abc.alice-2_00001_"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn a_model_slot_without_a_pick_is_refused() {
         let result = fill(&id(), &task(""), &workflow(T2I_SAMPLE), &Images::default());
         assert!(matches!(result, Err(DomainError::ValidationError(_))));
@@ -458,6 +479,7 @@ mod tests {
             models: picked("video", model),
             evaluated: Evaluated::new(Compiled("a dog runs".into())),
             keyword: Default::default(),
+            draft_id: None,
             args: InferenceArgs::LTX(I2V {
                 duration: pkg::types::time::Second(6),
                 fps: Counter(24),

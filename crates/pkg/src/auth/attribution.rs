@@ -5,6 +5,10 @@
 //! and hands the parts back, and the api checks them. The worker never holds the key, so it
 //! can pass a name along but not make one.
 //!
+//! A stem may go on with `.<draft>`: which of the user's drafts the file is a preview of. It is
+//! not part of the proof. ComfyUI's counter may also be followed by `_<n>`, which some nodes add
+//! to the files of a batch.
+//!
 //! A username may hold `-`, so the name is read from its end: the mac has a fixed length and
 //! the time is only digits, whatever is left in front is the username.
 
@@ -12,6 +16,40 @@ use crate::{auth::claims::Username, types::time::Timestamp};
 
 /// length of the mac, in hex digits (HMAC-SHA256)
 pub const MAC_HEX_LEN: usize = 64;
+
+/// between the proof and the draft in a stem; no username holds it
+const DRAFT_SEPARATOR: char = '.';
+
+/// `stem`, saying which draft the file is for.
+pub fn stem_for_draft(stem: &str, draft: &str) -> String {
+    format!("{stem}{DRAFT_SEPARATOR}{draft}")
+}
+
+/// The draft an output file is for, if its name says one.
+pub fn draft_of_file_name(name: &str) -> Option<&str> {
+    Attribution::from_file_name(name)?;
+    let (_, draft) = saved_stem(name)?.split_once(DRAFT_SEPARATOR)?;
+    Some(draft)
+}
+
+fn is_counter(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())
+}
+
+/// the stem of a file ComfyUI saved: the name without folder, extension and counter
+fn saved_stem(name: &str) -> Option<&str> {
+    let name = name.rsplit(['/', '\\']).next()?;
+    let (mut stem, _extension) = name.rsplit_once('.')?;
+    // the number of a file in its batch: `_01`, after the counter
+    if let Some((rest, number)) = stem.rsplit_once('_') {
+        if is_counter(number) {
+            stem = rest;
+        }
+    }
+    // ComfyUI's counter: `_00001_`
+    let (stem, counter) = stem.strip_suffix('_')?.rsplit_once('_')?;
+    is_counter(counter).then_some(stem)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attribution {
@@ -31,14 +69,10 @@ impl Attribution {
     /// Reads it back from a file ComfyUI saved: `<stem>_<counter>_.<extension>`, in any
     /// folder. `None` for any file that isn't named like one.
     pub fn from_file_name(name: &str) -> Option<Self> {
-        let name = name.rsplit(['/', '\\']).next()?;
-        let (stem, _extension) = name.rsplit_once('.')?;
-        // ComfyUI's counter: `_00001_`
-        let stem = stem.strip_suffix('_')?;
-        let (stem, counter) = stem.rsplit_once('_')?;
-        if counter.is_empty() || !counter.chars().all(|c| c.is_ascii_digit()) {
-            return None;
-        }
+        let stem = saved_stem(name)?;
+        let stem = stem
+            .split_once(DRAFT_SEPARATOR)
+            .map_or(stem, |(proof, _draft)| proof);
         // then, from the end: the mac, the time, and the username is what is left
         let (rest, mac) = stem.split_at(stem.len().checked_sub(MAC_HEX_LEN)?);
         if !mac.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')) {
@@ -115,5 +149,30 @@ mod tests {
         for name in bad {
             assert_eq!(Attribution::from_file_name(&name), None, "{name:?}");
         }
+    }
+
+    #[test]
+    fn a_draft_and_a_batch_number_leave_the_proof_as_it_was() {
+        let proof = Attribution {
+            username: Username::try_from("al-ice_1".to_string()).unwrap(),
+            issued_at: Timestamp(100),
+            mac: "ab".repeat(32),
+        };
+        let stem = stem_for_draft(&proof.file_stem(), "al-ice_1-1700000000000000");
+        for name in [
+            format!("video/{stem}_00001_.mp4"),
+            format!("2026-12-16/{stem}_00001__01.webp"),
+        ] {
+            assert_eq!(
+                Attribution::from_file_name(&name),
+                Some(proof.clone()),
+                "{name}"
+            );
+            assert_eq!(draft_of_file_name(&name), Some("al-ice_1-1700000000000000"));
+        }
+        let plain = format!("{}_00001_.mp4", proof.file_stem());
+        assert_eq!(draft_of_file_name(&plain), None);
+        // a dot in a file of someone else's naming says nothing
+        assert_eq!(draft_of_file_name("photo.final_00001_.png"), None);
     }
 }

@@ -132,6 +132,7 @@ mod tests {
             models: Default::default(),
             evaluated: Evaluated::new(Compiled("a scene".into())),
             keyword: Default::default(),
+            draft_id: None,
             args: InferenceArgs::Anima(T2I {
                 height: Px(512),
                 width: Px(512),

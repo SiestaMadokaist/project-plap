@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use pkg::prompt::{base::Compiled, evaluated::Evaluated};
 use serde::{Deserialize, Serialize};
 
-use crate::storyboard::{inference::InferenceArgs, workflow::WorkflowName};
+use crate::storyboard::{draft::DraftID, inference::InferenceArgs, workflow::WorkflowName};
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Prepared {
@@ -21,6 +21,9 @@ pub struct Prepared {
     #[serde(default)]
     pub keyword: Compiled,
     pub args: InferenceArgs,
+    /// the draft this was made from, which its output is a preview of
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_id: Option<DraftID>,
 }
 
 impl Prepared {

@@ -263,6 +263,11 @@ body {
   max-width: 1240px;
 }
 
+/* room for the preview column beside each scene */
+.dash-body.wide.storyboard {
+  max-width: 1560px;
+}
+
 .panels {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
@@ -517,6 +522,39 @@ body {
   min-height: 52px;
 }
 
+/* the latest result of a scene */
+.preview-result {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.preview-empty {
+  display: grid;
+  place-items: center;
+  min-height: 200px;
+  padding: 8px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  color: var(--text-mute);
+  font-size: 12px;
+  text-align: center;
+}
+
+.draft-preview img,
+.draft-preview video {
+  max-width: 100%;
+  max-height: 420px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  object-fit: contain;
+}
+
+.draft-preview .hidden {
+  display: none;
+}
+
 .keyword-preview {
   margin: 0;
   font-size: 12px;
@@ -613,6 +651,18 @@ body {
 /* image-to-video scenes get a thumbnail column of a fixed width */
 .scene-columns.with-image {
   grid-template-columns: 160px minmax(0, 3fr) minmax(0, 2fr);
+}
+
+/* text-to-image scenes get a column for the latest result */
+.scene-columns.with-preview {
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr) 280px;
+}
+
+/* too narrow for three: the result goes under the other two */
+@media (max-width: 1000px) {
+  .scene-columns.with-preview {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  }
 }
 
 .scene-image {
@@ -888,7 +938,8 @@ body {
 
 @media (max-width: 720px) {
   .scene-columns,
-  .scene-columns.with-image {
+  .scene-columns.with-image,
+  .scene-columns.with-preview {
     grid-template-columns: 1fr;
   }
 }

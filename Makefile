@@ -218,8 +218,11 @@ frontend-serve:
 
 # PLAP_API_LOCAL is set from terraform's api_url output when the stack is applied,
 # so a shipped bundle targets the deployed API.
+# pinned: trunk's default download of a newer wasm-opt times out
+WASM_OPT_VERSION ?= version_123
+
 frontend-build:
-	$(FRONTEND_ENV) cd crates/frontend && $(if $(strip $(API_URL)),PLAP_API_LOCAL="$(API_URL)" )trunk build --release
+	$(FRONTEND_ENV) cd crates/frontend && $(if $(strip $(API_URL)),PLAP_API_LOCAL="$(API_URL)" )TRUNK_TOOLS_WASM_OPT=$(WASM_OPT_VERSION) trunk build --release
 
 # Upload dist/ to S3 and bust the CloudFront cache.
 # Hashed JS/WASM get a 1-year immutable cache; index.html is never cached.

@@ -149,9 +149,9 @@ mod tests {
             .withf(|command| match &command.action {
                 Action::InferenceT2I(args) => {
                     args.tasks.len() == 2
-                        // the picks stay with the tasks, and the video carries its proof
+                        // the picks stay with the tasks, and each carries its proof
                         && args.tasks[0].models == picked("image", "anima.safetensors")
-                        && args.tasks[0].output_stem.is_none()
+                        && args.tasks[0].output_stem.is_some()
                         && args.tasks[1].models == picked("video", "ltx.safetensors")
                         && args.tasks[1].output_stem.is_some()
                 }

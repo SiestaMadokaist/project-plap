@@ -390,6 +390,10 @@ impl StorageClient for S3Storage {
             // signed as a header: the uploader must send it, and can't pick another
             builder = builder.acl(acl.clone());
         }
+        // signed like the acl; without it S3 calls the file `binary/octet-stream`
+        if let Some(content_type) = content_type_of(path) {
+            builder = builder.content_type(content_type);
+        }
         let req = builder
             .presigned(config)
             .await
@@ -515,6 +519,20 @@ impl From<ObjectVersion> for ItemVersion {
     }
 }
 
+/// what a browser should take the file at `path` for, going by its extension; `None` for
+/// anything else than the formats we show
+fn content_type_of(path: &StoragePath) -> Option<&'static str> {
+    let (_, extension) = path.0.rsplit_once('.')?;
+    match extension.to_ascii_lowercase().as_str() {
+        "webp" => Some("image/webp"),
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "mp4" => Some("video/mp4"),
+        "webm" => Some("video/webm"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -604,6 +622,46 @@ mod tests {
             put.headers,
             vec![("x-amz-acl".to_string(), "public-read".to_string())]
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn presigned_put_signs_the_content_type_of_the_format() -> Result<(), DomainError> {
+        let config = SdkConfig::builder()
+            .behavior_version(aws_config::BehaviorVersion::latest())
+            .credentials_provider(aws_sdk_s3::config::SharedCredentialsProvider::new(
+                aws_sdk_s3::config::Credentials::new("key", "secret", None, None, "test"),
+            ))
+            .build();
+        let storage = S3Storage::new(
+            config,
+            ComputeRegion::AWSUsEast1,
+            "test-bucket".into(),
+            "models/".into(),
+            "models/".into(),
+            100,
+            None,
+        );
+        let ttl = std::time::Duration::from_secs(60);
+        for (name, expected) in [
+            ("a.webp", Some("image/webp")),
+            ("a.png", Some("image/png")),
+            ("a.jpg", Some("image/jpeg")),
+            ("a.MP4", Some("video/mp4")),
+            ("a.webm", Some("video/webm")),
+            ("a.txt", None),
+            ("a", None),
+        ] {
+            let path = StoragePath(format!("uploads/{name}"));
+            let put = storage.presigned_put(&path, 42, ttl).await?;
+            let sent = put.headers.iter().find(|(key, _)| key == "content-type");
+            assert_eq!(sent.map(|(_, value)| value.as_str()), expected, "{name}");
+            assert_eq!(
+                put.url.contains("content-type"),
+                expected.is_some(),
+                "{name}"
+            );
+        }
         Ok(())
     }
 

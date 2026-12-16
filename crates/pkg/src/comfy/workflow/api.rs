@@ -219,6 +219,38 @@ impl PromptNodes {
         found.then_some(()).ok_or(MissingNode("SaveVideo"))
     }
 
+    /// Has the template save its images under `stem`, with a counter like ComfyUI's own:
+    /// `SaveImage` keeps its folder and adds the counter itself, "Image Saver Simple" has to be
+    /// given it.
+    pub fn set_image_file_stem(&mut self, stem: &str) -> Result<(), MissingNode> {
+        const MISSING: MissingNode = MissingNode("SaveImage or Image Saver Simple");
+        let mut nodes = serde_json::to_value(&*self).map_err(|_| MISSING)?;
+        let mut found = false;
+        for node in nodes.as_object_mut().ok_or(MISSING)?.values_mut() {
+            let (input, value) = match node["class_type"].as_str() {
+                Some("SaveImage") => {
+                    let prefix = node["inputs"]["filename_prefix"]
+                        .as_str()
+                        .unwrap_or_default();
+                    let value = match prefix.rsplit_once('/') {
+                        Some((folder, _)) => format!("{folder}/{stem}"),
+                        None => stem.to_string(),
+                    };
+                    ("filename_prefix", value)
+                }
+                Some("Image Saver Simple") => ("filename", format!("{stem}_00001_")),
+                _ => continue,
+            };
+            node["inputs"][input] = value.into();
+            found = true;
+        }
+        if !found {
+            return Err(MISSING);
+        }
+        *self = serde_json::from_value(nodes).map_err(|_| MISSING)?;
+        Ok(())
+    }
+
     /// every sampling stage gets the same noise seed
     pub fn set_noise_seed(&mut self, seed: u64) -> Result<(), MissingNode> {
         let mut found = false;

@@ -2,11 +2,13 @@
 //! through the template API.
 
 mod args;
+mod draft_id;
 mod generate;
 mod image;
 mod library;
 mod loras;
 mod models;
+mod preview;
 mod story_dialog;
 mod workflow;
 
@@ -19,6 +21,7 @@ use std::{
 use domain::{
     errors::DomainError,
     storage::StorageBucket,
+    storyboard::draft::DraftID,
     storyboard::{
         draft::Draft,
         inference::{InferenceArgs, Medium, I2V, T2I},
@@ -29,6 +32,7 @@ use domain::{
 use leptos::prelude::*;
 use pkg::comfy::workflow::template::WorkflowMeta;
 use pkg::{
+    auth::claims::Username,
     auth::claims::JWT,
     prompt::{
         base::{Compiled, Params, VarName, VarValue},
@@ -48,11 +52,13 @@ use web_sys::HtmlElement;
 
 use self::{
     args::ArgsInput,
+    draft_id::{fill_ids, mint},
     generate::{generate_scene, GenerateButton, Generation, QueueRange, Senders},
     image::SceneImages,
     image::{Frame, ImageState},
     library::Library,
     models::{load_user_models, UserModels},
+    preview::DraftPreview,
     story_dialog::StoryDialog,
     workflow::WorkflowPicker,
 };
@@ -63,6 +69,7 @@ use crate::{
     debounce::debounced,
     env::ENV,
     i2v_host::I2vHost,
+    session,
 };
 
 /// How long typing has to pause before a scene is re-evaluated.
@@ -104,7 +111,10 @@ fn blank_draft(tipe: StorylineType) -> Draft {
             megapixels: None,
         }),
     };
+    // the `Doc` it goes into gives it its id
     Draft {
+        id: None,
+        preview: None,
         raw: Raw::new(Template(String::new()), Template("".into())),
         evaluated: None,
         args,
@@ -115,6 +125,9 @@ fn blank_draft(tipe: StorylineType) -> Draft {
 /// one that starts from it, and has no last image yet.
 fn follow_up(draft: &Draft) -> Draft {
     let mut next = draft.clone();
+    // it is another draft, which nothing has been generated from
+    next.id = None;
+    next.preview = None;
     if let InferenceArgs::LTX(i2v) = &mut next.args {
         if let Some(last) = i2v.last_image_ref.take() {
             i2v.image_ref = Some(last);
@@ -148,10 +161,14 @@ struct Doc {
     generations: HashMap<usize, Generation>,
     /// what the picked workflow takes, `None` until it is known
     meta: Option<WorkflowMeta>,
+    /// who new drafts are made by
+    author: Username,
 }
 
 impl Doc {
-    fn new(storyline: Storyline, saved: Option<Value>) -> Self {
+    fn new(mut storyline: Storyline, saved: Option<Value>, author: Username) -> Self {
+        // an older storyline then shows as unsaved, since its ids are new
+        fill_ids(&mut storyline.scenes, &author);
         let count = storyline.scenes.len();
         Self {
             storyline,
@@ -167,12 +184,28 @@ impl Doc {
             images: HashMap::new(),
             generations: HashMap::new(),
             meta: None,
+            author,
         }
     }
 
     /// Compared as JSON values, which ignore the order of params.
     fn is_unsaved(&self) -> bool {
         self.saved.is_none() || serde_json::to_value(&self.storyline).ok() != self.saved
+    }
+
+    /// Whether the draft `id` is here, without `url` as its preview yet.
+    fn wants_preview(&self, id: &DraftID, url: &str) -> bool {
+        self.storyline.scenes.iter().any(|draft| {
+            draft.id.as_ref() == Some(id) && draft.preview.as_ref().is_none_or(|p| p.0 != url)
+        })
+    }
+
+    fn set_preview(&mut self, id: &DraftID, url: String) {
+        for draft in &mut self.storyline.scenes {
+            if draft.id.as_ref() == Some(id) {
+                draft.preview = Some(URL(url.clone()));
+            }
+        }
     }
 
     fn position(&self, key: usize) -> Option<usize> {
@@ -189,7 +222,8 @@ impl Doc {
         self.storyline.scenes.get_mut(position)
     }
 
-    fn push(&mut self, draft: Draft) {
+    fn push(&mut self, mut draft: Draft) {
+        draft.id = Some(mint(&self.author));
         self.storyline.scenes.push(draft);
         self.keys.push(self.next_key);
         self.next_key += 1;
@@ -197,7 +231,8 @@ impl Doc {
 
     /// Adds `draft` right after scene `key`, which moves the scenes below it down
     /// by one. Goes last if `key` is gone.
-    fn insert_after(&mut self, key: usize, draft: Draft) {
+    fn insert_after(&mut self, key: usize, mut draft: Draft) {
+        draft.id = Some(mint(&self.author));
         let at = self.position(key).map_or(self.keys.len(), |i| i + 1);
         self.storyline.scenes.insert(at, draft);
         self.keys.insert(at, self.next_key);
@@ -858,7 +893,11 @@ fn SceneRow(
                 </div>
             </div>
 
-            <div class="scene-columns" class:with-image=has_image>
+            <div
+                class="scene-columns"
+                class:with-image=has_image
+                class:with-preview=!has_image
+            >
                 {has_image.then(|| view! { <SceneImages doc scene api=uploads /> })}
 
                 <div class="scene-column">
@@ -909,6 +948,9 @@ fn SceneRow(
                     <ArgsInput doc scene user_models />
                     <ParamEditor label="Scene params" rows on_change=on_params inherit=inherited />
                 </div>
+
+                // text-to-image results have a column of their own
+                {(!has_image).then(|| view! { <DraftPreview doc scene /> })}
             </div>
 
             <button class="ghost-btn add-below" on:click=on_add_below>
@@ -1066,7 +1108,11 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
         i2v: api_at(i2v_host.url()),
         i2v_host,
     });
-    let library = Library::new(TemplateApi::new(jwt, host));
+    // a token that can't be read gets nowhere with the api, so the name doesn't matter
+    let author = session::claims(&jwt)
+        .map(|claims| claims.username)
+        .unwrap_or_else(|| Username("user".into()));
+    let library = Library::new(TemplateApi::new(jwt, host), author);
     library.refresh();
     let user_models = load_user_models(plap);
 
@@ -1125,9 +1171,12 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
     view! {
         <main class="dash" on:dragover=ignore_files on:drop=ignore_files>
             <DashBar jwt=account set_session may_leave />
-            <LivePreview jwt=preview />
+            <LivePreview
+                jwt=preview
+                on_draft=Callback::new(move |(id, url)| library.set_preview(id, url))
+            />
 
-            <section class="dash-body wide">
+            <section class="dash-body wide storyboard">
                 <h1>"Storyboard"</h1>
 
                 {move || library.error.get().map(|e| view! { <p class="auth-error">{e}</p> })}
@@ -1215,6 +1264,7 @@ mod tests {
     use pkg::types::strings::URL;
 
     use leptos::prelude::GetUntracked;
+    use pkg::auth::claims::Username;
     use pkg::prompt::base::{Params, VarName, VarValue};
 
     use super::{blank_draft, follow_up, sync_rows, to_params, ParamRow};
@@ -1231,6 +1281,29 @@ mod tests {
             .iter()
             .map(|(k, v)| ParamRow::new((*k).into(), (*v).into()))
             .collect()
+    }
+
+    #[test]
+    fn a_preview_goes_to_the_draft_it_was_made_from() {
+        let storyline = domain::storyboard::storyline::Storyline {
+            id: domain::storyboard::storyline::StorylineId::from_file("a/b.t2i.json")
+                .expect("an id"),
+            tipe: StorylineType::T2I,
+            workflow: None,
+            models: Default::default(),
+            params: Default::default(),
+            scenes: vec![blank_draft(StorylineType::T2I); 2],
+        };
+        let mut doc = super::Doc::new(storyline, None, Username("alice".into()));
+        let id = doc.storyline.scenes[1].id.clone().expect("filled in");
+        assert!(doc.wants_preview(&id, "https://a/1.png"));
+        doc.set_preview(&id, "https://a/1.png".into());
+        assert!(!doc.wants_preview(&id, "https://a/1.png"));
+        assert!(doc.storyline.scenes[0].preview.is_none());
+        // a copy starts without the preview, under its own id
+        doc.insert_after(1, follow_up(&doc.storyline.scenes[1].clone()));
+        assert!(doc.storyline.scenes[2].preview.is_none());
+        assert_ne!(doc.storyline.scenes[2].id, Some(id));
     }
 
     #[test]

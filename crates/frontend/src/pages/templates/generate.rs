@@ -208,6 +208,7 @@ impl Doc {
             evaluated,
             keyword,
             args,
+            draft_id: draft.id.clone(),
         })
     }
 }

@@ -4,7 +4,7 @@ use aws_config::SdkConfig;
 use domain::{ctx, storyboard::workflow::WorkflowKind};
 use reqwest::header::{HeaderMap, HeaderValue};
 
-use crate::env::{DiffusionEnv, RemoteEnv};
+use crate::env::{DiffusionEnv, UploadEnv};
 use backend::{
     application::{
         ports::clients::{
@@ -128,7 +128,7 @@ pub struct Uploader {
 }
 
 impl Uploader {
-    pub fn new(env: &RemoteEnv) -> anyhow::Result<Self> {
+    pub fn new(env: &UploadEnv) -> anyhow::Result<Self> {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(300))
