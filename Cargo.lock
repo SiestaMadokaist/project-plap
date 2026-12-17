@@ -1906,6 +1906,7 @@ dependencies = [
  "leptos",
  "leptos_router",
  "pkg",
+ "send_wrapper",
  "serde",
  "serde_json",
  "wasm-bindgen",

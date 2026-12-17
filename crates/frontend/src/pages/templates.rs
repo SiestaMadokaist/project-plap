@@ -13,7 +13,7 @@ mod story_dialog;
 mod workflow;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
@@ -64,6 +64,7 @@ use self::{
 };
 use crate::{
     api::{plap::PlapApi, template::TemplateApi, upload::UploadApi, worker::WorkerApi},
+    cancel::Cancel,
     clipboard,
     components::{dash_bar::DashBar, live_preview::LivePreview, page_title::use_page_title},
     debounce::debounced,
@@ -152,7 +153,7 @@ struct Doc {
     /// last save or delete error
     sync_error: Option<String>,
     /// keys of the scenes waiting on the refiner
-    refining: HashSet<usize>,
+    refining: HashMap<usize, Cancel>,
     /// `(done, total)` while every scene is being refined
     refine_progress: Option<(usize, usize)>,
     /// this session's image uploads, by scene key and frame
@@ -179,7 +180,7 @@ impl Doc {
             saving: false,
             deleting: false,
             sync_error: None,
-            refining: HashSet::new(),
+            refining: HashMap::new(),
             refine_progress: None,
             images: HashMap::new(),
             generations: HashMap::new(),
@@ -246,6 +247,7 @@ impl Doc {
             self.errors.remove(&key);
             self.generations.remove(&key);
             self.forget_images(key);
+            self.cancel_refine(key);
         }
     }
 
@@ -267,6 +269,8 @@ impl Doc {
                     .is_some_and(|old| old.original == new.original);
                 if !unchanged {
                     draft.evaluated = Some(new);
+                    // what is being refined is not what is there any more
+                    self.cancel_refine(key);
                 }
                 self.errors.remove(&key);
             }
@@ -286,6 +290,7 @@ impl Doc {
     fn clear(&mut self) {
         for key in self.keys.clone() {
             self.forget_images(key);
+            self.cancel_refine(key);
         }
         self.storyline.scenes.clear();
         self.keys.clear();
@@ -295,23 +300,39 @@ impl Doc {
 
     /// Marks scene `key` as refining and returns the prompt to send. `None` if
     /// there is nothing to send or it's already being refined.
-    fn start_refine(&mut self, key: usize) -> Option<(Compiled, Medium)> {
+    fn start_refine(&mut self, key: usize) -> Option<(Compiled, Medium, Cancel)> {
         let draft = self.scene(key)?;
         let medium = draft.args.medium();
         let original = draft.evaluated.as_ref()?.original.clone();
-        if original.0.trim().is_empty() || !self.refining.insert(key) {
+        if original.0.trim().is_empty() || self.refining.contains_key(&key) {
             return None;
         }
+        let cancel = Cancel::new();
+        self.refining.insert(key, cancel.clone());
         self.errors.remove(&key);
-        Some((original, medium))
+        Some((original, medium, cancel))
     }
 
+    /// Calls off the refinement of scene `key`, if one is running. Its reply is
+    /// ignored, whatever it turns out to be.
+    fn cancel_refine(&mut self, key: usize) {
+        if let Some(cancel) = self.refining.remove(&key) {
+            cancel.abort();
+        }
+    }
+
+    /// Records the reply to the refinement `token` started, unless that was
+    /// called off, or a newer one took its place.
     fn finish_refine(
         &mut self,
         key: usize,
+        token: u64,
         original: &Compiled,
         reply: Result<Compiled, DomainError>,
     ) {
+        if self.refining.get(&key).map(Cancel::id) != Some(token) {
+            return;
+        }
         self.refining.remove(&key);
         match reply {
             Ok(prompt) => {
@@ -363,11 +384,14 @@ impl Doc {
 /// Sends scene `key`'s evaluated prompt to the refiner and stores the reply as
 /// `refined`. Safe to outlive the page.
 async fn refine_scene(doc: RwSignal<Doc>, api: WorkerApi, key: usize) {
-    let Some((original, medium)) = doc.try_update(|d| d.start_refine(key)).flatten() else {
+    let Some((original, medium, cancel)) = doc.try_update(|d| d.start_refine(key)).flatten() else {
         return;
     };
-    let reply = api.refine(original.clone(), medium).await.map(|r| r.prompt);
-    doc.try_update(|d| d.finish_refine(key, &original, reply));
+    let reply = api
+        .refine(original.clone(), medium, &cancel)
+        .await
+        .map(|r| r.prompt);
+    doc.try_update(|d| d.finish_refine(key, cancel.id(), &original, reply));
 }
 
 /// Re-evaluates every scene, then refines them one at a time.
@@ -618,7 +642,7 @@ fn SceneRow(
         d.scene(scene)
             .is_some_and(|draft| matches!(draft.args, InferenceArgs::LTX(_)))
     });
-    let refining = Memo::new(move |_| doc.with(|d| d.refining.contains(&scene)));
+    let refining = Memo::new(move |_| doc.with(|d| d.refining.contains_key(&scene)));
     let rows = RwSignal::new(doc.with_untracked(|d| {
         d.scene(scene)
             .map(|draft| to_rows(&draft.raw.params))
@@ -696,6 +720,9 @@ fn SceneRow(
     let on_content = move |ev: leptos::ev::Event| {
         let content = Template(event_target_value(&ev));
         doc.update(|d| {
+            // the prompt being refined is the old text: no use waiting for it, and the
+            // refiner, which shares the GPU, is freed
+            d.cancel_refine(scene);
             if let Some(draft) = d.scene_mut(scene) {
                 draft.raw.content = content;
             }
@@ -732,6 +759,8 @@ fn SceneRow(
     };
 
     let on_params = Callback::new(move |params| {
+        // edited by hand, unlike what `set_params` does when generating
+        doc.update(|d| d.cancel_refine(scene));
         set_params(params);
         on_params_settled();
     });
@@ -950,7 +979,17 @@ fn SceneRow(
                 </div>
 
                 // text-to-image results have a column of their own
-                {(!has_image).then(|| view! { <DraftPreview doc scene /> })}
+                {(!has_image)
+                    .then(|| {
+                        view! {
+                            <DraftPreview
+                                doc
+                                scene
+                                on_drag_start=Callback::new(on_drag_start)
+                                on_drag_end=Callback::new(move |()| dragging.set(None))
+                            />
+                        }
+                    })}
             </div>
 
             <button class="ghost-btn add-below" on:click=on_add_below>
@@ -1004,6 +1043,10 @@ fn StorylineView(
 
     let on_add = move |_| doc.update(|d| d.push(blank_draft(tipe)));
     let save_as_open = RwSignal::new(false);
+    // hidden, not removed, so what was typed in it stays
+    let settings_hidden = RwSignal::new(false);
+    // scenes shown as a grid of their results only
+    let compact = RwSignal::new(false);
 
     // Ctrl+S saves from anywhere on the page
     let save_key = window_event_listener(leptos::ev::keydown, move |ev| {
@@ -1029,6 +1072,14 @@ fn StorylineView(
                     <span class="tag">
                         {move || if unsaved.get() { "unsaved changes" } else { "saved" }}
                     </span>
+                    <button
+                        class="ghost-btn"
+                        title="Show only the scenes"
+                        aria-expanded=move || (!settings_hidden.get()).to_string()
+                        on:click=move |_| settings_hidden.update(|h| *h = !*h)
+                    >
+                        {move || if settings_hidden.get() { "Show settings" } else { "Hide settings" }}
+                    </button>
                     <button
                         class="ghost-btn danger"
                         disabled=move || saving.get() || deleting.get()
@@ -1057,17 +1108,27 @@ fn StorylineView(
             <div class="tpl-body">
                 {move || sync_error().map(|e| view! { <p class="auth-error">{e}</p> })}
 
-                <StorylineSettings doc api plap user_models />
+                <div hidden=move || settings_hidden.get()>
+                    <StorylineSettings doc api plap user_models />
+                </div>
 
                 <div class="tpl-inferences">
                     <div class="tpl-inferences-head">
                         <h3 class="tpl-subtitle">"Scenes"</h3>
+                        <button
+                            class="ghost-btn"
+                            title="Show only each scene's result, side by side"
+                            aria-pressed=move || compact.get().to_string()
+                            on:click=move |_| compact.update(|c| *c = !*c)
+                        >
+                            {move || if compact.get() { "Expand scenes" } else { "Minimize scenes" }}
+                        </button>
                         <button class="ghost-btn" on:click=on_add>
                             "+ Add scene"
                         </button>
                     </div>
                     <QueueRange doc senders />
-                    <ul class="item-list tpl-inference-list">
+                    <ul class="item-list tpl-inference-list" class:compact=move || compact.get()>
                         <For
                             each=move || doc.with(|d| d.keys.clone())
                             key=|scene| *scene

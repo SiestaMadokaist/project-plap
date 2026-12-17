@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 
-use domain::storage::{StoragePath, StoragePrefix};
+use domain::{
+    storage::{StoragePath, StoragePrefix},
+    storyboard::inference::Medium,
+};
 use pkg::{
     auth::claims::Username,
     json_type,
@@ -41,6 +44,8 @@ pub struct UploadListPayload {
     /// the day the uploads were made on, `YYYY-MM-DD` (UTC, like the upload path). They are
     /// the logged-in user's: whose uploads are listed is not up to the request.
     pub date: chrono::NaiveDate,
+    /// which of that day's outputs: they are stored apart
+    pub medium: Medium,
 }
 json_type!(UploadListPayload);
 
@@ -53,7 +58,7 @@ pub struct UploadedFile {
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct UploadListResponse {
-    /// every file of that user and day, whatever folder it is in, oldest first
+    /// every output of that kind, of that user and day, oldest first
     pub files: Vec<UploadedFile>,
 }
 json_type!(UploadListResponse);

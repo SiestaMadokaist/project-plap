@@ -1,5 +1,6 @@
 pub mod api;
 pub mod app;
+pub mod cancel;
 pub mod clipboard;
 pub mod components;
 pub mod debounce;

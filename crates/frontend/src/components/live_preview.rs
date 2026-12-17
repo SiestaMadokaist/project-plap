@@ -1,11 +1,11 @@
-//! A small version of the Outputs page, floating at the bottom right: today's
-//! generated files, jumping to each new one the server announces. It can be
+//! A small version of the Outputs page, floating at the bottom right: today's videos,
+//! jumping to each new one the server announces. It can be
 //! minimized or closed, and takes no keys from the page around it.
 
 use std::time::Duration;
 
 use chrono::NaiveDate;
-use domain::storyboard::draft::DraftID;
+use domain::storyboard::{draft::DraftID, inference::Medium};
 use dto::resources::{uploads::UploadedFile, ws::ServerMessage};
 use gloo_storage::{LocalStorage, Storage};
 use leptos::prelude::*;
@@ -115,7 +115,7 @@ pub fn LivePreview(
         latest.update_value(|id| *id += 1);
         let id = latest.get_value();
         spawn_local(async move {
-            let reply = api.get_value().list(date).await;
+            let reply = api.get_value().list(date, Medium::Video).await;
             if latest.try_get_value() != Some(id) {
                 return;
             }
@@ -173,9 +173,12 @@ pub fn LivePreview(
             if let (Some(id), Some(on_draft)) = (draft_id, on_draft) {
                 on_draft.run((id, public_url.clone()));
             }
-            awaited.set_value(Some(public_url));
-            tries.set_value(0);
-            look();
+            // the panel follows videos; an image only reaches the draft it came from
+            if is_video(&public_url) {
+                awaited.set_value(Some(public_url));
+                tries.set_value(0);
+                look();
+            }
         }
     });
     // whatever was announced while disconnected was missed

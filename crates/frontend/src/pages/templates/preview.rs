@@ -5,8 +5,10 @@ use std::time::Duration;
 
 use leptos::prelude::*;
 
-use super::Doc;
-use crate::media::is_video;
+use super::{image::ImageModal, Doc};
+
+/// What the preview shows, for screen readers.
+const ALT: &str = "Latest result of this scene";
 
 /// The waits between attempts to load a file, in seconds.
 const WAITS: [u64; 6] = [2, 3, 5, 10, 20, 30];
@@ -25,7 +27,13 @@ fn attempt_url(url: &str, attempt: u32) -> String {
 
 /// The preview column of scene `scene`, kept even while there is nothing in it.
 #[component]
-pub(super) fn DraftPreview(doc: RwSignal<Doc>, scene: usize) -> impl IntoView {
+pub(super) fn DraftPreview(
+    doc: RwSignal<Doc>,
+    scene: usize,
+    /// the preview can be dragged to reorder the scenes
+    on_drag_start: Callback<leptos::ev::DragEvent>,
+    on_drag_end: Callback<()>,
+) -> impl IntoView {
     let url = Memo::new(move |_| {
         doc.with(|d| {
             let preview = d.scene(scene)?.preview.as_ref()?;
@@ -33,20 +41,40 @@ pub(super) fn DraftPreview(doc: RwSignal<Doc>, scene: usize) -> impl IntoView {
         })
     });
 
+    // the image on show full size. Held here, so a newer result doesn't close it
+    let viewing = RwSignal::new(false);
+    let enlarged = StoredValue::new(String::new());
+    let enlarge = Callback::new(move |source| {
+        enlarged.set_value(source);
+        viewing.set(true);
+    });
+
     // rebuilt for each new url, so the attempts start over
     view! {
-        <div class="scene-column draft-preview">
+        <div
+            class="scene-column draft-preview"
+            draggable="true"
+            on:dragstart=move |ev| on_drag_start.run(ev)
+            on:dragend=move |_| on_drag_end.run(())
+        >
             <span class="field-label">"Preview"</span>
             {move || match url.get() {
-                Some(url) => view! { <RetryingMedia url /> }.into_any(),
+                Some(url) => view! { <RetryingImage url enlarge /> }.into_any(),
                 None => view! { <div class="preview-empty">"Nothing generated yet"</div> }.into_any(),
             }}
+            <Show when=move || viewing.get()>
+                <ImageModal source=enlarged.get_value() alt=ALT open=viewing />
+            </Show>
         </div>
     }
 }
 
 #[component]
-fn RetryingMedia(url: String) -> impl IntoView {
+fn RetryingImage(
+    url: String,
+    /// asked for when the image is clicked, with the address it loaded from
+    enlarge: Callback<String>,
+) -> impl IntoView {
     let attempt = RwSignal::new(0_u32);
     // the attempt the current round of retries started with
     let round = RwSignal::new(0_u32);
@@ -72,39 +100,25 @@ fn RetryingMedia(url: String) -> impl IntoView {
         attempt.update(|n| *n += 1);
     };
 
-    let src = {
-        let url = url.clone();
-        move || attempt_url(&url, attempt.get())
-    };
-    let media = if is_video(&url) {
-        view! {
-            <video
-                class:hidden=move || !loaded.get()
-                src=src
-                controls=true
-                loop=true
-                muted=true
-                on:loadedmetadata=move |_| loaded.set(true)
-                on:error=on_error
-            ></video>
-        }
-        .into_any()
-    } else {
-        view! {
-            <img
-                class:hidden=move || !loaded.get()
-                src=src
-                alt="Latest result of this scene"
-                on:load=move |_| loaded.set(true)
-                on:error=on_error
-            />
-        }
-        .into_any()
-    };
+    let src = move || attempt_url(&url, attempt.get());
+    let shown = src.clone();
 
     view! {
         <div class="preview-result">
-            {media}
+            <button
+                type="button"
+                class="preview-open"
+                class:hidden=move || !loaded.get()
+                title="View full size"
+                on:click=move |_| enlarge.run(shown())
+            >
+                <img
+                    src=src
+                    alt=ALT
+                    on:load=move |_| loaded.set(true)
+                    on:error=on_error
+                />
+            </button>
             {move || {
                 if gave_up.get() {
                     Some(
@@ -121,9 +135,6 @@ fn RetryingMedia(url: String) -> impl IntoView {
                         .then(|| view! { <p class="muted">"Waiting for the file…"</p> }.into_any())
                 }
             }}
-            <a class="link-btn" href=url target="_blank" rel="noopener">
-                "Open original"
-            </a>
         </div>
     }
 }

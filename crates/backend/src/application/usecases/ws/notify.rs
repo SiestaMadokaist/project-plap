@@ -30,16 +30,6 @@ pub struct NotifyNewFile<'a, R: NotifyRepos, C: NotifyClients> {
     now: Timestamp,
 }
 
-/// what the file at `url` is, going by its extension; `None` for anything not shown
-fn medium_of(url: &str) -> Option<Medium> {
-    let (_, extension) = url.rsplit_once('.')?;
-    match extension.to_ascii_lowercase().as_str() {
-        "mp4" => Some(Medium::Video),
-        "png" | "jpg" | "jpeg" | "webp" => Some(Medium::Image),
-        _ => None,
-    }
-}
-
 impl<'a, R: NotifyRepos, C: NotifyClients> NotifyNewFile<'a, R, C> {
     pub fn new(
         repos: &'a R,
@@ -62,7 +52,7 @@ impl<'a, R: NotifyRepos, C: NotifyClients> NotifyNewFile<'a, R, C> {
     /// One connection failing doesn't keep the message from the others.
     pub async fn exec(&self) -> Result<(), DomainError> {
         let push = self.clients.push();
-        let Some(medium) = medium_of(self.public_url) else {
+        let Some(medium) = Medium::of_file(self.public_url) else {
             return Ok(());
         };
         if !push.enabled() {

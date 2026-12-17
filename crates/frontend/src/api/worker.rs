@@ -6,6 +6,8 @@ use dto::{resources::refiner, response::Response};
 use gloo_net::http::Request;
 use pkg::{auth::claims::JWT, prompt::base::Compiled, types::strings::URL};
 
+use crate::cancel::Cancel;
+
 #[derive(Clone)]
 pub struct WorkerApi {
     auth: JWT,
@@ -18,15 +20,17 @@ impl WorkerApi {
     }
 
     /// Turn an evaluated scene into a prompt for `medium`. Slow: the backend
-    /// waits on an LLM.
+    /// waits on an LLM. `cancel` calls it off.
     pub async fn refine(
         &self,
         scene: Compiled,
         medium: Medium,
+        cancel: &Cancel,
     ) -> Result<refiner::RefineResponse, DomainError> {
         let payload = refiner::RefinePayload { scene, medium };
         let url = self.host.e("/refiner/refine");
         let builder = Request::post(&url.0)
+            .abort_signal(Some(&cancel.signal()))
             .json(&payload)
             .map_err(|x| DomainError::Serialize(x.to_string()))?;
         self.send::<refiner::RefineResponse>(builder).await?.get()

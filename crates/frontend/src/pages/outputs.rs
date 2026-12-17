@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use chrono::NaiveDate;
-use domain::storage::StoragePath;
+use domain::{storage::StoragePath, storyboard::inference::Medium};
 use dto::resources::{uploads::UploadedFile, ws::ServerMessage};
 use leptos::prelude::*;
 use pkg::{auth::claims::JWT, types::strings::URL};
@@ -90,7 +90,7 @@ pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView
         loading.set(true);
         error.set(None);
         spawn_local(async move {
-            let reply = api.get_value().list(date).await;
+            let reply = api.get_value().list(date, Medium::Video).await;
             if !is_latest(id) {
                 return;
             }

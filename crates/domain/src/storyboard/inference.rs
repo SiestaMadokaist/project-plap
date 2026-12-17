@@ -11,6 +11,31 @@ pub enum Medium {
     Video,
 }
 
+impl Medium {
+    /// What a file with this extension is, if it is one we show. Only the extension is trusted.
+    pub fn from_extension(extension: &str) -> Option<Self> {
+        match extension.to_ascii_lowercase().as_str() {
+            "png" | "jpg" | "jpeg" | "webp" => Some(Self::Image),
+            "mp4" | "webm" => Some(Self::Video),
+            _ => None,
+        }
+    }
+
+    /// What the file at `path` (or url) is, going by its extension.
+    pub fn of_file(path: &str) -> Option<Self> {
+        let (_, extension) = path.rsplit_once('.')?;
+        Self::from_extension(extension)
+    }
+
+    /// the folder the outputs of this kind are stored in, below the day
+    pub fn folder(self) -> &'static str {
+        match self {
+            Self::Image => "image",
+            Self::Video => "video",
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(tag = "tipe", rename_all = "lowercase")]
 pub enum InferenceArgs {
@@ -106,6 +131,24 @@ mod tests {
         // what is already queued has no such field
         let old = serde_json::json!({"duration": 10, "fps": 20, "image_ref": null});
         assert_eq!(serde_json::from_value::<I2V>(old).unwrap().megapixels, None);
+    }
+
+    #[test]
+    fn a_file_is_what_its_extension_says() {
+        for (path, medium) in [
+            ("a/b.PNG", Some(Medium::Image)),
+            ("c.jpeg", Some(Medium::Image)),
+            ("c.webp", Some(Medium::Image)),
+            ("d.mp4", Some(Medium::Video)),
+            ("d.WebM", Some(Medium::Video)),
+            ("e.txt", None),
+            ("mp4", None),
+            ("video/", None),
+        ] {
+            assert_eq!(Medium::of_file(path), medium, "{path}");
+        }
+        assert_eq!(Medium::Image.folder(), "image");
+        assert_eq!(Medium::Video.folder(), "video");
     }
 
     #[test]

@@ -24,15 +24,16 @@ impl<'a, C: ListClients> ListUploadsSvc<'a, C> {
         }
     }
 
-    /// `<username>/<date>/`, the folder `PresignUploadSvc` stores into. The username is the
-    /// logged-in user's, so a user can only list their own uploads.
+    /// `<username>/<date>/<medium>/`, the folder `PresignUploadSvc` stores that kind into. The
+    /// username is the logged-in user's, so a user can only list their own uploads.
     fn prefix(&self) -> Result<StoragePrefix, DomainError> {
         let auth = self
             .ctx
             .auth()
             .ok_or(DomainError::NotAllowed("unauthorized".into()))?;
         let date = self.payload.date.format("%Y-%m-%d");
-        Ok(StoragePrefix(format!("{}/{date}/", auth.username)))
+        let medium = self.payload.medium.folder();
+        Ok(StoragePrefix(format!("{}/{date}/{medium}/", auth.username)))
     }
 }
 
@@ -44,7 +45,7 @@ fn file_name(path: &str) -> &str {
 impl<C: ListClients> UsecaseAPI<UploadListResponse> for ListUploadsSvc<'_, C> {
     async fn exec(&self) -> Result<UploadListResponse, DomainError> {
         let storage = self.clients.output_storage();
-        // recursive: no separator, so every folder under the day comes back at once
+        // recursive: no separator, so everything under the folder comes back at once
         let tree = storage.ls(&self.prefix()?, true).await?;
         let mut paths: Vec<_> = tree
             .paths
@@ -52,7 +53,7 @@ impl<C: ListClients> UsecaseAPI<UploadListResponse> for ListUploadsSvc<'_, C> {
             // a "folder" made by hand in the bucket console is an empty key ending in `/`
             .filter(|path| !path.0.ends_with('/'))
             .collect();
-        // names start with their upload time, so this is oldest first across folders
+        // names start with their upload time, so this is oldest first
         paths.sort_by(|a, b| {
             file_name(&a.0)
                 .cmp(file_name(&b.0))
@@ -71,7 +72,10 @@ impl<C: ListClients> UsecaseAPI<UploadListResponse> for ListUploadsSvc<'_, C> {
 
 #[cfg(test)]
 mod tests {
-    use domain::storage::{DirTree, StoragePath};
+    use domain::{
+        storage::{DirTree, StoragePath},
+        storyboard::inference::Medium,
+    };
     use pkg::{
         auth::claims::{AuthClaims, Username},
         id::{TraceFlag, TraceId},
@@ -108,6 +112,7 @@ mod tests {
     fn payload() -> UploadListPayload {
         UploadListPayload {
             date: chrono::NaiveDate::from_ymd_opt(2026, 11, 30).unwrap(),
+            medium: Medium::Video,
         }
     }
 
@@ -127,17 +132,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lists_the_whole_day_oldest_first_across_folders() -> Result<(), DomainError> {
+    async fn lists_the_videos_of_the_day_oldest_first() -> Result<(), DomainError> {
         let mut storage = MockStorageClient::new();
         storage
             .expect_ls()
-            .withf(|prefix, recursive| prefix.0 == "alice/2026-11-30/" && *recursive)
+            .withf(|prefix, recursive| prefix.0 == "alice/2026-11-30/video/" && *recursive)
             .once()
             .returning(|_, _| {
                 Ok(tree(&[
-                    "alice/2026-11-30/output/0000000000300-c.png",
+                    "alice/2026-11-30/video/0000000000300-c.mp4",
                     "alice/2026-11-30/video/0000000000100-a.mp4",
-                    "alice/2026-11-30/output/0000000000200-b.png",
+                    "alice/2026-11-30/video/0000000000200-b.webm",
                     "alice/2026-11-30/video/",
                 ]))
             });
@@ -151,8 +156,8 @@ mod tests {
             listed,
             vec![
                 "alice/2026-11-30/video/0000000000100-a.mp4",
-                "alice/2026-11-30/output/0000000000200-b.png",
-                "alice/2026-11-30/output/0000000000300-c.png",
+                "alice/2026-11-30/video/0000000000200-b.webm",
+                "alice/2026-11-30/video/0000000000300-c.mp4",
             ]
         );
         assert_eq!(
@@ -175,7 +180,7 @@ mod tests {
         // whoever is logged in, that is the folder asked for: the request can't name another
         for name in ["alice", "bob"] {
             let mut storage = MockStorageClient::new();
-            let expected = format!("{name}/2026-11-30/");
+            let expected = format!("{name}/2026-11-30/video/");
             storage
                 .expect_ls()
                 .withf(move |prefix, _| prefix.0 == expected)
@@ -194,15 +199,45 @@ mod tests {
         assert!(matches!(result, Err(DomainError::NotAllowed(_))));
     }
 
+    #[tokio::test]
+    async fn each_medium_is_its_own_folder() -> Result<(), DomainError> {
+        for (medium, folder) in [(Medium::Image, "image"), (Medium::Video, "video")] {
+            let mut storage = MockStorageClient::new();
+            let expected = format!("alice/2026-11-30/{folder}/");
+            storage
+                .expect_ls()
+                .withf(move |prefix, _| prefix.0 == expected)
+                .once()
+                .returning(|_, _| Ok(tree(&[])));
+            let clients = Clients(storage);
+            let payload = UploadListPayload {
+                medium,
+                ..payload()
+            };
+            ListUploadsSvc::new(&clients, &user("alice"), payload)
+                .exec()
+                .await?;
+        }
+        Ok(())
+    }
+
     #[test]
     fn the_request_has_no_username_and_the_date_must_be_a_calendar_date() {
         let parse = |body: serde_json::Value| serde_json::from_value::<UploadListPayload>(body);
-        assert!(parse(serde_json::json!({"date": "2026-11-30"})).is_ok());
+        let day = serde_json::json!({"date": "2026-11-30", "medium": "video"});
+        assert!(parse(day).is_ok());
         // a username in the body is not part of the request: it is ignored, not obeyed
-        let sent = parse(serde_json::json!({"username": "bob", "date": "2026-11-30"})).unwrap();
+        let sent =
+            parse(serde_json::json!({"username": "bob", "date": "2026-11-30", "medium": "image"}))
+                .unwrap();
         assert_eq!(sent.date.to_string(), "2026-11-30");
         for bad in ["2026-13-01", "2026-11-31", "30-11-2026", "2026-11", "*", ""] {
-            assert!(parse(serde_json::json!({"date": bad})).is_err(), "{bad:?}");
+            let body = serde_json::json!({"date": bad, "medium": "video"});
+            assert!(parse(body).is_err(), "{bad:?}");
         }
+        // which kind has to be asked for, and it is one of the two
+        assert!(parse(serde_json::json!({"date": "2026-11-30"})).is_err());
+        let audio = serde_json::json!({"date": "2026-11-30", "medium": "audio"});
+        assert!(parse(audio).is_err());
     }
 }

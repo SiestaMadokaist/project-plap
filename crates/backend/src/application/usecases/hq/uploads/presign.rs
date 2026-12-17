@@ -4,6 +4,7 @@ use domain::{
     ctx::Context,
     errors::DomainError,
     storage::{StoragePath, StoragePrefix},
+    storyboard::inference::Medium,
 };
 use dto::resources::uploads::{PresignUploadPayload, PresignUploadResponse};
 use pkg::{
@@ -20,6 +21,8 @@ use crate::application::ports::{
 const MAX_UPLOAD_SIZE: u64 = 20 * 1024 * 1024;
 /// longest extension kept from the client's file name
 const MAX_EXTENSION: usize = 8;
+/// the prefix of what a user uploads to make an output from, which is not one itself
+const INPUT_PREFIX: &str = "input";
 /// only has to cover the start of the upload, not its whole duration
 const URL_TTL: Duration = Duration::from_secs(5 * 60);
 
@@ -63,7 +66,11 @@ fn assert_size(size: u64) -> Result<(), DomainError> {
     Ok(())
 }
 
-/// `<username>/<date>/<prefix>/<timestamp ms>-<random>.<extension>`
+/// `<username>/<date>/<folder>/<timestamp ms>-<random>.<extension>`
+///
+/// The folder is the client's prefix, except for an image or a video (going by the extension):
+/// those are stored in `image/` or `video/`, whoever sends them, so that each kind can be listed
+/// alone. Inputs are not outputs, and stay where the client puts them.
 ///
 /// The name is the server's: the client's file name only lends its extension, so a
 /// client can neither overwrite an earlier upload nor guess another's path. The
@@ -77,7 +84,11 @@ fn store_path(
 ) -> StoragePath {
     let date_string = now.to_datestring().unwrap_or("UNKNOWN-DATE".into());
     let name = random_name(filename, now, id);
-    StoragePath(format!("{username}/{date_string}/{}", prefix.file(&name)))
+    let folder = match Medium::of_file(&name.0) {
+        Some(medium) if prefix.0 != INPUT_PREFIX => StoragePrefix(medium.folder().into()),
+        _ => prefix.clone(),
+    };
+    StoragePath(format!("{username}/{date_string}/{}", folder.file(&name)))
 }
 
 /// A presigned upload into the folder of `username`: what `PresignUploadSvc` gives the user
@@ -182,7 +193,7 @@ mod tests {
     ) -> Result<PresignUploadResponse, DomainError> {
         let payload = PresignUploadPayload {
             size,
-            prefix: StoragePrefix("output".into()),
+            prefix: StoragePrefix("input".into()),
             filename: "photo.jpg".to_string().try_into().expect("valid filename"),
         };
         PresignUploadSvc::new(clients, ctx, payload, NOW)
@@ -218,9 +229,9 @@ mod tests {
         Ok(())
     }
 
-    /// `alice/2026-11-30/output/<NOW ms>-<uuid>.jpg`, whatever the uuid
+    /// `alice/2026-11-30/input/<NOW ms>-<uuid>.jpg`, whatever the uuid
     fn is_random_jpg(path: &str) -> bool {
-        let name = path.strip_prefix("alice/2026-11-30/output/");
+        let name = path.strip_prefix("alice/2026-11-30/input/");
         name.and_then(|n| n.strip_suffix(".jpg"))
             .and_then(|n| n.strip_prefix(&format!("{:013}-", NOW.0)))
             .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
@@ -246,6 +257,35 @@ mod tests {
         // a later upload sorts after, even across a digit count change and a lower uuid
         assert!(at(999) < at(1_000));
         assert!(at(1_795_996_800_000) < at(1_795_996_800_001));
+    }
+
+    #[test]
+    fn images_and_videos_are_stored_apart_and_inputs_are_not() {
+        let alice = Username("alice".into());
+        let path = |prefix: &str, file: &str| {
+            let (prefix, file) = (StoragePrefix(prefix.into()), file.to_string());
+            store_path(
+                &alice,
+                NOW,
+                &prefix,
+                &file.try_into().unwrap(),
+                uuid::Uuid::nil(),
+            )
+            .0
+        };
+        let day = "alice/2026-11-30";
+        let name = format!("{:013}-{}", NOW.0, uuid::Uuid::nil());
+        // whatever prefix the worker has
+        for prefix in ["outputs", "video", "whatever"] {
+            assert_eq!(path(prefix, "a.mp4"), format!("{day}/video/{name}.mp4"));
+            assert_eq!(path(prefix, "a.WEBM"), format!("{day}/video/{name}.webm"));
+            assert_eq!(path(prefix, "a.png"), format!("{day}/image/{name}.png"));
+            assert_eq!(path(prefix, "a.jpeg"), format!("{day}/image/{name}.jpeg"));
+            // neither: the client's folder
+            assert_eq!(path(prefix, "a.txt"), format!("{day}/{prefix}/{name}.txt"));
+        }
+        // an image someone uploads to make a video from
+        assert_eq!(path("input", "a.png"), format!("{day}/input/{name}.png"));
     }
 
     #[tokio::test]

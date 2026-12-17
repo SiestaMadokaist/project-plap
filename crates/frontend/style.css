@@ -473,6 +473,50 @@ body {
   gap: 14px;
 }
 
+/* minimized scenes: a grid of their results, three to a row */
+.tpl-inference-list.compact {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: start;
+}
+
+.tpl-inference-list.compact .inference-head > :last-child,
+.tpl-inference-list.compact .scene-columns > :not(.draft-preview):not(.scene-image),
+.tpl-inference-list.compact .add-below {
+  display: none;
+}
+
+.tpl-inference-list.compact .scene-columns,
+.tpl-inference-list.compact .scene-columns.with-image,
+.tpl-inference-list.compact .scene-columns.with-preview {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.tpl-inference-list.compact .scene-image {
+  width: auto;
+}
+
+.tpl-inference-list.compact .draft-preview .field-label {
+  display: none;
+}
+
+.tpl-inference-list.compact .preview-result,
+.tpl-inference-list.compact .preview-open {
+  width: 100%;
+}
+
+.tpl-inference-list.compact .preview-open img {
+  width: 100%;
+  max-height: none;
+}
+
+/* too narrow for three */
+@media (max-width: 720px) {
+  .tpl-inference-list.compact {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .inference-row {
   display: flex;
   flex-direction: column;
@@ -542,8 +586,15 @@ body {
   text-align: center;
 }
 
-.draft-preview img,
-.draft-preview video {
+/* the image itself is the button that enlarges it */
+.preview-open {
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
+}
+
+.preview-open img {
   max-width: 100%;
   max-height: 420px;
   border: 1px solid var(--border);

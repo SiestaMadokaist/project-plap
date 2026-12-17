@@ -336,7 +336,7 @@ fn SceneImage(
 /// `source` as large as the screen allows, over everything else. Click outside
 /// the image, the ✕ or Esc closes it.
 #[component]
-fn ImageModal(source: String, alt: &'static str, open: RwSignal<bool>) -> impl IntoView {
+pub(super) fn ImageModal(source: String, alt: &'static str, open: RwSignal<bool>) -> impl IntoView {
     // removed together with the modal
     let esc = window_event_listener(leptos::ev::keydown, move |ev| {
         if ev.key() == "Escape" {

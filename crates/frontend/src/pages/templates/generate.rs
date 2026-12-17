@@ -152,7 +152,7 @@ impl Doc {
 
     /// Scene `key` as the agent needs it, or why it can't be built yet.
     fn prepare(&self, key: usize) -> Result<Prepared, &'static str> {
-        if self.refining.contains(&key) {
+        if self.refining.contains_key(&key) {
             return Err("Wait for the refinement to finish");
         }
         if self.is_uploading(key) {
@@ -347,7 +347,7 @@ pub(super) fn GenerateButton(
 ) -> impl IntoView {
     let generation = move || doc.with(|d| d.generations.get(&scene).cloned());
     let sending = move || matches!(generation(), Some(Generation::Sending));
-    let refining = move || doc.with(|d| d.refining.contains(&scene));
+    let refining = move || doc.with(|d| d.refining.contains_key(&scene));
 
     view! {
         <button
