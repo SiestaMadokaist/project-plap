@@ -152,6 +152,8 @@ struct Doc {
     deleting: bool,
     /// last save or delete error
     sync_error: Option<String>,
+    /// why the last paste of a scene didn't go through
+    paste_error: Option<String>,
     /// keys of the scenes waiting on the refiner
     refining: HashMap<usize, Cancel>,
     /// `(done, total)` while every scene is being refined
@@ -180,6 +182,7 @@ impl Doc {
             saving: false,
             deleting: false,
             sync_error: None,
+            paste_error: None,
             refining: HashMap::new(),
             refine_progress: None,
             images: HashMap::new(),
@@ -192,6 +195,33 @@ impl Doc {
     /// Compared as JSON values, which ignore the order of params.
     fn is_unsaved(&self) -> bool {
         self.saved.is_none() || serde_json::to_value(&self.storyline).ok() != self.saved
+    }
+
+    /// Scene `key` as text for the clipboard. It has no id: whoever pastes it makes one.
+    fn copy_text(&self, key: usize) -> Option<String> {
+        let mut draft = self.scene(key)?.clone();
+        draft.id = None;
+        serde_json::to_string(&draft).ok()
+    }
+
+    /// Adds the scene in `text` after scene `after`, or at the end. It brings its
+    /// preview along, under an id of its own.
+    fn paste(&mut self, after: Option<usize>, text: &str) -> Result<(), String> {
+        let draft: Draft = serde_json::from_str(text)
+            .map_err(|_| "The clipboard doesn't hold a copied scene".to_string())?;
+        let same_kind = std::mem::discriminant(&draft.args)
+            == std::mem::discriminant(&blank_draft(self.storyline.tipe).args);
+        if !same_kind {
+            return Err(format!(
+                "That scene is not {}, like this storyline",
+                tipe_label(self.storyline.tipe)
+            ));
+        }
+        match after.filter(|key| self.position(*key).is_some()) {
+            Some(key) => self.insert_after(key, draft),
+            None => self.push(draft),
+        }
+        Ok(())
     }
 
     /// Whether the draft `id` is here, without `url` as its preview yet.
@@ -227,6 +257,14 @@ impl Doc {
         draft.id = Some(mint(&self.author));
         self.storyline.scenes.push(draft);
         self.keys.push(self.next_key);
+        self.next_key += 1;
+    }
+
+    /// Adds `draft` before every other scene, which moves them all down by one.
+    fn insert_first(&mut self, mut draft: Draft) {
+        draft.id = Some(mint(&self.author));
+        self.storyline.scenes.insert(0, draft);
+        self.keys.insert(0, self.next_key);
         self.next_key += 1;
     }
 
@@ -636,6 +674,8 @@ fn SceneRow(
     uploads: StoredValue<UploadApi>,
     senders: StoredValue<Senders>,
     user_models: UserModels,
+    /// pastes the clipboard's scene after the one given
+    on_paste: Callback<usize>,
 ) -> impl IntoView {
     // only image-to-video scenes have images
     let has_image = doc.with_untracked(|d| {
@@ -861,6 +901,26 @@ fn SceneRow(
         });
     };
 
+    let (scene_copied, set_scene_copied) = signal(false);
+    let on_scene_copied_expired = debounced(COPIED_NOTE, move || set_scene_copied.set(false));
+    let on_copy_scene = move |_| {
+        let Some(text) = doc.with_untracked(|d| d.copy_text(scene)) else {
+            return;
+        };
+        spawn_local(async move {
+            match clipboard::copy(&text).await {
+                Ok(()) => {
+                    if set_scene_copied.try_set(true).is_none() {
+                        on_scene_copied_expired();
+                    }
+                }
+                Err(e) => {
+                    doc.try_update(|d| d.paste_error = Some(format!("Failed to copy: {e}")));
+                }
+            }
+        });
+    };
+
     // only the handle is draggable, so text in the inputs can still be selected
     let on_drag_start = move |ev: leptos::ev::DragEvent| {
         if let Some(transfer) = ev.data_transfer() {
@@ -907,6 +967,13 @@ fn SceneRow(
                     <span class="inference-idx">
                         {move || number().map(|n| format!("#{n}"))}
                     </span>
+                    <button
+                        class="ghost-btn"
+                        title="Copy this scene, to paste in this or another storyline"
+                        on:click=on_copy_scene
+                    >
+                        {move || if scene_copied.get() { "Copied" } else { "Copy" }}
+                    </button>
                 </div>
                 <div class="scene-title">
                     <button
@@ -995,6 +1062,13 @@ fn SceneRow(
             <button class="ghost-btn add-below" on:click=on_add_below>
                 {move || number().map(|n| format!("+ Add copy after #{n}"))}
             </button>
+            <button
+                class="ghost-btn add-below"
+                title="Paste the copied scene here"
+                on:click=move |_| on_paste.run(scene)
+            >
+                {move || number().map(|n| format!("Paste after #{n}"))}
+            </button>
         </li>
     }
 }
@@ -1041,7 +1115,18 @@ fn StorylineView(
         }
     };
 
-    let on_add = move |_| doc.update(|d| d.push(blank_draft(tipe)));
+    let on_add = move |_| doc.update(|d| d.insert_first(blank_draft(tipe)));
+    // reads the system clipboard, which the browser may ask permission for
+    let paste = Callback::new(move |after: Option<usize>| {
+        spawn_local(async move {
+            let pasted = match clipboard::read().await {
+                Ok(text) => doc.try_update(|d| d.paste(after, &text)),
+                Err(e) => Some(Err(format!("Failed to paste: {e}"))),
+            };
+            doc.try_update(|d| d.paste_error = pasted.and_then(Result::err));
+        });
+    });
+    let paste_error = move || doc.with(|d| d.paste_error.clone());
     let save_as_open = RwSignal::new(false);
     // hidden, not removed, so what was typed in it stays
     let settings_hidden = RwSignal::new(false);
@@ -1126,14 +1211,33 @@ fn StorylineView(
                         <button class="ghost-btn" on:click=on_add>
                             "+ Add scene"
                         </button>
+                        <button
+                            class="ghost-btn"
+                            title="Paste the copied scene at the end"
+                            on:click=move |_| paste.run(None)
+                        >
+                            "Paste scene"
+                        </button>
                     </div>
+                    {move || paste_error().map(|e| view! { <p class="auth-error">{e}</p> })}
                     <QueueRange doc senders />
                     <ul class="item-list tpl-inference-list" class:compact=move || compact.get()>
                         <For
                             each=move || doc.with(|d| d.keys.clone())
                             key=|scene| *scene
                             children=move |scene| {
-                                view! { <SceneRow doc scene dragging api uploads senders user_models /> }
+                                view! {
+                                    <SceneRow
+                                        doc
+                                        scene
+                                        dragging
+                                        api
+                                        uploads
+                                        senders
+                                        user_models
+                                        on_paste=Callback::new(move |after| paste.run(Some(after)))
+                                    />
+                                }
                             }
                         />
                     </ul>
@@ -1365,6 +1469,45 @@ mod tests {
         doc.insert_after(1, follow_up(&doc.storyline.scenes[1].clone()));
         assert!(doc.storyline.scenes[2].preview.is_none());
         assert_ne!(doc.storyline.scenes[2].id, Some(id));
+    }
+
+    #[test]
+    fn a_copied_scene_is_pasted_with_its_preview_and_a_new_id() {
+        let doc_of = |tipe| {
+            let storyline = domain::storyboard::storyline::Storyline {
+                id: domain::storyboard::storyline::StorylineId::from_file("a/b.t2i.json")
+                    .expect("an id"),
+                tipe,
+                workflow: None,
+                models: Default::default(),
+                params: Default::default(),
+                scenes: vec![blank_draft(tipe)],
+            };
+            super::Doc::new(storyline, None, Username("alice".into()))
+        };
+        let mut from = doc_of(StorylineType::T2I);
+        let key = from.keys[0];
+        from.scene_mut(key).expect("a scene").preview = Some(URL("https://a/1.png".into()));
+        let text = from.copy_text(key).expect("text");
+
+        let mut to = doc_of(StorylineType::T2I);
+        to.paste(None, &text).expect("pasted");
+        let pasted = &to.storyline.scenes[1];
+        assert_eq!(pasted.preview, from.storyline.scenes[0].preview);
+        assert!(pasted.id.is_some() && pasted.id != from.storyline.scenes[0].id);
+
+        // only into a storyline of the same kind, and only a copied scene
+        let mut video = doc_of(StorylineType::I2V);
+        assert!(video.paste(None, &text).is_err());
+        assert!(to.paste(None, "hello").is_err());
+        assert_eq!(to.storyline.scenes.len(), 2);
+
+        // a new scene goes first, under a key no other scene has
+        let before = to.keys.clone();
+        to.insert_first(blank_draft(StorylineType::T2I));
+        assert_eq!(to.storyline.scenes.len(), 3);
+        assert_eq!(&to.keys[1..], &before[..]);
+        assert!(!before.contains(&to.keys[0]));
     }
 
     #[test]

@@ -473,10 +473,10 @@ body {
   gap: 14px;
 }
 
-/* minimized scenes: a grid of their results, three to a row */
+/* minimized scenes: a grid of their results, four to a row */
 .tpl-inference-list.compact {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   align-items: start;
 }
 
