@@ -14,6 +14,11 @@ use domain::{
 pub trait ComputeClient {
     /// ours that aren't gone
     async fn list(&self) -> Result<Vec<ComputeInstance>, DomainError>;
+    /// Every instance in the region that is not terminated, **whether the control plane launched
+    /// it or not**: the ones it didn't have no `owner`. For the reaper, which must never see less
+    /// than what bills: a machine nobody tagged is not one to forget, it is a stray, and is told
+    /// about (never ended: the control plane only ends what it launched, see `ours`).
+    async fn list_all(&self) -> Result<Vec<ComputeInstance>, DomainError>;
     async fn status(&self, id: &ComputeInstanceID) -> Result<ComputeInstance, DomainError>;
     /// launches one; it is `pending` when this answers
     async fn spawn(&self, request: &SpawnRequest) -> Result<ComputeInstance, DomainError>;

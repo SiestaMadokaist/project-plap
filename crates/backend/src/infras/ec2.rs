@@ -99,6 +99,8 @@ struct Wire {
     tipe: Option<String>,
     public_ip: Option<IpAddr>,
     spot: bool,
+    /// the worker it was launched for: the tag set at spawn
+    owner: Option<String>,
 }
 
 impl From<Wire> for ComputeInstance {
@@ -109,6 +111,7 @@ impl From<Wire> for ComputeInstance {
             is_spot: w.spot,
             status: w.state,
             tipe: w.tipe.unwrap_or_else(|| "unknown".into()),
+            owner: w.owner,
         }
     }
 }
@@ -247,6 +250,10 @@ impl PlapEc2 {
 }
 
 impl ComputeClient for PlapEc2 {
+    async fn list_all(&self) -> Result<Vec<ComputeInstance>, DomainError> {
+        todo!("ec2: POST /compute/list-all, signed like the others; plap-ec2 describes the region without the managed-tag filter (nodes/ec2: a route to add) and keeps what is not terminated")
+    }
+
     async fn list(&self) -> Result<Vec<ComputeInstance>, DomainError> {
         let out: ListOut = self.call("/compute/list", None).await?;
         Ok(out.instances.into_iter().map(Into::into).collect())

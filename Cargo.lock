@@ -4218,6 +4218,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "reaper"
+version = "0.1.0"
+dependencies = [
+ "aws-config",
+ "aws-sdk-dynamodb",
+ "backend",
+ "domain",
+ "dto",
+ "lambda_runtime",
+ "pkg",
+ "reqwest 0.12.28",
+ "sentry",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"

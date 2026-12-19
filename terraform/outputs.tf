@@ -28,6 +28,10 @@ output "lambda_cron_arn" {
   value = aws_lambda_function.cron.arn
 }
 
+output "lambda_reaper_arn" {
+  value = aws_lambda_function.reaper.arn
+}
+
 output "frontend_url" {
   value = "https://${var.frontend_domain}"
 }

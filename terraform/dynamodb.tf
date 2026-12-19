@@ -74,6 +74,38 @@ resource "aws_dynamodb_table" "users" {
   }
 }
 
+# The workers: the slots our machines are spawned into, apart from the users. The rows are made
+# by hand, and how many there are is how many machines can run at once. DDBWorkerRepository
+# (infras/repos/dynamo/worker.rs): get / transition / touch_activity by `id`; claim and
+# list_by_platform read the `platform` index (a handful of rows, so ALL is cheap). A worker holds
+# no wallet: it comes in with the token it was spawned with (WorkerClaims.worker is this `id`).
+resource "aws_dynamodb_table" "workers" {
+  name         = "${var.stage}-workers"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "id"
+
+  attribute {
+    name = "id"
+    type = "S"
+  }
+
+  attribute {
+    name = "platform"
+    type = "S"
+  }
+
+  global_secondary_index {
+    name            = "platform"
+    hash_key        = "platform"
+    projection_type = "ALL"
+  }
+
+  tags = {
+    Service = var.service_name
+    Stage   = var.stage
+  }
+}
+
 # HotReloadRepository (domain/hot_reload.rs, infras/repos/dynamo/hotreload.rs). One item per
 # (username, context) pair - `context` is "bill" | "launch" (HotReloadCfg's serde tag), so a
 # user can hold a BillOptimization record and a LaunchConfig record at once.

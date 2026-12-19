@@ -38,3 +38,8 @@ pub trait HasWsConnection {
     type WsConnection: WsConnectionRepository;
     fn ws_connection(&self) -> &Self::WsConnection;
 }
+
+pub trait HasWorker {
+    type Worker: crate::application::ports::repository::worker::WorkerRepository;
+    fn worker(&self) -> &Self::Worker;
+}

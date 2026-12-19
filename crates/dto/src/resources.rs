@@ -5,6 +5,7 @@ pub mod inference;
 pub mod list;
 pub mod login;
 pub mod models;
+pub mod reaper;
 pub mod refiner;
 pub mod templates;
 pub mod translations;

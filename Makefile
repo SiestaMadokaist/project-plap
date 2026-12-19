@@ -1,5 +1,5 @@
 STAGE     ?= production
-FUNCTIONS := api ws cron
+FUNCTIONS := api ws cron reaper
 DIST_DIR  := dist
 # every dotenv lives here (gitignored)
 ENV_DIR   := $(CURDIR)/envs
@@ -99,13 +99,15 @@ coverage-lcov:
 FEATURES ?=
 build:
 	cargo lambda build -p backend --release --arm64 $(FEATURES) --bin api --bin ws --bin cron
+	cargo lambda build -p reaper --release --arm64 $(FEATURES)
 
 # Each function ships its own dotenv at the zip root, loaded via ENV_PATH (see lambda.tf).
-# api needs the auth/storage vars in envs/.env.api, ws runs on envs/.env.ws, cron on envs/.env.production.
+# api needs the auth/storage vars in envs/.env.api, ws runs on envs/.env.ws, cron on envs/.env.production,
+# reaper on envs/.env.reaper.
 package: build package-ec2
 	mkdir -p $(DIST_DIR)
 	@for fn in $(FUNCTIONS); do \
-		case $$fn in api) env=$(ENV_DIR)/.env.api ;; ws) env=$(ENV_DIR)/.env.ws ;; *) env=$(ENV_DIR)/.env.production ;; esac; \
+		case $$fn in api) env=$(ENV_DIR)/.env.api ;; ws) env=$(ENV_DIR)/.env.ws ;; reaper) env=$(ENV_DIR)/.env.reaper ;; *) env=$(ENV_DIR)/.env.production ;; esac; \
 		echo "unzipped size $$fn: $$(du -h target/lambda/$$fn/bootstrap | cut -f1) ($$env)"; \
 		rm -f $(DIST_DIR)/$$fn.zip; \
 		zip -j $(DIST_DIR)/$$fn.zip target/lambda/$$fn/bootstrap $$env; \
