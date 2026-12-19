@@ -1,6 +1,7 @@
 use domain::{
+    commands::compute::ComputeInstanceID,
     errors::DomainError,
-    worker::{ActiveWorker, Platform, WorkerInstanceId},
+    worker::{ActiveWorker, Platform, WorkerId, WorkerInstanceId},
 };
 
 use crate::application::ports::clients::{compute::ComputeClient, worker_platform::WorkerPlatform};
@@ -21,27 +22,45 @@ use crate::application::ports::clients::{compute::ComputeClient, worker_platform
 /// machine is taking a break, and the reaper ends it only for its age. EC2's launch time is not
 /// used at all: the age of a machine is its slot's `spawned_at`.
 pub struct Ec2Platform<C: ComputeClient> {
-    #[allow(dead_code)] // skeleton: nothing reads it until the impl is written
     client: C,
 }
 
 impl<C: ComputeClient> Ec2Platform<C> {
-    pub fn new(_client: C) -> Self {
-        todo!("platforms: wrap the compute client")
+    pub fn new(client: C) -> Self {
+        Self { client }
     }
 }
 
 impl<C: ComputeClient> WorkerPlatform for Ec2Platform<C> {
     fn platform(&self) -> Platform {
-        todo!("platforms: Platform::Ec2")
+        Platform::Ec2
     }
 
     async fn active(&self) -> Result<Vec<ActiveWorker>, DomainError> {
-        todo!("platforms: client.list_all (not list: that one hides what was not launched by us), keep the active ones, map ComputeInstance to ActiveWorker")
+        let listed = self.client.list_all().await?;
+        Ok(listed
+            .into_iter()
+            .filter(|i| i.status != "terminated")
+            .map(|i| ActiveWorker {
+                platform: Platform::Ec2,
+                instance: WorkerInstanceId(i.id.0),
+                paused: matches!(i.status.as_str(), "stopping" | "stopped"),
+                worker: i.owner.map(WorkerId),
+            })
+            .collect())
     }
 
-    async fn terminate(&self, _id: &WorkerInstanceId) -> Result<(), DomainError> {
-        todo!("platforms: client.terminate, an instance already gone is Ok")
+    async fn terminate(&self, id: &WorkerInstanceId) -> Result<(), DomainError> {
+        match self
+            .client
+            .terminate(&ComputeInstanceID(id.0.clone()))
+            .await
+        {
+            Ok(_) => Ok(()),
+            // the control plane answers an id it doesn't know with a ValidationError
+            Err(DomainError::ValidationError(_)) => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 }
 

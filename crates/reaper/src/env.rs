@@ -1,3 +1,5 @@
+use std::{env, time::Duration};
+
 use backend::application::usecases::reaper::reap::ReapBudget;
 use pkg::{
     enums::stage::Stage,
@@ -6,6 +8,7 @@ use pkg::{
         strings::URL,
         time::Second,
     },
+    utils::var_or,
 };
 
 /// Read from the `.env` that is bundled with the binary, like the other bins'.
@@ -40,19 +43,47 @@ pub struct ReaperEnv {
 
 impl ReaperEnv {
     pub fn from_env() -> Self {
-        todo!("reaper: read the env")
+        let get = |name: &str| env::var(name).ok().filter(|s| !s.is_empty());
+        let must = |name: &str| get(name).unwrap_or_else(|| panic!("{name} must be set"));
+        let seconds = |name: &str, default: u64| {
+            get(name)
+                .map(|v| v.parse().unwrap_or_else(|_| panic!("{name} must be a number")))
+                .unwrap_or(default)
+        };
+        Self {
+            stage: var_or("STAGE", "production"),
+            sentry_dsn: get("SENTRY_DSN"),
+            sentry_env: var_or("SENTRY_ENV", "unknown"),
+            discord_webhook_url: URL(must("REAPER_DISCORD_WEBHOOK_URL")),
+            discord_name: var_or("REAPER_DISCORD_NAME", "plap-reaper"),
+            call_timeout_secs: seconds("REAPER_CALL_TIMEOUT_SECS", 10),
+            notify_reserve_secs: seconds("REAPER_NOTIFY_RESERVE_SECS", 3),
+            grace_secs: seconds("REAPER_GRACE_SECS", 300),
+            ec2_url: URL(must("EC2_URL")),
+            ec2_privkey: must("REAPER_PRIVKEY")
+                .as_str()
+                .try_into()
+                .expect("REAPER_PRIVKEY must be valid"),
+            ec2_address: Eth0x::eth(&must("REAPER_ADDRESS").to_lowercase())
+                .expect("REAPER_ADDRESS must be an address"),
+            // dash is not run yet
+            dash_url: URL(var_or("DASH_URL", "")),
+        }
     }
 
     pub fn stage(&self) -> Stage {
-        todo!("reaper: parse the stage")
+        self.stage.as_str().into()
     }
 
     pub fn grace(&self) -> Second {
-        todo!("reaper: grace_secs as Second")
+        Second(self.grace_secs as i64)
     }
 
     pub fn budget(&self) -> ReapBudget {
-        todo!("reaper: the two timeouts as a ReapBudget")
+        ReapBudget {
+            per_call: Duration::from_secs(self.call_timeout_secs),
+            notify_reserve: Duration::from_secs(self.notify_reserve_secs),
+        }
     }
 }
 

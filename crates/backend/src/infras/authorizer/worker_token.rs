@@ -1,7 +1,11 @@
 use domain::errors::DomainError;
+use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use pkg::{
     auth::claims::{WorkerClaims, WorkerId, JWT},
-    types::{time::Second, unit::Generation},
+    types::{
+        time::{Second, Timestamp},
+        unit::Generation,
+    },
 };
 
 use crate::application::ports::clients::worker_token::{WorkerTokenIssuer, WorkerTokenValidator};
@@ -9,30 +13,51 @@ use crate::application::ports::clients::worker_token::{WorkerTokenIssuer, Worker
 /// Worker tokens, HS256 under the same secret as the sessions. The two stay apart by their
 /// claims (`WorkerClaims` against `AuthClaims`), so neither decodes as the other: see the tests.
 pub struct WorkerJwt {
-    #[allow(dead_code)] // skeleton: nothing reads it until the impl is written
     secret: String,
 }
 
 impl WorkerJwt {
-    pub fn new(_secret: String) -> Self {
-        todo!("worker token: keep the secret")
+    pub fn new(secret: String) -> Self {
+        Self { secret }
     }
 }
 
 impl WorkerTokenIssuer for WorkerJwt {
     fn issue(
         &self,
-        _worker: &WorkerId,
-        _generation: Generation,
-        _lifetime: Second,
+        worker: &WorkerId,
+        generation: Generation,
+        lifetime: Second,
     ) -> Result<JWT, DomainError> {
-        todo!("worker token: WorkerClaims for worker and generation, iat now, exp now + lifetime, HS256")
+        let iat = Timestamp::now();
+        let claims = WorkerClaims {
+            worker: worker.clone(),
+            generation,
+            iat,
+            exp: Timestamp(iat.0 + lifetime.0),
+        };
+        encode(
+            &Header::default(),
+            &claims,
+            &EncodingKey::from_secret(self.secret.as_bytes()),
+        )
+        .map(JWT)
+        .map_err(|e| DomainError::Serialize(e.to_string()))
     }
 }
 
 impl WorkerTokenValidator for WorkerJwt {
-    fn validate(&self, _jwt: &JWT) -> Result<WorkerClaims, DomainError> {
-        todo!("worker token: decode as WorkerClaims; a failure is NotAllowed")
+    fn validate(&self, jwt: &JWT) -> Result<WorkerClaims, DomainError> {
+        let mut validation = Validation::new(Algorithm::HS256);
+        // no `aud` claim is issued, so don't require/validate one
+        validation.validate_aud = false;
+        decode::<WorkerClaims>(
+            &jwt.0,
+            &DecodingKey::from_secret(self.secret.as_bytes()),
+            &validation,
+        )
+        .map(|data| data.claims)
+        .map_err(|e| DomainError::NotAllowed(format!("worker token: {e}")))
     }
 }
 

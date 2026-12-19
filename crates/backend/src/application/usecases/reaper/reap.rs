@@ -1,19 +1,27 @@
-use std::time::{Duration, Instant};
+use std::{
+    future::{poll_fn, Future},
+    pin::Pin,
+    task::Poll,
+    time::{Duration, Instant},
+};
 
 use domain::{
     ctx::Context,
     errors::DomainError,
-    worker::{plan::plan, ReapReport},
+    worker::{plan::plan, Platform, ReapFailure, ReapOutcome, ReapReport},
 };
-use dto::resources::reaper::{ReapPayload, ReapResponse};
+use dto::resources::reaper::{HealedWorker, ReapPayload, ReapResponse, ReapedWorker};
 use pkg::{
     macros::{trait_clients, trait_repos},
     types::time::{Second, Timestamp},
 };
 
 use crate::application::ports::{
-    clients::{container::HasNotification, worker_platform::WorkerPlatform},
-    repository::container::HasWorker,
+    clients::{
+        container::HasNotification, notification::NotificationClient,
+        worker_platform::WorkerPlatform,
+    },
+    repository::{container::HasWorker, worker::WorkerRepository},
     usecase::UsecaseAPI,
 };
 
@@ -34,13 +42,16 @@ pub struct ReapBudget {
 impl ReapBudget {
     /// `min(per_call, deadline - now - notify_reserve)`; zero when there is none left, and the
     /// caller then leaves the rest to the next run.
-    pub fn next_call(&self, _deadline: Instant) -> Duration {
-        todo!("reaper: budget for the next platform or database call")
+    pub fn next_call(&self, deadline: Instant) -> Duration {
+        let left = deadline
+            .saturating_duration_since(Instant::now())
+            .saturating_sub(self.notify_reserve);
+        self.per_call.min(left)
     }
 
     /// what is left until `deadline`, for the report; zero once it has passed
-    pub fn notify_call(&self, _deadline: Instant) -> Duration {
-        todo!("reaper: budget for the notification")
+    pub fn notify_call(&self, deadline: Instant) -> Duration {
+        deadline.saturating_duration_since(Instant::now())
     }
 }
 
@@ -65,7 +76,6 @@ impl ReapBudget {
 /// Nothing is kept between runs, and nothing is retried inside one or by the schedule:
 /// `terminate` and `transition` are safe to repeat, so a run that failed or was cut short only
 /// leaves its work to the next one, ten minutes later.
-#[allow(dead_code)] // skeleton: nothing reads the fields until exec is written
 pub struct ReapSvc<'a, R: ReapRepos, C: ReapClients, P: WorkerPlatform> {
     repos: &'a R,
     clients: &'a C,
@@ -83,32 +93,201 @@ pub struct ReapSvc<'a, R: ReapRepos, C: ReapClients, P: WorkerPlatform> {
 impl<'a, R: ReapRepos, C: ReapClients, P: WorkerPlatform> ReapSvc<'a, R, C, P> {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        _repos: &'a R,
-        _clients: &'a C,
-        _platform: &'a P,
-        _ctx: &'a Context,
-        _payload: ReapPayload,
-        _now: Timestamp,
-        _deadline: Instant,
-        _budget: ReapBudget,
-        _grace: Second,
+        repos: &'a R,
+        clients: &'a C,
+        platform: &'a P,
+        ctx: &'a Context,
+        payload: ReapPayload,
+        now: Timestamp,
+        deadline: Instant,
+        budget: ReapBudget,
+        grace: Second,
     ) -> Self {
-        todo!("reaper: build the usecase")
+        Self {
+            repos,
+            clients,
+            platform,
+            ctx,
+            payload,
+            now,
+            deadline,
+            budget,
+            grace,
+        }
     }
 
-    /// what the run did, as what is sent
-    #[allow(dead_code)]
+    /// what the run did, as what is sent: it starts empty, and `exec` fills in the outcomes of
+    /// step 4
     fn report(&self) -> ReapReport {
-        todo!("reaper: the report of the outcomes of steps 4")
+        ReapReport {
+            platform: self.payload.platform,
+            reaped: vec![],
+            healed: vec![],
+            orphans: vec![],
+            failures: vec![],
+        }
     }
+
+    /// one call, held to the budget; none is made when no time is left
+    async fn within<T>(
+        &self,
+        call: impl Future<Output = Result<T, DomainError>>,
+    ) -> Result<T, DomainError> {
+        let limit = self.budget.next_call(self.deadline);
+        if limit.is_zero() {
+            return Err(DomainError::Disconnected(
+                "no time left in this run, the next one will do it".into(),
+            ));
+        }
+        tokio::time::timeout(limit, call)
+            .await
+            .unwrap_or_else(|_| Err(DomainError::Disconnected("timed out".into())))
+    }
+}
+
+/// runs all of them at once, and gives their outputs in the order they came in
+async fn join_all<F: Future>(futures: impl IntoIterator<Item = F>) -> Vec<F::Output> {
+    let mut futures: Vec<Pin<Box<F>>> = futures.into_iter().map(Box::pin).collect();
+    let mut outputs: Vec<Option<F::Output>> = futures.iter().map(|_| None).collect();
+    poll_fn(|cx| {
+        let mut pending = false;
+        for (future, output) in futures.iter_mut().zip(outputs.iter_mut()) {
+            if output.is_none() {
+                match future.as_mut().poll(cx) {
+                    Poll::Ready(out) => *output = Some(out),
+                    Poll::Pending => pending = true,
+                }
+            }
+        }
+        if pending {
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
+    })
+    .await;
+    outputs.into_iter().flatten().collect()
 }
 
 impl<R: ReapRepos, C: ReapClients, P: WorkerPlatform> UsecaseAPI<ReapResponse>
     for ReapSvc<'_, R, C, P>
 {
     async fn exec(&self) -> Result<ReapResponse, DomainError> {
-        let _ = plan; // the decision is `plan`'s; this runs it and does what it says
-        todo!("reaper: active, list slots, plan, terminate, heal, report")
+        let target = self.payload.platform;
+        if target == Platform::Local {
+            return Err(DomainError::ValidationError(
+                "the local worker is not reaped".into(),
+            ));
+        }
+        if self.platform.platform() != target {
+            return Err(DomainError::ValidationError(format!(
+                "a run for {target} was given the adapter of {}",
+                self.platform.platform()
+            )));
+        }
+
+        // 1 and 2: a failure of either ends the run with nothing changed
+        let active = self.within(self.platform.active()).await?;
+        let slots = self
+            .within(async {
+                self.repos
+                    .worker()
+                    .list_by_platform(target)
+                    .await
+                    .map_err(DomainError::from)
+            })
+            .await?;
+
+        // 3: the decision
+        let plan = plan(target, &slots, &active, self.now, self.grace);
+        tracing::info!(
+            trace_id = %self.ctx.trace_id(),
+            "reaper {target}: {} to end, {} to heal, {} orphans",
+            plan.terminate.len(),
+            plan.heals.len(),
+            plan.orphans.len()
+        );
+
+        let mut report = self.report();
+        report.orphans = plan.orphans;
+
+        // 4: end the machines, then set the slots right, each in parallel
+        let ended = join_all(
+            plan.terminate
+                .iter()
+                .map(|t| self.within(self.platform.terminate(&t.machine.instance))),
+        )
+        .await;
+        for (t, result) in plan.terminate.iter().zip(ended) {
+            match result {
+                Ok(()) => report.reaped.push(ReapOutcome {
+                    worker: t.worker.clone(),
+                    instance: t.machine.instance.clone(),
+                    reason: t.reason,
+                }),
+                Err(e) => report.failures.push(ReapFailure {
+                    target: t.machine.instance.0.clone(),
+                    message: e.to_string(),
+                }),
+            }
+        }
+
+        let healed = join_all(plan.heals.iter().map(|h| {
+            self.within(async {
+                self.repos
+                    .worker()
+                    .transition(&h.worker, h.generation, h.from, h.to, self.now)
+                    .await
+                    .map_err(DomainError::from)
+            })
+        }))
+        .await;
+        for (h, result) in plan.heals.into_iter().zip(healed) {
+            match result {
+                Ok(true) => report.healed.push(h),
+                // somebody got there first: left alone
+                Ok(false) => {}
+                Err(e) => report.failures.push(ReapFailure {
+                    target: h.worker.0,
+                    message: e.to_string(),
+                }),
+            }
+        }
+
+        // 5: tell, if there is something to tell; a failure to tell is only logged
+        if !report.is_quiet() {
+            let limit = self.budget.notify_call(self.deadline);
+            let sent =
+                tokio::time::timeout(limit, self.clients.notification().notify(&report.message()))
+                    .await;
+            match sent {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => tracing::warn!("reaper: the report was not sent: {e}"),
+                Err(_) => tracing::warn!("reaper: the report was not sent: timed out"),
+            }
+        }
+
+        Ok(ReapResponse {
+            reaped: report
+                .reaped
+                .into_iter()
+                .map(|r| ReapedWorker {
+                    worker: r.worker,
+                    instance: r.instance,
+                    reason: r.reason,
+                })
+                .collect(),
+            healed: report
+                .healed
+                .into_iter()
+                .map(|h| HealedWorker {
+                    worker: h.worker,
+                    why: h.why,
+                })
+                .collect(),
+            orphans: report.orphans.into_iter().map(|o| o.instance).collect(),
+            failures: report.failures.into_iter().map(|f| f.target).collect(),
+        })
     }
 }
 

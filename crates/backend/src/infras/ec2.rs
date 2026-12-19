@@ -251,7 +251,8 @@ impl PlapEc2 {
 
 impl ComputeClient for PlapEc2 {
     async fn list_all(&self) -> Result<Vec<ComputeInstance>, DomainError> {
-        todo!("ec2: POST /compute/list-all, signed like the others; plap-ec2 describes the region without the managed-tag filter (nodes/ec2: a route to add) and keeps what is not terminated")
+        let out: ListOut = self.call("/compute/list-all", None).await?;
+        Ok(out.instances.into_iter().map(Into::into).collect())
     }
 
     async fn list(&self) -> Result<Vec<ComputeInstance>, DomainError> {

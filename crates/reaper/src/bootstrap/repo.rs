@@ -3,6 +3,7 @@ use std::sync::Arc;
 use aws_config::SdkConfig;
 use backend::{
     application::ports::repository::container::HasWorker,
+    constant::ddb::DDBTable,
     infras::repos::dynamo::worker::DDBWorkerRepository,
 };
 use pkg::enums::stage::Stage;
@@ -12,12 +13,15 @@ pub struct ReaperRepos {
 }
 
 impl ReaperRepos {
-    pub fn arc(_config: &SdkConfig, _stage: Stage) -> Arc<Self> {
-        todo!("reaper: Arc::new(Self::new(..))")
+    pub fn arc(config: &SdkConfig, stage: Stage) -> Arc<Self> {
+        Arc::new(Self::new(config, stage))
     }
 
-    pub fn new(_config: &SdkConfig, _stage: Stage) -> Self {
-        todo!("reaper: DDBWorkerRepository on the workers table (DDBTable::Workers)")
+    pub fn new(config: &SdkConfig, stage: Stage) -> Self {
+        let client = aws_sdk_dynamodb::Client::new(config);
+        Self {
+            worker: DDBWorkerRepository::new(client, DDBTable::Workers.table_name(stage)),
+        }
     }
 }
 

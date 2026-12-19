@@ -23,7 +23,11 @@ displayable!(Generation);
 impl Generation {
     /// the one after this
     pub fn next(self) -> Generation {
-        todo!("unit: one more; a number that cannot grow further is an error, not a wrap")
+        Generation(
+            self.0
+                .checked_add(1)
+                .expect("generation overflow: a slot cannot be claimed any further"),
+        )
     }
 }
 

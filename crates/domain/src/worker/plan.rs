@@ -70,13 +70,67 @@ pub struct ReapPlan {
 /// A machine that is ended is still active until the platform says it is terminated, so its slot
 /// is not healed in the same run: the next one does it.
 pub fn plan(
-    _platform: Platform,
-    _workers: &[Worker],
-    _active: &[ActiveWorker],
-    _now: Timestamp,
-    _grace: Second,
+    platform: Platform,
+    workers: &[Worker],
+    active: &[ActiveWorker],
+    now: Timestamp,
+    grace: Second,
 ) -> ReapPlan {
-    todo!("plan: the two tables above")
+    let mut plan = ReapPlan::default();
+    // `Local` has no platform to list from, and is never touched by a run
+    let ours = |w: &&Worker| w.platform == platform && w.platform != Platform::Local;
+    let slot_of = |m: &ActiveWorker| {
+        let id = m.worker.as_ref()?;
+        workers.iter().filter(ours).find(|w| &w.id == id)
+    };
+
+    for machine in active {
+        let Some(slot) = slot_of(machine) else {
+            plan.orphans.push(machine.clone());
+            continue;
+        };
+        let terminate = |reason| Termination {
+            machine: machine.clone(),
+            worker: slot.id.clone(),
+            reason,
+        };
+        match slot.status {
+            WorkerStatus::Terminated => plan.terminate.push(terminate(ReapReason::Unclaimed)),
+            WorkerStatus::Starting | WorkerStatus::Active => {
+                if let Some(reason) = slot.reap_verdict(now, machine.paused) {
+                    plan.terminate.push(terminate(reason));
+                } else if slot.status == WorkerStatus::Starting {
+                    plan.heals.push(Heal {
+                        worker: slot.id.clone(),
+                        generation: slot.generation,
+                        from: WorkerStatus::Starting,
+                        to: WorkerStatus::Active,
+                        why: HealReason::Confirmed,
+                    });
+                }
+            }
+        }
+    }
+
+    for slot in workers.iter().filter(ours) {
+        let has_machine = active.iter().any(|m| m.worker.as_ref() == Some(&slot.id));
+        if has_machine || now.0 - slot.status_since.0 <= grace.0 {
+            continue;
+        }
+        let why = match slot.status {
+            WorkerStatus::Terminated => continue,
+            WorkerStatus::Starting => HealReason::LaunchFailed,
+            WorkerStatus::Active => HealReason::MachineGone,
+        };
+        plan.heals.push(Heal {
+            worker: slot.id.clone(),
+            generation: slot.generation,
+            from: slot.status,
+            to: WorkerStatus::Terminated,
+            why,
+        });
+    }
+    plan
 }
 
 #[cfg(test)]

@@ -60,7 +60,10 @@ impl Context {
 
     /// the worker, if it is one. A user is not.
     pub fn worker(&self) -> Option<&WorkerId> {
-        todo!("ctx: the worker of a Worker context, None for a user or a guest")
+        match &self.auth {
+            CtxAuth::Worker(claims) => Some(&claims.worker),
+            CtxAuth::Authorized(_) | CtxAuth::Guest => None,
+        }
     }
 
     pub fn trace_id(&self) -> &TraceId {

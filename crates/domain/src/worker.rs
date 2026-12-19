@@ -8,6 +8,8 @@ use pkg::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::user::DEFAULT_ATTRIBUTION_TTL;
+
 pub mod plan;
 
 /// how long a worker's machine may run, from launch, when the worker has no `maximum_lifetime`
@@ -83,28 +85,33 @@ pub struct Worker {
 
 impl Worker {
     pub fn attribution_ttl(&self) -> Second {
-        todo!("worker: attribution_ttl.unwrap_or(DEFAULT_ATTRIBUTION_TTL)")
+        self.attribution_ttl.unwrap_or(DEFAULT_ATTRIBUTION_TTL)
     }
 
     pub fn maximum_lifetime(&self) -> Second {
-        todo!("worker: maximum_lifetime.unwrap_or(DEFAULT_MAXIMUM_LIFETIME)")
+        self.maximum_lifetime.unwrap_or(DEFAULT_MAXIMUM_LIFETIME)
     }
 
     pub fn inactivity_tolerance(&self) -> Second {
-        todo!("worker: inactivity_tolerance.unwrap_or(DEFAULT_INACTIVITY_TOLERANCE)")
+        self
+            .inactivity_tolerance
+            .unwrap_or(DEFAULT_INACTIVITY_TOLERANCE)
     }
 
     /// Whether a spawn may claim it: `Terminated`, and not `Local`.
     pub fn is_free(&self) -> bool {
-        todo!("worker: Terminated and not Local")
+        self.status == WorkerStatus::Terminated && self.platform != Platform::Local
     }
 
     /// Whether this token opens this worker. For the machines we spawn: the generation is the
     /// one in the row, and the slot is `Starting` or `Active` (a `Terminated` slot refuses, which
     /// is how the end of a machine takes its token away). For `Local`: the generation only, so it
     /// is revoked by changing the generation, by hand.
-    pub fn accepts(&self, _claims: &WorkerClaims) -> bool {
-        todo!("worker: id and generation match; status Starting or Active unless Local")
+    pub fn accepts(&self, claims: &WorkerClaims) -> bool {
+        if claims.worker != self.id || claims.generation != self.generation {
+            return false;
+        }
+        self.platform == Platform::Local || self.status != WorkerStatus::Terminated
     }
 
     /// Whether its machine has to go at `now`, and why. Pure: the reaper decides with this and
@@ -117,8 +124,15 @@ impl Worker {
     ///
     /// When both reasons hold, the lifetime is the one given. Strictly over a limit, so exactly on
     /// it is still allowed.
-    pub fn reap_verdict(&self, _now: Timestamp, _paused: bool) -> Option<ReapReason> {
-        todo!("worker: lifetime first, then inactivity unless paused")
+    pub fn reap_verdict(&self, now: Timestamp, paused: bool) -> Option<ReapReason> {
+        if now.0 - self.spawned_at.0 > self.maximum_lifetime().0 {
+            return Some(ReapReason::LifetimeExceeded);
+        }
+        let last_seen = self.last_activity.unwrap_or(self.spawned_at);
+        if !paused && now.0 - last_seen.0 > self.inactivity_tolerance().0 {
+            return Some(ReapReason::Inactive);
+        }
+        None
     }
 }
 
@@ -177,12 +191,34 @@ pub struct ReapReport {
 impl ReapReport {
     /// Nothing to say: no Discord message is sent for it.
     pub fn is_quiet(&self) -> bool {
-        todo!("worker: reaped, healed, orphans and failures all empty")
+        self.reaped.is_empty()
+            && self.healed.is_empty()
+            && self.orphans.is_empty()
+            && self.failures.is_empty()
     }
 
     /// The message for Discord.
     pub fn message(&self) -> String {
-        todo!("worker: one line per reaped, healed, orphan and failure")
+        let mut lines = vec![format!("reaper [{}]", self.platform)];
+        for r in &self.reaped {
+            lines.push(format!(
+                "reaped {} (worker {}): {:?}",
+                r.instance.0, r.worker.0, r.reason
+            ));
+        }
+        for h in &self.healed {
+            lines.push(format!(
+                "healed slot {}: {} -> {} ({:?})",
+                h.worker.0, h.from, h.to, h.why
+            ));
+        }
+        for o in &self.orphans {
+            lines.push(format!("orphan {} (not ours to end)", o.instance.0));
+        }
+        for f in &self.failures {
+            lines.push(format!("failed {}: {}", f.target, f.message));
+        }
+        lines.join("\n")
     }
 }
 
