@@ -19,11 +19,11 @@ const app = (name, target, options = {}) => ({
 module.exports = {
   apps: [
     app("dynamo", "dynamo"),
-    app("api", built ? "start-api" : "watch-api"),
-    app("worker-trusted", built ? "start-trusted" : "watch-trusted"),
+    app("api", built ? "api-start" : "api-watch"),
+    app("worker-trusted", built ? "trusted-start" : "trusted-watch"),
     // trunk's file watcher sometimes panics right after a build (notify-debouncer-full),
     // so this one comes back by itself, a few seconds later and a few times at most.
-    app("frontend", built ? "start-frontend" : "frontend-serve", {
+    app("frontend", built ? "frontend-start" : "frontend-serve", {
       autorestart: true,
       restart_delay: 3000,
       max_restarts: 10,

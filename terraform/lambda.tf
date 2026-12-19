@@ -82,7 +82,8 @@ resource "aws_lambda_function" "cron" {
 }
 
 # crates/reaper: ends the machines of the workers that outlived their lifetime or went quiet.
-# One function, two schedules (eventbridge.tf): ec2 at :00, dash at :05, every ten minutes.
+# One function, one schedule per platform (eventbridge.tf): ec2 at :00 every ten minutes; dash
+# (at :05) is not scheduled until it is implemented.
 resource "aws_lambda_function" "reaper" {
   function_name = "${var.service_name}-${var.stage}-reaper"
   role          = aws_iam_role.reaper.arn

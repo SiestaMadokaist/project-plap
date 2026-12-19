@@ -11,12 +11,12 @@ FRONTEND_BUCKET          = $(shell cd terraform && terraform output -raw fronten
 FRONTEND_DISTRIBUTION_ID = $(shell cd terraform && terraform output -raw frontend_distribution_id 2>/dev/null)
 API_URL                  = $(shell cd terraform && terraform output -raw api_url 2>/dev/null)
 
-.PHONY: all fullcheck ci-build ci-lint ci-test ci-typos ci-frontend verify check lint fmt test typos build package plan deploy deploy-trusted run run-api watch-api \
-        invoke-api invoke-ws invoke-cron tf-init clean \
-        build-external build-api package-api deploy-api build-ws package-ws deploy-ws \
-        test-ec2 build-ec2 package-ec2 deploy-ec2 watch-trusted frontend-serve frontend-build frontend-deploy \
+.PHONY: all fullcheck ci-build ci-lint ci-test ci-typos ci-frontend verify check lint fmt test typos build package plan deploy trusted-deploy run api-run api-watch \
+        api-invoke ws-invoke cron-invoke tf-init clean \
+        external-build api-build api-package api-deploy ws-build ws-package ws-deploy \
+        ec2-test ec2-build ec2-package ec2-deploy trusted-watch trusted-build reaper-build reaper-package reaper-deploy frontend-serve frontend-build frontend-deploy \
         coverage coverage-summary coverage-lcov dynamo dynamo-tables pm2 pm2-stop \
-        pm2build build-local start-api start-trusted start-frontend
+        pm2build local-build api-start trusted-start frontend-start
 
 all: verify build
 
@@ -50,11 +50,11 @@ ci-build:
 	cargo check --all-targets
 
 ci-lint:
-	cargo clippy --workspace --all-targets
+	cargo clippy --workspace --all-targets --features backend/datatransfer
 
 # frontend is wasm-only: ci-frontend checks it
 ci-test:
-	cargo test --workspace --exclude frontend
+	cargo test --workspace --exclude frontend --features backend/datatransfer
 
 ci-typos:
 	typos
@@ -104,7 +104,7 @@ build:
 # Each function ships its own dotenv at the zip root, loaded via ENV_PATH (see lambda.tf).
 # api needs the auth/storage vars in envs/.env.api, ws runs on envs/.env.ws, cron on envs/.env.production,
 # reaper on envs/.env.reaper.
-package: build package-ec2
+package: build ec2-package
 	mkdir -p $(DIST_DIR)
 	@for fn in $(FUNCTIONS); do \
 		case $$fn in api) env=$(ENV_DIR)/.env.api ;; ws) env=$(ENV_DIR)/.env.ws ;; reaper) env=$(ENV_DIR)/.env.reaper ;; *) env=$(ENV_DIR)/.env.production ;; esac; \
@@ -115,17 +115,17 @@ package: build package-ec2
 
 # --- deploy just the api function (skips ws/cron, still WIP) ---
 
-build-api:
+api-build:
 	cargo lambda build -p backend --release --arm64 $(FEATURES) --bin api
 
-package-api: build-api
+api-package: api-build
 	mkdir -p $(DIST_DIR)
 	@echo "unzipped size api: $$(du -h target/lambda/api/bootstrap | cut -f1)"
 	rm -f $(DIST_DIR)/api.zip
 	zip -j $(DIST_DIR)/api.zip target/lambda/api/bootstrap $(ENV_DIR)/.env.api
 
 # for now deprecated because the migration from direct aws lambda logic to axum-server
-deploy-api: package-api
+api-deploy: api-package
 	cd terraform && terraform apply -target=aws_lambda_function.api -auto-approve $(TF_VARS)
 
 # --- deploy the GPU box's worker: build it and put it where the box downloads it from at boot ---
@@ -137,27 +137,29 @@ TRUSTED_S3 ?= s3://virginia-ramadoka/comfyui/setup/worker-trusted
 TRUSTED_ENV ?= $(ENV_DIR)/.env.trusted.remote
 TRUSTED_ENV_S3 ?= s3://virginia-ramadoka/comfyui/setup/worker-trusted.env
 
-deploy-trusted:
+trusted-build:
 	cargo build --release --config 'profile.release.strip=true' -p backend --features datatransfer --bin worker-trusted
+
+trusted-deploy: trusted-build
 	aws s3 cp target/release/worker-trusted $(TRUSTED_S3)
 	aws s3 cp $(TRUSTED_ENV) $(TRUSTED_ENV_S3)
 
 # --- deploy the websocket: its function, table, domain, and both roles' access to them ---
-# The api needs `make deploy-api` too: that is what gives it the code that pushes, and
+# The api needs `make api-deploy` too: that is what gives it the code that pushes, and
 # WS_MANAGEMENT_ENDPOINT.
 
-build-ws:
+ws-build:
 	cargo lambda build -p backend --release --arm64 $(FEATURES) --bin ws
 
 # ws reads envs/.env.ws (see lambda.tf); it needs the api's AUTH_SECRET in there
-package-ws: build-ws
+ws-package: ws-build
 	mkdir -p $(DIST_DIR)
 	@echo "unzipped size ws: $$(du -h target/lambda/ws/bootstrap | cut -f1)"
 	rm -f $(DIST_DIR)/ws.zip
 	zip -j $(DIST_DIR)/ws.zip target/lambda/ws/bootstrap $(ENV_DIR)/.env.ws
 
 # no -auto-approve: it changes IAM and tables, so read the plan first
-deploy-ws: package-ws
+ws-deploy: ws-package
 	cd terraform && terraform apply $(TF_VARS) \
 		-target=aws_dynamodb_table.ws_connections \
 		-target=aws_lambda_function.ws \
@@ -169,23 +171,52 @@ deploy-ws: package-ws
 		-target=aws_route53_record.ws_a \
 		-target=aws_route53_record.ws_aaaa
 
+# --- deploy the reaper: ends the machines of workers past their lifetime or gone quiet ---
+# crates/reaper, one lambda; its schedules are in terraform/eventbridge.tf (ec2 only for now:
+# dash is not implemented). It reads the workers table, so that goes first. It runs on
+# envs/.env.reaper (see the `package` target).
+
+reaper-build:
+	cargo lambda build -p reaper --release --arm64 $(FEATURES)
+
+reaper-package: reaper-build
+	mkdir -p $(DIST_DIR)
+	@echo "unzipped size reaper: $$(du -h target/lambda/reaper/bootstrap | cut -f1)"
+	rm -f $(DIST_DIR)/reaper.zip
+	zip -j $(DIST_DIR)/reaper.zip target/lambda/reaper/bootstrap $(ENV_DIR)/.env.reaper
+
+# no -auto-approve: it changes IAM and a table, so read the plan first. The slot rows are made
+# by hand afterwards (planning/worker-split.md, step 2).
+reaper-deploy: reaper-package
+	cd terraform && terraform apply $(TF_VARS) \
+		-target=aws_dynamodb_table.workers \
+		-target=aws_cloudwatch_log_group.reaper \
+		-target=aws_iam_role.reaper \
+		-target=aws_iam_role_policy_attachment.reaper_basic_execution \
+		-target=aws_iam_role_policy.reaper \
+		-target=aws_lambda_function.reaper \
+		-target=aws_lambda_function_event_invoke_config.reaper \
+		-target=aws_cloudwatch_event_rule.reaper \
+		-target=aws_cloudwatch_event_target.reaper \
+		-target=aws_lambda_permission.reaper
+
 # --- ec2 control plane (nodes/ec2, node + typescript) ---
 # Bundled by esbuild into one file: the lambda runtime already has the aws sdk.
 # envs/.env.ec2 goes into the zip next to it (SENTRY_DSN, see nodes/ec2/src/env.ts).
-test-ec2:
+ec2-test:
 	cd nodes/ec2 && npm ci --no-audit --no-fund && npm run typecheck && npm test
 
-build-ec2:
+ec2-build:
 	cd nodes/ec2 && npm ci --no-audit --no-fund && npm run build
 
-package-ec2: build-ec2
+ec2-package: ec2-build
 	mkdir -p $(DIST_DIR)
 	rm -f $(DIST_DIR)/ec2.zip
 	zip -j $(DIST_DIR)/ec2.zip nodes/ec2/build/index.js $(ENV_DIR)/.env.ec2
 
 # no -auto-approve: it changes IAM, a certificate and dns, so read the plan first. Needs
 # ec2_instance_types (a gitignored terraform/terraform.tfvars), see variables.tf.
-deploy-ec2: package-ec2
+ec2-deploy: ec2-package
 	cd terraform && terraform apply $(TF_VARS) \
 		-target=aws_lambda_function.ec2 \
 		-target=aws_iam_role_policy.ec2 \
@@ -197,12 +228,12 @@ deploy-ec2: package-ec2
 		-target=aws_route53_record.ec2_aaaa
 
 # --- external worker: a plain binary for the GPU machine, uploaded to S3 by hand ---
-# Built for this machine's OS/arch (use `make build-external EXTERNAL_TARGET=<triple>` to
+# Built for this machine's OS/arch (use `make external-build EXTERNAL_TARGET=<triple>` to
 # cross-build, the target must be installed: `rustup target add <triple>`).
 
 EXTERNAL_TARGET ?=
 
-build-external:
+external-build:
 	cargo build -p backend --bin worker-external --release $(if $(EXTERNAL_TARGET),--target $(EXTERNAL_TARGET))
 	mkdir -p $(DIST_DIR)
 	cp target/$(if $(EXTERNAL_TARGET),$(EXTERNAL_TARGET)/)release/worker-external $(DIST_DIR)/worker-external
@@ -251,20 +282,20 @@ dynamo:
 dynamo-tables:
 	cd terraform/local && terraform init && terraform apply
 
-run-api:
+api-run:
 	ENV_PATH=$(ENV_DIR)/.env.api.localhost cargo run -p backend --bin api
 
-# same as run-api, but rebuilds and restarts on source changes (requires: cargo install cargo-watch)
-watch-api:
+# same as api-run, but rebuilds and restarts on source changes (requires: cargo install cargo-watch)
+api-watch:
 	ENV_PATH=$(ENV_DIR)/.env.api.localhost cargo watch -w crates -w Cargo.toml -x 'run -p backend --bin api'
 
-watch-trusted:
+trusted-watch:
 	ENV_PATH=$(ENV_DIR)/.env.trusted cargo watch -w crates -w Cargo.toml -x 'run -p backend --features datatransfer --bin worker-trusted'
 
-watch-external:
+external-watch:
 	ENV_PATH=$(ENV_DIR)/.env.external cargo watch -w crates -w Cargo.toml -x 'run -p backend --bin worker-external'
 
-# dynamo + watch-api + watch-trusted + frontend-serve in the background (requires: npm i -g pm2).
+# dynamo + api-watch + trusted-watch + frontend-serve in the background (requires: npm i -g pm2).
 # Safe to re-run: it restarts them. Follow output with `pm2 logs`.
 # (deletes them first: pm2 would otherwise keep the commands `pm2build` started them with)
 pm2:
@@ -277,40 +308,40 @@ PM2_FRONTEND_DIST := $(CURDIR)/target/pm2-frontend/dist
 # trunk serve always watches something: point it at a folder nothing writes to
 PM2_FRONTEND_IDLE := $(CURDIR)/target/pm2-frontend/idle
 
-pm2build: build-local
+pm2build: local-build
 	-pm2 delete ecosystem.config.cjs >/dev/null 2>&1
 	PM2_BUILT=1 pm2 start ecosystem.config.cjs
 
-build-local:
+local-build:
 	cargo build -p backend --bin api
 	cargo build -p backend --features datatransfer --bin worker-trusted
 	mkdir -p $(PM2_FRONTEND_IDLE)
 	$(FRONTEND_ENV) cd crates/frontend && trunk build --dist $(PM2_FRONTEND_DIST)
 
 # what `pm2build` has pm2 run: no building here (the frontend only re-checks its build)
-start-api:
+api-start:
 	ENV_PATH=$(ENV_DIR)/.env.api.localhost ./target/debug/api
 
-start-trusted:
+trusted-start:
 	ENV_PATH=$(ENV_DIR)/.env.trusted ./target/debug/worker-trusted
 
-start-frontend:
+frontend-start:
 	$(FRONTEND_ENV) cd crates/frontend && trunk serve --dist $(PM2_FRONTEND_DIST) --watch $(PM2_FRONTEND_IDLE) --no-autoreload true
 
 # stops what `pm2` or `pm2build` started; leaves the dynamodb-local container running
 pm2-stop:
 	pm2 delete ecosystem.config.cjs
 
-# invoke-api:
+# api-invoke:
 # 	@cargo lambda invoke api --invoke-address 127.0.0.1 --data-file /tmp/api.json
 
-# invoke-ws:
+# ws-invoke:
 # 	@cargo lambda invoke ws --invoke-address 127.0.0.1 --data-file events/ws.json
 
-run-cron:
+cron-run:
 	cargo lambda watch --invoke-address 127.0.0.1 --env-file $(ENV_DIR)/.env.cron
 
-# invoke-cron:
+# cron-invoke:
 # 	@cargo lambda invoke cron --invoke-address 127.0.0.1 --data-file events/cron.json
 
 # --- terraform ---

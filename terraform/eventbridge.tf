@@ -38,8 +38,8 @@ resource "aws_lambda_permission" "cron" {
   source_arn    = aws_cloudwatch_event_rule.cron[each.key].arn
 }
 
-# crates/reaper: the same function for each platform, five minutes apart, so each platform is
-# looked at every ten minutes and the two never run together. `rate()` can't be aligned to the
+# crates/reaper: the same function for each platform, five minutes apart (once dash is on), so each
+# platform is looked at every ten minutes and the two never run together. `rate()` can't be aligned to the
 # clock; `cron()` can.
 locals {
   reaper_schedules = {
@@ -48,11 +48,14 @@ locals {
       description = "Reap idle or overdue EC2 workers at :00, :10, ..."
       input       = jsonencode({ platform = "ec2" })
     }
-    dash = {
-      schedule    = "cron(5/10 * * * ? *)"
-      description = "Reap idle or overdue dash workers at :05, :15, ..."
-      input       = jsonencode({ platform = "dash" })
-    }
+    # dash is not implemented yet (its client, platform and the reaper's dash arm are todo!/refused),
+    # so it is not scheduled: a run would only fail. Uncomment when `rg 'todo!\("(dash|platforms)'`
+    # is empty and the reaper's handler runs it.
+    # dash = {
+    #   schedule    = "cron(5/10 * * * ? *)"
+    #   description = "Reap idle or overdue dash workers at :05, :15, ..."
+    #   input       = jsonencode({ platform = "dash" })
+    # }
   }
 }
 

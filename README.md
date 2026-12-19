@@ -59,14 +59,14 @@ make package      # build + zip into dist/
 make plan         # package + terraform plan
 make deploy       # package + terraform apply
 
-make build-api    # build/package/deploy just api, skipping ws/cron (still WIP path)
-make package-api
-make deploy-api
+make api-build    # build/package/deploy just api, skipping ws/cron (still WIP path)
+make api-package
+make api-deploy
 
-make run-api      # axum server for api on http://localhost:3000 (BIND_ADDR to change; IS_LAMBDA=true serves api gateway events instead, set in the deployed `envs/.env.api`)
-make invoke-api   # invoke api locally with /tmp/api.json
-make invoke-ws    # invoke ws locally with events/ws.json
-make invoke-cron  # invoke cron locally with events/cron.json
+make api-run      # axum server for api on http://localhost:3000 (BIND_ADDR to change; IS_LAMBDA=true serves api gateway events instead, set in the deployed `envs/.env.api`)
+make api-invoke   # invoke api locally with /tmp/api.json
+make ws-invoke    # invoke ws locally with events/ws.json
+make cron-invoke  # invoke cron locally with events/cron.json
 
 make clean        # remove build artifacts and dist/
 ```
@@ -119,7 +119,7 @@ Tells a user's browser that a file is on its way into their folder.
 - On every signed upload (`/hq/upload/presign` and `.../attributed`) the API sends everyone in that user's room `{"msg": "newFile", "type": "video" | "image", "public_url": "..."}`. The file may not be uploaded yet.
 - Clients send nothing that is acted on. API Gateway closes idle sockets after 10 minutes and any socket after 2 hours: ping, and reconnect.
 - The API pushes through API Gateway's management API, authorized by IAM. Connections are kept in `<stage>-ws_connections` and get nothing after their token expires.
-- `make deploy-ws` and `make deploy-api`. `envs/.env.ws` needs the API's `AUTH_SECRET` (and `AUTH_MIN_IAT` if the API sets it). Without `WS_MANAGEMENT_ENDPOINT` (local runs) nothing is pushed.
+- `make ws-deploy` and `make api-deploy`. `envs/.env.ws` needs the API's `AUTH_SECRET` (and `AUTH_MIN_IAT` if the API sets it). Without `WS_MANAGEMENT_ENDPOINT` (local runs) nothing is pushed.
 
 ## Trusted worker
 
@@ -137,7 +137,7 @@ Tells a user's browser that a file is on its way into their folder.
 - A rejected, failed or interrupted prompt fails its command. If ComfyUI or DynamoDB is unreachable, the command stays queued.
 - Generated files stay in ComfyUI's output folder; the worker doesn't upload them.
 - Copies models from / to S3 using the `datatransfer` feature described above.
-- Reads `envs/.env.trusted`. `make watch-trusted` (also part of `make pm2`) rebuilds and restarts it on source changes.
+- Reads `envs/.env.trusted`. `make trusted-watch` (also part of `make pm2`) rebuilds and restarts it on source changes.
 
 ## External worker
 
@@ -149,7 +149,7 @@ Tells a user's browser that a file is on its way into their folder.
 - Logs in with the wallet (`/users/challenge`, `/users/login`), asks `/hq/upload/presign`, then `PUT`s the file with the headers the API signed. It refuses to upload unless `x-amz-acl: public-read` is among them, so every upload is public.
 - Failed uploads retry up to 5 times; an expired session logs in again.
 - A file named after an API proof (see the generate endpoint above) is uploaded into the folder of the user it names; any other file, or one whose proof the API refuses, goes into the worker's own folder.
-- Env (`envs/.env.external`): `PLAP_API_BASE`, `WATCH_DIR`, `WALLET_PRIVKEY` (use a throwaway wallet), optional `UPLOAD_PREFIX` (default `outputs`), `STABLE_SECONDS`. `make watch-external` runs it.
+- Env (`envs/.env.external`): `PLAP_API_BASE`, `WATCH_DIR`, `WALLET_PRIVKEY` (use a throwaway wallet), optional `UPLOAD_PREFIX` (default `outputs`), `STABLE_SECONDS`. `make external-watch` runs it.
 - The output bucket must have ACLs enabled (not "bucket owner enforced") for `public-read` to work.
 
 ## Trying the API with Bruno
@@ -171,7 +171,7 @@ Bodies are examples built from the payload types in `crates/dto`; edit them to t
 ```bash
 make dynamo       # start the dynamodb-local container (+ dynamodb-admin)
 make dynamo-tables  # first time only: create the development-* tables (terraform/local)
-make run-api      # axum server on http://localhost:3000 (ENV_PATH=.env.api.localhost)
+make api-run      # axum server on http://localhost:3000 (ENV_PATH=.env.api.localhost)
 ```
 
 Then select the **local** environment in Bruno. It defines `baseUrl` (`http://localhost:3000`) and `token`. Authorized requests send `Authorization: Bearer {{token}}`.
@@ -269,7 +269,7 @@ An instance is `{id, state, type, publicIp, privateIp, name, spot, launchedAt}`.
 
   An empty body hashes the empty string. The route, the body and the time are in it, so a signature fits one call only, and is refused when the time is more than 60 seconds off.
 - There is no `x-address`: the signer's address is recovered from the signature and looked up by the table's `address` index. No signature, or a bad or old one, is 401; a wallet that isn't a user with role `api` or `worker` is 403.
-- What is found is remembered for a day in the Lambda's memory, as `<address>:<role>`; a refusal is never remembered. So a role taken away still works until the day ends or the Lambda is redeployed (`make deploy-ec2`), and a grant works at once. A recycled Lambda starts with an empty memory.
+- What is found is remembered for a day in the Lambda's memory, as `<address>:<role>`; a refusal is never remembered. So a role taken away still works until the day ends or the Lambda is redeployed (`make ec2-deploy`), and a grant works at once. A recycled Lambda starts with an empty memory.
 - It is replayable for the minute the time allows, by someone who could read the request: TLS covers that.
 
 **plap-api's side.** `crates/backend/src/infras/ec2.rs` (`PlapEc2`, behind the `ComputeClient` port, `HasCompute`) signs every call with the api's own wallet. Three variables in `envs/.env.api`, all or none (one without the others stops the api at start):
@@ -295,5 +295,5 @@ The caller never sends where to launch from or its own address. A spawn launches
 **The rest**
 - The whitelist opens every tcp and udp port to that ip (a single address, never a range), and revokes the rules it made earlier for another address of the same family (it marks its own rules, and never touches others).
 - All configuration is read in `nodes/ec2/src/env.ts` (`ENV`), nothing else touches `process.env`; terraform sets it (`STAGE`, `EC2_REGION`, `DNS_NAME`, `HOSTED_ZONE_ID`, `SECURITY_GROUP`, `TAG_KEY`, `IAM_INSTANCE_PROFILE`, `INSTANCE_TYPES`, `MAX_INSTANCES`).
-- `make test-ec2` runs the typecheck and tests; `make deploy-ec2` builds, packages and applies the targeted plan. Put `ec2_instance_types` (and `ec2_max_instances`) in a gitignored `terraform/terraform.tfvars`.
+- `make ec2-test` runs the typecheck and tests; `make ec2-deploy` builds, packages and applies the targeted plan. Put `ec2_instance_types` (and `ec2_max_instances`) in a gitignored `terraform/terraform.tfvars`.
 - Not ported from `project-ramadoka`: billing, model downloads, the queued (delayed) stop, the launch userscript (use the launch template's user data) and the persistent spot request workflow (terminate is enough for one-time spot).

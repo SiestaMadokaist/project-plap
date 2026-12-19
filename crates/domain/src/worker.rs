@@ -12,7 +12,8 @@ use crate::user::DEFAULT_ATTRIBUTION_TTL;
 
 pub mod plan;
 
-/// how long a worker's machine may run, from launch, when the worker has no `maximum_lifetime`
+/// how long a worker's machine may run, counted from the slot's `spawned_at` (not from the
+/// platform's launch time), when the worker has no `maximum_lifetime`
 pub const DEFAULT_MAXIMUM_LIFETIME: Second = Second(10_800);
 /// how long a worker's machine may go without an upload, when the worker has no `inactivity_tolerance`
 pub const DEFAULT_INACTIVITY_TOLERANCE: Second = Second(1_800);
