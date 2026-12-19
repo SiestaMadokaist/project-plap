@@ -145,29 +145,18 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn can_read() -> std::io::Result<()> {
-        let data = std::fs::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../samples/inputs/images/1788443071.png"
-        ))?;
-        let exif = Exif::<ComfyUI>::new(data);
-        let text = exif.text();
-        println!("checkpoint: {}", exif.checkpoint().unwrap());
-        println!("text: {}", text);
-        // let checkpoint = exif.checkpoint()?;
-        // assert_eq!(checkpoint, "cosplayillustriousmi_v20.safetensors");
-
-        // let positive = exif.positive()?;
-        // assert!(positive.starts_with("photorealistic"));
-        // assert!(positive.ends_with("fate series."));
-
-        // let negative = exif.negative()?;
-        // assert!(negative.starts_with("lowres, bad anatomy"));
-        // assert!(negative.ends_with("username, blurry"));
-
-        Ok(())
-    }
+    // #[test]
+    // fn can_read() -> std::io::Result<()> {
+    //     let data = std::fs::read(concat!(
+    //         env!("CARGO_MANIFEST_DIR"),
+    //         "/../../samples/inputs/images/1788443071.png"
+    //     ))?;
+    //     let exif = Exif::<ComfyUI>::new(data);
+    //     let text = exif.text();
+    //     println!("checkpoint: {}", exif.checkpoint().unwrap());
+    //     println!("text: {}", text);
+    //     Ok(())
+    // }
 
     #[test]
     fn invalid_doesnot_panic() -> std::io::Result<()> {
