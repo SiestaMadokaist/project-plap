@@ -2,30 +2,43 @@ use domain::{ctx::Context, errors::DomainError};
 use dto::resources::presets::{ReadPresetPayload, ReadPresetResponse};
 use pkg::trait_repos;
 
-use crate::application::ports::{repository::container::HasPreset, usecase::UsecaseAPI};
+use crate::application::ports::{
+    repository::{container::HasPreset, preset::PresetRepository},
+    usecase::UsecaseAPI,
+};
 
 trait_repos!(PresetReadRepo, HasPreset);
 
 /// One of the logged-in user's presets. One that isn't there is `NotFound`; a guest is
 /// `NotAllowed`.
 pub struct PresetReadSvc<'a, R: PresetReadRepo> {
-    #[allow(dead_code)] // skeleton: nothing reads the fields until exec is written
     repos: &'a R,
-    #[allow(dead_code)]
     ctx: &'a Context,
-    #[allow(dead_code)]
     payload: ReadPresetPayload,
 }
 
 impl<'a, R: PresetReadRepo> PresetReadSvc<'a, R> {
-    pub fn new(_repos: &'a R, _ctx: &'a Context, _payload: ReadPresetPayload) -> Self {
-        todo!("presets: keep them")
+    pub fn new(repos: &'a R, ctx: &'a Context, payload: ReadPresetPayload) -> Self {
+        Self {
+            repos,
+            ctx,
+            payload,
+        }
     }
 }
 
 impl<R: PresetReadRepo> UsecaseAPI<ReadPresetResponse> for PresetReadSvc<'_, R> {
     async fn exec(&self) -> Result<ReadPresetResponse, DomainError> {
-        todo!("presets: auth or NotAllowed, repo.get(&auth.username, &name)")
+        let auth = self
+            .ctx
+            .auth()
+            .ok_or(DomainError::NotAllowed("unauthorized".into()))?;
+        let preset = self
+            .repos
+            .preset()
+            .get(&auth.username, &self.payload.0)
+            .await?;
+        Ok(ReadPresetResponse(preset))
     }
 }
 
@@ -69,7 +82,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     async fn reads_the_asked_preset_of_the_logged_in_user() {
         let mut repo = MockPresetRepository::new();
         repo.expect_get()
@@ -89,7 +101,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     async fn a_guest_reads_nothing() {
         let guest = Context::guest(trace_id());
         let result = PresetReadSvc::new(&Repos(MockPresetRepository::new()), &guest, payload())

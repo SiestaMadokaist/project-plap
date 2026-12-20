@@ -2,7 +2,10 @@ use domain::{ctx::Context, errors::DomainError};
 use dto::{resources::presets::DeletePresetPayload, response::Placeholder};
 use pkg::trait_repos;
 
-use crate::application::ports::{repository::container::HasPreset, usecase::UsecaseAPI};
+use crate::application::ports::{
+    repository::{container::HasPreset, preset::PresetRepository},
+    usecase::UsecaseAPI,
+};
 
 trait_repos!(PresetDeleteRepo, HasPreset);
 
@@ -10,23 +13,32 @@ trait_repos!(PresetDeleteRepo, HasPreset);
 /// story that was given the preset is not touched (a preset is copied onto scenes, not linked).
 /// A guest is `NotAllowed`.
 pub struct PresetDeleteSvc<'a, R: PresetDeleteRepo> {
-    #[allow(dead_code)] // skeleton: nothing reads the fields until exec is written
     repos: &'a R,
-    #[allow(dead_code)]
     ctx: &'a Context,
-    #[allow(dead_code)]
     payload: DeletePresetPayload,
 }
 
 impl<'a, R: PresetDeleteRepo> PresetDeleteSvc<'a, R> {
-    pub fn new(_repos: &'a R, _ctx: &'a Context, _payload: DeletePresetPayload) -> Self {
-        todo!("presets: keep them")
+    pub fn new(repos: &'a R, ctx: &'a Context, payload: DeletePresetPayload) -> Self {
+        Self {
+            repos,
+            ctx,
+            payload,
+        }
     }
 }
 
 impl<R: PresetDeleteRepo> UsecaseAPI<Placeholder> for PresetDeleteSvc<'_, R> {
     async fn exec(&self) -> Result<Placeholder, DomainError> {
-        todo!("presets: auth or NotAllowed, repo.delete(&auth.username, &name), Placeholder(200)")
+        let auth = self
+            .ctx
+            .auth()
+            .ok_or(DomainError::NotAllowed("unauthorized".into()))?;
+        self.repos
+            .preset()
+            .delete(&auth.username, &self.payload.0)
+            .await?;
+        Ok(Placeholder(200))
     }
 }
 
@@ -69,7 +81,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     async fn deletes_the_asked_preset_of_the_logged_in_user() {
         let mut repo = MockPresetRepository::new();
         repo.expect_delete()
@@ -83,7 +94,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     async fn a_guest_deletes_nothing() {
         let guest = Context::guest(trace_id());
         let result = PresetDeleteSvc::new(&Repos(MockPresetRepository::new()), &guest, payload())

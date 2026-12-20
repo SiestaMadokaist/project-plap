@@ -2,28 +2,34 @@ use domain::{ctx::Context, errors::DomainError};
 use dto::resources::presets::ListPresetsResponse;
 use pkg::trait_repos;
 
-use crate::application::ports::{repository::container::HasPreset, usecase::UsecaseAPI};
+use crate::application::ports::{
+    repository::{container::HasPreset, preset::PresetRepository},
+    usecase::UsecaseAPI,
+};
 
 trait_repos!(PresetListRepo, HasPreset);
 
 /// The names of the logged-in user's presets, sorted by name (the repository sorts). A guest is
 /// `NotAllowed`: the owner is the token's, never the request's.
 pub struct PresetListSvc<'a, R: PresetListRepo> {
-    #[allow(dead_code)] // skeleton: nothing reads the fields until exec is written
     repos: &'a R,
-    #[allow(dead_code)]
     ctx: &'a Context,
 }
 
 impl<'a, R: PresetListRepo> PresetListSvc<'a, R> {
-    pub fn new(_repos: &'a R, _ctx: &'a Context) -> Self {
-        todo!("presets: keep them")
+    pub fn new(repos: &'a R, ctx: &'a Context) -> Self {
+        Self { repos, ctx }
     }
 }
 
 impl<R: PresetListRepo> UsecaseAPI<ListPresetsResponse> for PresetListSvc<'_, R> {
     async fn exec(&self) -> Result<ListPresetsResponse, DomainError> {
-        todo!("presets: auth or NotAllowed, repo.list(&auth.username)")
+        let auth = self
+            .ctx
+            .auth()
+            .ok_or(DomainError::NotAllowed("unauthorized".into()))?;
+        let presets = self.repos.preset().list(&auth.username).await?;
+        Ok(ListPresetsResponse { presets })
     }
 }
 
@@ -62,7 +68,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     async fn lists_the_presets_of_the_logged_in_user() {
         let mut repo = MockPresetRepository::new();
         repo.expect_list()
@@ -79,7 +84,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     async fn a_guest_lists_nothing() {
         // a repository without expectations panics if asked
         let guest = Context::guest(trace_id());

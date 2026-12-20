@@ -49,8 +49,8 @@ pub enum AuthorizedRoute {
     TemplateDelete,
     #[serde(rename = "/story/templates/read")]
     TemplateRead,
-    // Presets: declared, not routed yet (planning/presets.md, step 4). The frontend's PresetApi
-    // writes these paths by hand, as TemplateApi does.
+    // Presets (planning/presets.md). The frontend's PresetApi writes these paths by hand, as
+    // TemplateApi does.
     #[serde(rename = "/story/presets")]
     PresetList,
     #[serde(rename = "/story/presets/read")]

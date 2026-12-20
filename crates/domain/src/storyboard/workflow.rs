@@ -65,9 +65,19 @@ impl TryFrom<String> for Theme {
         if !is_plain(&value) {
             return Err(invalid("a theme", &value));
         }
+        // `<username>/presets/` holds the presets, so a theme of that name would be listed among
+        // them, and its stories among the presets
+        if value == PRESETS_FOLDER {
+            return Err(FormatError::InvalidContent(format!(
+                "{value:?} is kept for the presets and can't be a theme"
+            )));
+        }
         Ok(Self(value))
     }
 }
+
+/// the folder of a user's presets, next to the themes (the folders of their stories)
+pub const PRESETS_FOLDER: &str = "presets";
 
 impl From<Theme> for String {
     fn from(value: Theme) -> String {
@@ -197,7 +207,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet, see planning/presets.md"]
     fn presets_is_not_a_theme() {
         assert!(Theme::try_from("presets".to_string()).is_err());
         assert!(Theme::try_from("presets-2".to_string()).is_ok());

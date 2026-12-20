@@ -12,7 +12,7 @@
 use pkg::{prompt::base::Params, types::error::FormatError};
 use serde::{Deserialize, Serialize};
 
-use crate::errors::DomainError;
+use crate::{errors::DomainError, storyboard::workflow::is_plain};
 
 /// The most LoRA changes a preset holds. A scene holds at most `inference::MAX_LORAS` of them, so
 /// a preset may name more than a scene can take (the adds on a scene that is nearly full are
@@ -27,8 +27,13 @@ pub struct PresetName(pub String);
 
 impl TryFrom<String> for PresetName {
     type Error = FormatError;
-    fn try_from(_value: String) -> Result<Self, Self::Error> {
-        todo!("presets: a plain name, by the rule of Theme (workflow::is_plain, to be made pub(crate))")
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if !is_plain(&value) {
+            return Err(FormatError::InvalidContent(format!(
+                "a preset name must be lowercase letters, digits, '_' and '-', got {value:?}"
+            )));
+        }
+        Ok(Self(value))
     }
 }
 
@@ -47,12 +52,12 @@ impl std::fmt::Display for PresetName {
 impl PresetName {
     /// `<name>.json`: the preset's file, in the owner's `presets/` folder
     pub fn file(&self) -> String {
-        todo!("presets: <name>.json")
+        format!("{}.json", self.0)
     }
 
     /// The preset a file name (not a path) is, or `None` if it isn't named like one
-    pub fn from_file(_file: &str) -> Option<Self> {
-        todo!("presets: strip .json, a valid name")
+    pub fn from_file(file: &str) -> Option<Self> {
+        Self::try_from(file.strip_suffix(".json")?.to_string()).ok()
     }
 }
 
@@ -101,14 +106,24 @@ pub enum PresetError {
 }
 
 impl std::fmt::Display for PresetError {
-    fn fmt(&self, _f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        todo!("presets: one line each, naming the file or the count")
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooManyLoras(n) => write!(
+                f,
+                "a preset holds at most {MAX_PRESET_LORAS} LoRA changes, this one has {n}"
+            ),
+            Self::DuplicateLora(name) => write!(
+                f,
+                "{name:?} is named twice: a LoRA file can be added or removed once per preset"
+            ),
+            Self::EmptyLora => write!(f, "a LoRA change needs a file name"),
+        }
     }
 }
 
 impl From<PresetError> for DomainError {
-    fn from(_e: PresetError) -> Self {
-        todo!("presets: ValidationError with the message")
+    fn from(e: PresetError) -> Self {
+        DomainError::ValidationError(e.to_string())
     }
 }
 
@@ -117,7 +132,19 @@ impl Preset {
     /// file twice. Checked when it is written; one that was stored without being checked (by
     /// hand, in S3) is read as it is and refused by `apply` only where it matters.
     pub fn validate(&self) -> Result<(), PresetError> {
-        todo!("presets: the three rules of PresetError")
+        if self.loras.len() > MAX_PRESET_LORAS {
+            return Err(PresetError::TooManyLoras(self.loras.len()));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for change in &self.loras {
+            if change.name.is_empty() {
+                return Err(PresetError::EmptyLora);
+            }
+            if !seen.insert(change.name.as_str()) {
+                return Err(PresetError::DuplicateLora(change.name.clone()));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -143,7 +170,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn the_wire_shape_is_the_one_in_the_module_doc() {
         let wire = json!({
             "name": "zongli",
@@ -160,14 +186,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn a_preset_with_no_params_or_loras_is_read() {
         let read: Preset = serde_json::from_value(json!({ "name": "empty" })).unwrap();
         assert!(read.params.is_empty() && read.loras.is_empty());
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn nothing_that_could_leave_the_folder_is_a_preset_name() {
         let read = |s: &str| serde_json::from_value::<PresetName>(json!(s));
         assert!(read("zongli-2").is_ok());
@@ -177,7 +201,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn a_name_is_its_file_and_reads_back() {
         let name = PresetName("zongli".into());
         assert_eq!(name.file(), "zongli.json");
@@ -188,7 +211,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn up_to_the_limit_of_loras_is_valid() {
         let loras = (0..MAX_PRESET_LORAS)
             .map(|i| change(&format!("l{i}.safetensors"), LoraAction::Add))
@@ -197,7 +219,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn more_loras_than_the_limit_is_refused() {
         let loras = (0..=MAX_PRESET_LORAS)
             .map(|i| change(&format!("l{i}.safetensors"), LoraAction::Add))
@@ -209,7 +230,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn a_file_named_twice_is_refused_even_with_two_different_actions() {
         let loras = vec![
             change("x.safetensors", LoraAction::Add),
@@ -222,7 +242,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn a_change_with_no_file_is_refused() {
         let loras = vec![change("", LoraAction::Add)];
         assert_eq!(preset(loras).validate(), Err(PresetError::EmptyLora));

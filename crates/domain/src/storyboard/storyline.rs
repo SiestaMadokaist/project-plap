@@ -100,8 +100,33 @@ impl Storyline {
     ///
     /// What was evaluated or refined from the old params is stale after this; the caller
     /// evaluates the scenes again (the frontend's `Doc` does). Nothing here is async or does I/O.
-    pub fn apply(&mut self, _preset: &Preset, _range: RangeSlice) -> Result<(), ApplyError> {
-        todo!("presets: check the range, try the loras on every scene, then set the params and the loras")
+    pub fn apply(&mut self, preset: &Preset, range: RangeSlice) -> Result<(), ApplyError> {
+        self.check(&range)?;
+        let (from, to) = (range.from().idx(), range.to().idx());
+        // every scene's LoRAs are worked out first, on copies: nothing is touched until all of
+        // them have said yes
+        let mut args = Vec::with_capacity(to - from + 1);
+        for (i, scene) in self.scenes[from..=to].iter().enumerate() {
+            let mut tried = scene.args.clone();
+            tried
+                .apply_loras(&preset.loras)
+                .map_err(|why| ApplyError::Loras {
+                    scene: Index1((from + i) as i32 + 1),
+                    why,
+                })?;
+            args.push(tried);
+        }
+        for (scene, args) in self.scenes[from..=to].iter_mut().zip(args) {
+            scene.set_params(&preset.params);
+            scene.args = args;
+        }
+        Ok(())
+    }
+
+    /// whether `range` is inside the scenes
+    fn check(&self, range: &RangeSlice) -> Result<(), RangeError> {
+        range.can_slice(&Index1(self.scenes.len() as i32))?;
+        Ok(())
     }
 }
 
@@ -113,10 +138,14 @@ impl Storyline {
     /// The only way it fails is a range that is not inside the storyline, and then nothing is
     /// touched. Nothing else can refuse, so there is no all-or-nothing to speak of. Shares its
     /// range check with `apply`.
-    pub fn clear_loras(&mut self, _range: RangeSlice) -> Result<usize, RangeError> {
-        todo!(
-            "presets: check the range, InferenceArgs::clear_loras on each scene, count the changed"
-        )
+    pub fn clear_loras(&mut self, range: RangeSlice) -> Result<usize, RangeError> {
+        self.check(&range)?;
+        let (from, to) = (range.from().idx(), range.to().idx());
+        Ok(self.scenes[from..=to]
+            .iter_mut()
+            .map(|scene| scene.args.clear_loras())
+            .filter(|had_some| *had_some)
+            .count())
     }
 }
 
@@ -130,8 +159,8 @@ pub enum ApplyError {
 }
 
 impl From<RangeError> for ApplyError {
-    fn from(_e: RangeError) -> Self {
-        todo!("presets: ApplyError::Range")
+    fn from(e: RangeError) -> Self {
+        ApplyError::Range(e)
     }
 }
 
@@ -243,31 +272,26 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn apply_full_range() {
         assert_applies(1, 10, &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn apply_middle_range() {
         assert_applies(3, 5, &[2, 3, 4]);
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn apply_only_lowerbound() {
         assert_applies(1, 1, &[0]);
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn apply_only_upperbound() {
         assert_applies(10, 10, &[9]);
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn apply_below_lowerbound_is_underflow() {
         let mut story = storyline();
         let result = story.apply(&preset(), range(0, 5));
@@ -282,7 +306,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn apply_above_upperbound_is_overflow() {
         let mut story = storyline();
         let result = story.apply(&preset(), range(5, 11));
@@ -297,7 +320,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn the_preset_replaces_its_keys_and_leaves_the_scenes_other_params() {
         let mut story = storyline();
         story.scenes[0]
@@ -318,7 +340,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn the_loras_go_on_every_scene_of_the_range_and_only_there() {
         let mut story = storyline();
         story
@@ -335,7 +356,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn one_scene_that_refuses_the_loras_leaves_the_whole_storyline_as_it_was() {
         let mut story = storyline();
         // scene 3 is already full: the add would make 9
@@ -359,7 +379,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn clearing_empties_the_range_only_and_counts_the_scenes_that_had_loras() {
         let mut story = storyline();
         for scene in [0, 2, 3] {
@@ -376,7 +395,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn clearing_outside_the_storyline_is_refused_and_touches_nothing() {
         let mut story = storyline();
         one_scene_full(&mut story, 0);

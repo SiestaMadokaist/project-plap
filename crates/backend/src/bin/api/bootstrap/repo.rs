@@ -3,7 +3,7 @@ use std::sync::Arc;
 use aws_config::SdkConfig;
 use backend::{
     application::ports::repository::container::{
-        HasAgentCommand, HasHotReload, HasStoryTemplate, HasUser, HasWsConnection,
+        HasAgentCommand, HasHotReload, HasPreset, HasStoryTemplate, HasUser, HasWsConnection,
     },
     constant::ddb::DDBTable,
     infras::{
@@ -12,7 +12,7 @@ use backend::{
                 agent_command::DDBAgentCommandRepository, hotreload::DDBHotReloadRepository,
                 user::DDBUserRepository, ws_connection::DDBWsConnectionRepository,
             },
-            multi::story::S3StoryRepository,
+            multi::{preset::S3PresetRepository, story::S3StoryRepository},
         },
         storage::s3::S3Storage,
     },
@@ -25,6 +25,7 @@ pub struct ApiRepos {
     hotreload: DDBHotReloadRepository,
     user: DDBUserRepository,
     story: S3StoryRepository,
+    preset: S3PresetRepository,
     ws_connection: DDBWsConnectionRepository,
 }
 
@@ -36,15 +37,18 @@ impl ApiRepos {
     pub fn new(env: &ApiEnv, config: &SdkConfig) -> Self {
         let stage = env.stage();
         let client = aws_sdk_dynamodb::Client::new(config);
-        let storage = S3Storage::new(
-            config.clone(),
-            env.template_region,
-            env.template_bucket.clone(),
-            env.template_rootdir.clone(),
-            "tmp/".into(),
-            10 * 1024 * 1024,
-            None,
-        );
+        // the stories and the presets are kept in the same bucket and root folder
+        let storage = || {
+            S3Storage::new(
+                config.clone(),
+                env.template_region,
+                env.template_bucket.clone(),
+                env.template_rootdir.clone(),
+                "tmp/".into(),
+                10 * 1024 * 1024,
+                None,
+            )
+        };
         Self {
             agent_command: DDBAgentCommandRepository::new(
                 client.clone(),
@@ -55,7 +59,8 @@ impl ApiRepos {
                 DDBTable::HotReloads.table_name(stage),
             ),
             user: DDBUserRepository::new(client.clone(), DDBTable::Users.table_name(stage)),
-            story: S3StoryRepository::new(storage),
+            story: S3StoryRepository::new(storage()),
+            preset: S3PresetRepository::new(storage()),
             ws_connection: DDBWsConnectionRepository::new(
                 client.clone(),
                 DDBTable::WsConnections.table_name(stage),
@@ -96,5 +101,12 @@ impl HasStoryTemplate for ApiRepos {
     type StoryTemplate = S3StoryRepository;
     fn story_template(&self) -> &Self::StoryTemplate {
         &self.story
+    }
+}
+
+impl HasPreset for ApiRepos {
+    type Preset = S3PresetRepository;
+    fn preset(&self) -> &Self::Preset {
+        &self.preset
     }
 }

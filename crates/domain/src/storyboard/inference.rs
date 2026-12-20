@@ -98,15 +98,49 @@ impl InferenceArgs {
     /// the workflow takes it is not checked here: it is, when the scene is queued.
     pub fn apply_loras(
         &mut self,
-        _changes: &[crate::storyboard::preset::LoraChange],
+        changes: &[crate::storyboard::preset::LoraChange],
     ) -> Result<(), LorasError> {
-        todo!("presets: add if absent, remove if present, MAX_LORAS on the result, Unsupported for an add on a video")
+        use crate::storyboard::preset::LoraAction;
+        match self {
+            // a video has no LoRA to take out, and none to put in
+            InferenceArgs::LTX(_) => match changes.iter().any(|c| c.action == LoraAction::Add) {
+                true => Err(LorasError::Unsupported),
+                false => Ok(()),
+            },
+            InferenceArgs::Anima(t2i) => {
+                // worked out on a copy, so a refusal leaves the scene as it was
+                let mut loras = t2i.loras.clone();
+                for change in changes {
+                    match change.action {
+                        LoraAction::Add if !loras.contains(&change.name) => {
+                            loras.push(change.name.clone())
+                        }
+                        LoraAction::Add => {}
+                        LoraAction::Remove => loras.retain(|l| l != &change.name),
+                    }
+                }
+                if loras.len() > MAX_LORAS {
+                    return Err(LorasError::TooMany {
+                        would_have: loras.len(),
+                    });
+                }
+                t2i.loras = loras;
+                Ok(())
+            }
+        }
     }
 
     /// Takes every LoRA off these arguments. A video has none (for now), so there is nothing to do: not an
     /// error. Gives whether anything was removed.
     pub fn clear_loras(&mut self) -> bool {
-        todo!("presets: empty the loras of an image scene, say whether there were any")
+        match self {
+            InferenceArgs::Anima(t2i) => {
+                let had_some = !t2i.loras.is_empty();
+                t2i.loras.clear();
+                had_some
+            }
+            InferenceArgs::LTX(_) => false,
+        }
     }
 }
 
@@ -233,7 +267,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn an_add_puts_a_lora_the_scene_lacks_after_the_ones_it_has() {
         let mut args = image(&["a"]);
         args.apply_loras(&[add("b")]).unwrap();
@@ -241,7 +274,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn an_add_of_a_lora_the_scene_has_changes_nothing() {
         let mut args = image(&["a", "b"]);
         args.apply_loras(&[add("a")]).unwrap();
@@ -249,7 +281,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn a_remove_takes_the_lora_out_and_one_it_lacks_is_no_error() {
         let mut args = image(&["a", "b"]);
         args.apply_loras(&[remove("a"), remove("zzz")]).unwrap();
@@ -257,7 +288,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn the_limit_is_on_what_the_scene_ends_with() {
         // full: 8 adds nothing to a scene that has them all, and a remove makes room for an add
         let full: Vec<String> = (0..MAX_LORAS).map(|i| format!("l{i}")).collect();
@@ -275,7 +305,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn a_refused_change_leaves_the_scene_as_it_was() {
         let mut args = image(&["a"]);
         let too_many: Vec<LoraChange> = (0..MAX_LORAS).map(|i| add(&format!("n{i}"))).collect();
@@ -284,7 +313,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn a_video_takes_no_lora_but_has_none_to_remove() {
         let mut args = video();
         assert_eq!(args.apply_loras(&[add("a")]), Err(LorasError::Unsupported));
@@ -292,7 +320,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn clearing_takes_every_lora_off_and_says_so() {
         let mut args = image(&["a", "b"]);
         assert!(args.clear_loras());
@@ -300,7 +327,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn clearing_a_scene_with_none_changes_nothing_and_says_so() {
         assert!(!image(&[]).clear_loras());
         // a video has none, and that is no error

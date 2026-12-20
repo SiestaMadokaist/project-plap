@@ -19,6 +19,10 @@ use backend::application::{
             users::models::UserModelsSvc,
             workflows::{list::WorkflowListSvc, meta::WorkflowMetaSvc},
         },
+        preset::{
+            delete::PresetDeleteSvc, list::PresetListSvc, read::PresetReadSvc,
+            write::PresetWriteSvc,
+        },
         refiner::refine::RefineSvc,
         template::{
             delete::TemplateDeleteSvc, list::TemplateListSvc, read::TemplateReadSvc,
@@ -59,6 +63,10 @@ pub fn router() -> Router<AppState> {
         .route(&R::TemplateWrite.to_string(), post(template_write))
         .route(&R::TemplateDelete.to_string(), post(template_delete))
         .route(&R::TemplateRead.to_string(), post(template_read))
+        .route(&R::PresetList.to_string(), post(preset_list))
+        .route(&R::PresetRead.to_string(), post(preset_read))
+        .route(&R::PresetWrite.to_string(), post(preset_write))
+        .route(&R::PresetDelete.to_string(), post(preset_delete))
         .route(&R::HQUploadPresign.to_string(), post(upload_presign))
         .route(
             &R::HQUploadPresignAttributed.to_string(),
@@ -219,6 +227,34 @@ async fn template_delete(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p):
 async fn template_read(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
     reply(
         TemplateReadSvc::new(app.repos.as_ref(), &ctx, p.try_into()?)
+            .exec()
+            .await,
+    )
+}
+
+async fn preset_list(State(app): State<AppState>, Ctx(ctx): Ctx) -> Reply {
+    reply(PresetListSvc::new(app.repos.as_ref(), &ctx).exec().await)
+}
+
+async fn preset_read(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    reply(
+        PresetReadSvc::new(app.repos.as_ref(), &ctx, p.try_into()?)
+            .exec()
+            .await,
+    )
+}
+
+async fn preset_write(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    reply(
+        PresetWriteSvc::new(app.repos.as_ref(), &ctx, p.try_into()?)
+            .exec()
+            .await,
+    )
+}
+
+async fn preset_delete(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    reply(
+        PresetDeleteSvc::new(app.repos.as_ref(), &ctx, p.try_into()?)
             .exec()
             .await,
     )

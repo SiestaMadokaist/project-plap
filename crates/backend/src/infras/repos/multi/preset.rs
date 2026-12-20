@@ -1,56 +1,88 @@
 use domain::{
     errors::DomainError,
-    storage::StoragePath,
-    storyboard::preset::{Preset, PresetName},
+    storage::{StoragePath, StoragePrefix},
+    storyboard::{
+        preset::{Preset, PresetName},
+        workflow::PRESETS_FOLDER,
+    },
 };
 use pkg::auth::claims::Username;
 
 use crate::{
-    application::ports::repository::preset::PresetRepository, infras::storage::s3::S3Storage,
+    application::ports::{clients::storage::StorageClient, repository::preset::PresetRepository},
+    infras::storage::s3::S3Storage,
 };
 
 /// Presets in the same storage (bucket and root folder) as the stories: the key, below the
 /// storage's `rootdir`, is `<username>/presets/<name>.json`. No new bucket, no new IAM.
 pub struct S3PresetRepository {
-    #[allow(dead_code)] // skeleton: nothing reads it until the impl is written
     storage: S3Storage,
 }
 
 impl S3PresetRepository {
-    pub fn new(_storage: S3Storage) -> Self {
-        todo!("presets: keep the storage")
+    pub fn new(storage: S3Storage) -> Self {
+        Self { storage }
     }
 
     /// `<username>/presets/<name>.json`
-    #[allow(dead_code)] // skeleton: the impl below doesn't call it yet
-    fn key(_owner: &Username, _name: &PresetName) -> StoragePath {
-        todo!("presets: <owner>/presets/<name>.json")
+    fn key(owner: &Username, name: &PresetName) -> StoragePath {
+        StoragePath(format!("{}/{PRESETS_FOLDER}/{}", owner.0, name.file()))
+    }
+
+    /// `<username>/presets/`, what `ls` takes to list the folder
+    fn folder(owner: &Username) -> StoragePrefix {
+        StoragePrefix(format!("{}/{PRESETS_FOLDER}/", owner.0))
     }
 }
 
 /// The presets among `paths`, which `ls` gives as `<username>/presets/<name>.json`, sorted by
 /// name. What isn't named like a preset of that owner (a deeper folder, a file that isn't
 /// `.json`, an invalid name) is not one.
-#[allow(dead_code)] // skeleton: the impl below doesn't call it yet
-fn presets_in(_owner: &Username, _paths: &[StoragePath]) -> Vec<PresetName> {
-    todo!("presets: keep what PresetName::from_file reads, sorted")
+fn presets_in(owner: &Username, paths: &[StoragePath]) -> Vec<PresetName> {
+    let folder = S3PresetRepository::folder(owner);
+    let mut names: Vec<PresetName> = paths
+        .iter()
+        .filter_map(|path| PresetName::from_file(path.0.strip_prefix(&folder.0)?))
+        .collect();
+    names.sort();
+    names
 }
 
 impl PresetRepository for S3PresetRepository {
-    async fn list(&self, _owner: &Username) -> Result<Vec<PresetName>, DomainError> {
-        todo!("presets: storage.ls(<owner>/presets/), presets_in")
+    async fn list(&self, owner: &Username) -> Result<Vec<PresetName>, DomainError> {
+        // the trailing slash makes S3 list what is inside the folder
+        let tree = self.storage.ls(&Self::folder(owner), false).await?;
+        Ok(presets_in(owner, &tree.paths))
     }
 
-    async fn get(&self, _owner: &Username, _name: &PresetName) -> Result<Preset, DomainError> {
-        todo!("presets: storage.read, parse; a missing object is NotFound")
+    async fn get(&self, owner: &Username, name: &PresetName) -> Result<Preset, DomainError> {
+        let path = Self::key(owner, name);
+        // `S3Storage::read` says every failure is a lost connection, a missing object too, so
+        // whether it is there is asked first (listing by its exact key)
+        let found = self
+            .storage
+            .ls(&StoragePrefix(path.0.clone()), false)
+            .await?;
+        if !found.paths.contains(&path) {
+            return Err(DomainError::NotFound);
+        }
+        let mut preset: Preset = serde_json::from_str(&self.storage.read(&path).await?)?;
+        // the file's name is the preset's name: one edited by hand to say another would be listed
+        // under one name and read under the other
+        preset.name = name.clone();
+        Ok(preset)
     }
 
-    async fn write(&self, _owner: &Username, _preset: &Preset) -> Result<Preset, DomainError> {
-        todo!("presets: storage.write the json")
+    async fn write(&self, owner: &Username, preset: &Preset) -> Result<Preset, DomainError> {
+        let path = Self::key(owner, &preset.name);
+        self.storage
+            .write(&path, &serde_json::to_vec(preset)?)
+            .await?;
+        Ok(preset.clone())
     }
 
-    async fn delete(&self, _owner: &Username, _name: &PresetName) -> Result<(), DomainError> {
-        todo!("presets: storage.delete")
+    async fn delete(&self, owner: &Username, name: &PresetName) -> Result<(), DomainError> {
+        self.storage.delete(&Self::key(owner, name)).await
     }
 }
 
@@ -63,14 +95,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn a_preset_is_kept_under_its_owners_presets_folder() {
         let key = S3PresetRepository::key(&alice(), &PresetName("zongli".into()));
         assert_eq!(key.0, "alice/presets/zongli.json");
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn the_presets_are_the_json_files_of_the_folder_sorted_by_name() {
         let paths: Vec<StoragePath> = [
             "alice/presets/zongli.json",
