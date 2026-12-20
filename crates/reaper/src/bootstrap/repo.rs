@@ -2,8 +2,7 @@ use std::sync::Arc;
 
 use aws_config::SdkConfig;
 use backend::{
-    application::ports::repository::container::HasWorker,
-    constant::ddb::DDBTable,
+    application::ports::repository::container::HasWorker, constant::ddb::DDBTable,
     infras::repos::dynamo::worker::DDBWorkerRepository,
 };
 use pkg::enums::stage::Stage;

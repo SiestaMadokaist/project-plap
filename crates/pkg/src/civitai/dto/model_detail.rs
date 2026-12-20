@@ -15,10 +15,7 @@ pub struct ModelDetailDTO {
 mod tests {
     use serde::Serialize;
 
-    use crate::{
-        civitai::dto::model_detail::ModelDetailDTO,
-        displayable,
-    };
+    use crate::{civitai::dto::model_detail::ModelDetailDTO, displayable};
 
     #[derive(Debug, thiserror::Error, Serialize)]
     enum E {
@@ -33,7 +30,7 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/../../samples/inputs/jsons/infras/civitai/resp.model.json"
         ))
-            .map_err(|x| E::Openfile(x.to_string()))?;
+        .map_err(|x| E::Openfile(x.to_string()))?;
         let resp: ModelDetailDTO =
             serde_json::from_slice(&buffer).map_err(|x| E::Serialize(x.to_string()))?;
         assert_eq!(resp.id.0, 1998102);

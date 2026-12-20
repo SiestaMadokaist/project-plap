@@ -66,7 +66,10 @@ use self::{
     workflow::WorkflowPicker,
 };
 use crate::{
-    api::{plap::PlapApi, preset::PresetApi, template::TemplateApi, upload::UploadApi, worker::WorkerApi},
+    api::{
+        plap::PlapApi, preset::PresetApi, template::TemplateApi, upload::UploadApi,
+        worker::WorkerApi,
+    },
     cancel::Cancel,
     clipboard,
     components::{dash_bar::DashBar, live_preview::LivePreview, page_title::use_page_title},
