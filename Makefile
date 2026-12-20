@@ -131,7 +131,9 @@ api-package: api-sanity api-build
 	zip -j $(DIST_DIR)/api.zip target/lambda/api/bootstrap $(ENV_DIR)/.env.api
 
 # for now deprecated because the migration from direct aws lambda logic to axum-server
-api-deploy: api-package
+# reaper-package too: terraform reads every lambda's zip (filebase64sha256) even for a -target apply,
+# so a missing dist/reaper.zip fails this one.
+api-deploy: api-package reaper-package
 	cd terraform && terraform apply -target=aws_lambda_function.api -auto-approve $(TF_VARS)
 
 # --- deploy the GPU box's worker: build it and put it where the box downloads it from at boot ---
