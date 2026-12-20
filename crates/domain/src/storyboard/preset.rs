@@ -1,9 +1,10 @@
 //! A preset: a named bundle of what a scene says about its character or look, that is put on a
 //! range of scenes at once (`Storyline::apply`). It is kept by its owner as
-//! `<username>/presets/<name>.json`, next to the stories and apart from them.
+//! `<username>/presets/<category>/<name>.json`, next to the stories and apart from them. One
+//! level of category, no deeper: `characters/zongli`, `background/cybercity`.
 //!
 //! ```json
-//! { "name": "zongli",
+//! { "id": { "category": "characters", "name": "zongli" },
 //!   "params": { "mc": "zongli genshin impact", "mc:hair": "brown hair" },
 //!   "loras": [ { "name": "x.safetensors", "action": "add" },
 //!              { "name": "y.safetensors", "action": "remove" } ] }
@@ -19,8 +20,10 @@ use crate::{errors::DomainError, storyboard::workflow::is_plain};
 /// refused by `apply`, not here).
 pub const MAX_PRESET_LORAS: usize = 20;
 
-/// A preset's name, the file's name without `.json`. Lowercase letters, digits, `_` and `-`, like
-/// a theme's: it ends up in a storage key, so nothing that could leave the folder is accepted.
+/// A preset's name inside its category, the file's name without `.json`: `zongli`. Lowercase
+/// letters, digits, `_` and `-`, like a theme's: it ends up in a storage key, so nothing that
+/// could leave the folder is accepted. Not unique on its own: `characters/zongli` and
+/// `outfits/zongli` are two presets (see [`PresetId`]).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct PresetName(pub String);
@@ -49,15 +52,60 @@ impl std::fmt::Display for PresetName {
     }
 }
 
-impl PresetName {
-    /// `<name>.json`: the preset's file, in the owner's `presets/` folder
+/// What a preset is filed under: `characters`, `background`. Only a way to group them: it changes
+/// nothing about how a preset applies. Lowercase letters, digits, `_` and `-`, like a theme's: it
+/// is a folder of a storage key, so nothing that could leave it is accepted.
+///
+/// A category exists while it has a preset: S3 has no empty folders. A new one is made by saving
+/// a preset under it, and the last preset deleted takes it away.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct PresetCategory(pub String);
+
+impl TryFrom<String> for PresetCategory {
+    type Error = FormatError;
+    fn try_from(_value: String) -> Result<Self, Self::Error> {
+        todo!("presets: a plain name, by the rule of PresetName (is_plain)")
+    }
+}
+
+impl From<PresetCategory> for String {
+    fn from(value: PresetCategory) -> String {
+        value.0
+    }
+}
+
+impl std::fmt::Display for PresetCategory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// Which preset: its category and its name. The order is the picker's: by category, then name.
+/// Moving a preset to another category, or renaming it, is a new id: a write under it and a
+/// delete of the old one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct PresetId {
+    pub category: PresetCategory,
+    pub name: PresetName,
+}
+
+impl PresetId {
+    /// `<category>/<name>.json`: the file, below the owner's `presets/` folder
     pub fn file(&self) -> String {
-        format!("{}.json", self.0)
+        todo!("presets: <category>/<name>.json")
     }
 
-    /// The preset a file name (not a path) is, or `None` if it isn't named like one
-    pub fn from_file(file: &str) -> Option<Self> {
-        Self::try_from(file.strip_suffix(".json")?.to_string()).ok()
+    /// The preset a `<category>/<name>.json` is, or `None` if it isn't named like one: exactly
+    /// two parts (nothing deeper), `.json`, and both parts valid.
+    pub fn from_file(_file: &str) -> Option<Self> {
+        todo!("presets: split once, strip .json, both parts valid")
+    }
+}
+
+impl std::fmt::Display for PresetId {
+    fn fmt(&self, _f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        todo!("presets: <category>/<name>")
     }
 }
 
@@ -82,7 +130,9 @@ pub struct LoraChange {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Preset {
-    pub name: PresetName,
+    /// Where it is kept. The path is the authority, as for a story (`Storyline::id`): a write
+    /// goes to this id's file.
+    pub id: PresetId,
     /// Put on each scene's own params, key by key: a key the scene has is replaced, a key it has
     /// and the preset doesn't is left as it is. **Assumed**, from `Raw::set_params`, which already
     /// works this way; "replace the scene's params" taken as "replace the ones the preset names"
@@ -161,18 +211,26 @@ mod tests {
         }
     }
 
+    fn id(category: &str, name: &str) -> PresetId {
+        PresetId {
+            category: PresetCategory(category.into()),
+            name: PresetName(name.into()),
+        }
+    }
+
     fn preset(loras: Vec<LoraChange>) -> Preset {
         Preset {
-            name: PresetName("zongli".into()),
+            id: id("characters", "zongli"),
             params: Params::new(),
             loras,
         }
     }
 
     #[test]
+    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn the_wire_shape_is_the_one_in_the_module_doc() {
         let wire = json!({
-            "name": "zongli",
+            "id": { "category": "characters", "name": "zongli" },
             "params": { "mc": "zongli genshin impact" },
             "loras": [
                 { "name": "x.safetensors", "action": "add" },
@@ -180,14 +238,16 @@ mod tests {
             ],
         });
         let read: Preset = serde_json::from_value(wire.clone()).unwrap();
-        assert_eq!(read.name.0, "zongli");
+        assert_eq!(read.id, id("characters", "zongli"));
         assert_eq!(read.loras[1], change("y.safetensors", LoraAction::Remove));
         assert_eq!(serde_json::to_value(&read).unwrap(), wire);
     }
 
     #[test]
+    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn a_preset_with_no_params_or_loras_is_read() {
-        let read: Preset = serde_json::from_value(json!({ "name": "empty" })).unwrap();
+        let read: Preset =
+            serde_json::from_value(json!({ "id": { "category": "c", "name": "empty" } })).unwrap();
         assert!(read.params.is_empty() && read.loras.is_empty());
     }
 
@@ -201,13 +261,53 @@ mod tests {
     }
 
     #[test]
-    fn a_name_is_its_file_and_reads_back() {
-        let name = PresetName("zongli".into());
-        assert_eq!(name.file(), "zongli.json");
-        assert_eq!(PresetName::from_file("zongli.json"), Some(name));
-        for bad in ["zongli", "zongli.txt", ".json", "A.json", "a/b.json"] {
-            assert_eq!(PresetName::from_file(bad), None, "{bad:?}");
+    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
+    fn the_same_rule_holds_for_a_category() {
+        let read = |s: &str| serde_json::from_value::<PresetCategory>(json!(s));
+        assert!(read("characters").is_ok());
+        for bad in ["", "..", "a/b", "A", "a.b", "a.json", " a", "a\\b", "../x"] {
+            assert!(read(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
+    fn an_id_is_its_file_and_reads_back() {
+        let zongli = id("characters", "zongli");
+        assert_eq!(zongli.file(), "characters/zongli.json");
+        assert_eq!(zongli.to_string(), "characters/zongli");
+        assert_eq!(PresetId::from_file("characters/zongli.json"), Some(zongli));
+        // one level, a `.json`, valid parts: nothing else is a preset
+        for bad in [
+            "zongli.json",
+            "characters/zongli",
+            "characters/zongli.txt",
+            "characters/.json",
+            "characters/sub/zongli.json",
+            "Characters/zongli.json",
+            "/zongli.json",
+            "",
+        ] {
+            assert_eq!(PresetId::from_file(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn presets_are_ordered_by_category_then_name() {
+        let mut ids = vec![
+            id("characters", "zongli"),
+            id("background", "cybercity"),
+            id("characters", "ayaka"),
+        ];
+        ids.sort();
+        assert_eq!(
+            ids,
+            [
+                id("background", "cybercity"),
+                id("characters", "ayaka"),
+                id("characters", "zongli"),
+            ]
+        );
     }
 
     #[test]

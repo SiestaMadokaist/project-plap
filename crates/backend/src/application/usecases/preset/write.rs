@@ -43,7 +43,9 @@ impl<R: PresetWriteRepo> UsecaseAPI<Placeholder> for PresetWriteSvc<'_, R> {
 
 #[cfg(test)]
 mod tests {
-    use domain::storyboard::preset::{LoraAction, LoraChange, Preset, PresetName};
+    use domain::storyboard::preset::{
+        LoraAction, LoraChange, Preset, PresetCategory, PresetId, PresetName,
+    };
     use pkg::{
         auth::claims::{AuthClaims, Username},
         id::{TraceFlag, TraceId},
@@ -53,6 +55,13 @@ mod tests {
 
     use super::*;
     use crate::application::ports::repository::preset::MockPresetRepository;
+
+    fn id(name: &str) -> PresetId {
+        PresetId {
+            category: PresetCategory("characters".into()),
+            name: PresetName(name.into()),
+        }
+    }
 
     struct Repos(MockPresetRepository);
     impl HasPreset for Repos {
@@ -78,7 +87,7 @@ mod tests {
 
     fn preset(loras: Vec<LoraChange>) -> WritePresetPayload {
         WritePresetPayload(Preset {
-            name: PresetName("zongli".into()),
+            id: id("zongli"),
             params: Params::new(),
             loras,
         })
@@ -95,7 +104,7 @@ mod tests {
     async fn a_preset_is_kept_under_the_logged_in_user() {
         let mut repo = MockPresetRepository::new();
         repo.expect_write()
-            .withf(|owner, preset| owner.0 == "alice" && preset.name.0 == "zongli")
+            .withf(|owner, preset| owner.0 == "alice" && preset.id == id("zongli"))
             .once()
             .returning(|_, preset| Ok(preset.clone()));
         write(repo, preset(vec![])).await.unwrap();

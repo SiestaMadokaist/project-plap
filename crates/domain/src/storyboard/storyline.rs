@@ -178,7 +178,7 @@ mod tests {
     use crate::storyboard::{
         draft::Draft,
         inference::{InferenceArgs, LorasError, MAX_LORAS},
-        preset::{LoraAction, LoraChange, Preset, PresetName},
+        preset::{LoraAction, LoraChange, Preset, PresetCategory, PresetId, PresetName},
         storyline::ApplyError,
         storyline::{Storyline, StorylineId, StorylineType},
         workflow::WorkflowKind,
@@ -215,7 +215,10 @@ mod tests {
     fn preset() -> Preset {
         let params = Params::from([(VarName("x".to_string()), VarValue("1".to_string()))]);
         Preset {
-            name: PresetName("preset".to_string()),
+            id: PresetId {
+                category: PresetCategory("characters".to_string()),
+                name: PresetName("preset".to_string()),
+            },
             params,
             loras: vec![],
         }

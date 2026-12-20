@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use domain::{
     storyboard::{
         inference::{LorasError, MAX_LORAS},
-        preset::{LoraAction, LoraChange, Preset, PresetName},
+        preset::{LoraAction, LoraChange, Preset, PresetCategory, PresetId, PresetName},
         storyline::{ApplyError, StorylineType},
     },
     user::AllowedModel,
@@ -20,10 +20,7 @@ use leptos::prelude::*;
 use pkg::{
     comfy::workflow::template::Loader,
     prompt::base::Params,
-    types::{
-        error::FormatError,
-        range::{RangeError, RangeSlice},
-    },
+    types::range::{RangeError, RangeSlice},
 };
 use wasm_bindgen_futures::spawn_local;
 
@@ -35,10 +32,10 @@ use crate::api::preset::PresetApi;
 #[derive(Clone, Copy)]
 pub(super) struct Presets {
     api: StoredValue<PresetApi>,
-    /// the names on the server, sorted by name (the server sorts)
-    pub names: RwSignal<Vec<PresetName>>,
+    /// the ids on the server, sorted by category, then name (the server sorts)
+    pub names: RwSignal<Vec<PresetId>>,
     /// the one picked, in the editor and in `ApplyPreset`
-    pub selected: RwSignal<Option<PresetName>>,
+    pub selected: RwSignal<Option<PresetId>>,
     /// the picked one as the server has it, `None` until it has been read
     pub loaded: RwSignal<Option<Preset>>,
     /// the last list, read, save or delete error
@@ -79,7 +76,7 @@ impl Presets {
 
     /// Picks `name` and reads it into `loaded`. A read that comes back after another pick is
     /// dropped, as `Library::open` does.
-    pub fn open(&self, name: Option<PresetName>) {
+    pub fn open(&self, name: Option<PresetId>) {
         let this = *self;
         self.error.set(None);
         self.note.set(None);
@@ -107,15 +104,16 @@ impl Presets {
         });
     }
 
-    /// Keeps `preset` (a new one, or a changed one), then refreshes the names. A renamed preset
-    /// is a save under the new name and a delete of the old: `old` is that one.
-    pub fn save(&self, preset: Preset, old: Option<PresetName>) {
+    /// Keeps `preset` (a new one, or a changed one), then refreshes the names. A renamed preset,
+    /// or one moved to another category, is a save under the new id and a delete of the old:
+    /// `old` is that one.
+    pub fn save(&self, preset: Preset, old: Option<PresetId>) {
         let this = *self;
         let api = self.api.get_value();
         self.error.set(None);
         self.note.set(None);
         spawn_local(async move {
-            let name = preset.name.clone();
+            let name = preset.id.clone();
             if let Err(e) = api.write(preset.clone()).await {
                 this.error
                     .try_set(Some(format!("Failed to save {name}: {e}")));
@@ -136,7 +134,7 @@ impl Presets {
         });
     }
 
-    pub fn delete(&self, name: PresetName) {
+    pub fn delete(&self, name: PresetId) {
         let this = *self;
         let api = self.api.get_value();
         self.error.set(None);
@@ -181,6 +179,8 @@ impl LoraRow {
 /// may be half typed, like the scene's), and the LoRA changes. `to_preset` is what is saved.
 #[derive(Clone)]
 pub(super) struct PresetForm {
+    /// what it is filed under; typed, so a new category is made by typing it
+    pub category: RwSignal<String>,
     pub name: RwSignal<String>,
     pub params: RwSignal<Vec<ParamRow>>,
     pub loras: RwSignal<Vec<LoraRow>>,
@@ -190,6 +190,7 @@ impl PresetForm {
     /// an empty form, for a new preset
     pub fn blank() -> Self {
         Self {
+            category: RwSignal::new(String::new()),
             name: RwSignal::new(String::new()),
             params: RwSignal::new(Vec::new()),
             loras: RwSignal::new(Vec::new()),
@@ -198,7 +199,8 @@ impl PresetForm {
 
     pub fn from_preset(preset: &Preset) -> Self {
         Self {
-            name: RwSignal::new(preset.name.0.clone()),
+            category: RwSignal::new(preset.id.category.0.clone()),
+            name: RwSignal::new(preset.id.name.0.clone()),
             params: RwSignal::new(super::to_rows(&preset.params)),
             loras: RwSignal::new(
                 preset
@@ -210,15 +212,17 @@ impl PresetForm {
         }
     }
 
-    /// The preset the form says, or why it can't be kept: a name that isn't a valid
-    /// `PresetName`, or what `Preset::validate` refuses. Rows with an empty key or file are left
-    /// out, as the scene's editor does.
+    /// The id the form says, or why it can't be one: a category or a name that isn't valid.
+    /// Both are trimmed.
+    fn id(&self) -> Result<PresetId, String> {
+        todo!("presets: PresetCategory::try_from and PresetName::try_from, the reason of either")
+    }
+
+    /// The preset the form says, or why it can't be kept: an id that isn't valid, or what
+    /// `Preset::validate` refuses. Rows with an empty key or file are left out, as the scene's
+    /// editor does.
     pub fn to_preset(&self) -> Result<Preset, String> {
-        let name = PresetName::try_from(self.name.get_untracked().trim().to_string()).map_err(
-            |e| match e {
-                FormatError::InvalidContent(why) | FormatError::InvalidPrefix(why) => why,
-            },
-        )?;
+        let id = self.id()?;
         let params = self
             .params
             .with_untracked(|rows| super::to_params(rows, &Params::new()));
@@ -233,11 +237,7 @@ impl PresetForm {
                 })
                 .collect()
         });
-        let preset = Preset {
-            name,
-            params,
-            loras,
-        };
+        let preset = Preset { id, params, loras };
         preset.validate().map_err(|e| e.to_string())?;
         Ok(preset)
     }
@@ -319,8 +319,27 @@ fn action_value(action: LoraAction) -> &'static str {
     }
 }
 
+/// The preset an `<option>`'s value is: `<category>/<name>` (what `PresetId`'s `Display` gives),
+/// `None` for the "— choose a preset —" option (an empty value) or anything that isn't one.
+fn id_of_option(_value: &str) -> Option<PresetId> {
+    todo!("presets: PresetId::from_file of value + \".json\"")
+}
+
+/// The categories of `ids`, each once, sorted: what the category field suggests.
+fn categories(_ids: &[PresetId]) -> Vec<PresetCategory> {
+    todo!("presets: the distinct categories, sorted")
+}
+
+/// `ids` (already sorted by category, then name) as one group per category, for the pickers'
+/// `<optgroup>`s: `characters` with its names, `background` with its names. The pickers still
+/// list them flat as `category/name` until the views use this.
+#[allow(dead_code)] // skeleton: the views don't use it yet (planning/presets.md, categories)
+fn by_category(_ids: &[PresetId]) -> Vec<(PresetCategory, Vec<PresetName>)> {
+    todo!("presets: consecutive ids of one category together, in order")
+}
+
 /// The editor of the user's presets: a picker (`presets.names`) with "New", and under it the form
-/// of the picked one: name, params, LoRA changes, Save, Delete.
+/// of the picked one: category, name, params, LoRA changes, Save, Delete.
 ///
 /// The LoRA file of a change is typed or picked from the user's own LoRAs (`user_models`, loader
 /// `Lora`), of any family. A file that is in a preset and not in the user's list any more is shown
@@ -330,10 +349,10 @@ pub(super) fn PresetPanel(presets: Presets, user_models: UserModels) -> impl Int
     // `None` until a preset is picked or "New" is pressed
     let form = RwSignal::new(None::<PresetForm>);
     // the name the form was read under, which a rename has to remove
-    let old = RwSignal::new(None::<PresetName>);
+    let old = RwSignal::new(None::<PresetId>);
     Effect::new(move |_| {
         if let Some(preset) = presets.loaded.get() {
-            old.set(Some(preset.name.clone()));
+            old.set(Some(preset.id.clone()));
             form.set(Some(PresetForm::from_preset(&preset)));
         }
     });
@@ -341,7 +360,7 @@ pub(super) fn PresetPanel(presets: Presets, user_models: UserModels) -> impl Int
     let files = Memo::new(move |_| user_models.with(lora_files));
 
     let on_pick = move |ev: leptos::ev::Event| {
-        let name = PresetName::try_from(event_target_value(&ev)).ok();
+        let name = id_of_option(&event_target_value(&ev));
         if name.is_none() {
             form.set(None);
             old.set(None);
@@ -373,10 +392,11 @@ pub(super) fn PresetPanel(presets: Presets, user_models: UserModels) -> impl Int
                             key=|name| name.clone()
                             children=move |name| {
                                 let this = name.clone();
-                                let label = name.0.clone();
+                                let value = name.to_string();
+                                let label = value.clone();
                                 view! {
                                     <option
-                                        value=name.0
+                                        value=value
                                         prop:selected=move || {
                                             presets.selected.get().as_ref() == Some(&this)
                                         }
@@ -395,6 +415,13 @@ pub(super) fn PresetPanel(presets: Presets, user_models: UserModels) -> impl Int
                     (presets.selected.get().is_some() && form.with(Option::is_none))
                         .then(|| view! { <p class="muted">"Loading…"</p> })
                 }}
+                <datalist id="preset-categories">
+                    <For
+                        each=move || categories(&presets.names.get())
+                        key=|category| category.clone()
+                        children=move |category| view! { <option value=category.0></option> }
+                    />
+                </datalist>
                 <datalist id="preset-loras">
                     <For
                         each=move || files.get().unwrap_or_default()
@@ -412,11 +439,12 @@ pub(super) fn PresetPanel(presets: Presets, user_models: UserModels) -> impl Int
 #[component]
 fn PresetEditor(
     form: PresetForm,
-    old: RwSignal<Option<PresetName>>,
+    old: RwSignal<Option<PresetId>>,
     presets: Presets,
     files: Memo<Option<Vec<String>>>,
 ) -> impl IntoView {
     let PresetForm {
+        category,
         name,
         params,
         loras,
@@ -448,6 +476,14 @@ fn PresetEditor(
 
     view! {
         <div class="preset-form">
+            <label class="field-label">"Category"</label>
+            <input
+                class="panel-input"
+                list="preset-categories"
+                placeholder="characters, background… (a new one is made by typing it)"
+                prop:value=move || category.get()
+                on:input=move |ev| category.set(event_target_value(&ev))
+            />
             <label class="field-label">"Name"</label>
             <input
                 class="panel-input"
@@ -563,7 +599,7 @@ pub(super) fn ApplyPreset(
     let tipe = doc.with_untracked(|d| d.storyline.tipe);
 
     let on_pick = move |ev: leptos::ev::Event| {
-        presets.open(PresetName::try_from(event_target_value(&ev)).ok());
+        presets.open(id_of_option(&event_target_value(&ev)));
     };
     let on_apply = move |_| {
         let Some(preset) = presets.loaded.get_untracked() else {
@@ -575,7 +611,7 @@ pub(super) fn ApplyPreset(
         note.set(applied.map(|applied| {
             applied.map(|()| {
                 let scenes = if size == 1 { "scene" } else { "scenes" };
-                format!("Put {} on {size} {scenes}", preset.name)
+                format!("Put {} on {size} {scenes}", preset.id)
             })
         }));
     };
@@ -610,10 +646,11 @@ pub(super) fn ApplyPreset(
                     key=|name| name.clone()
                     children=move |name| {
                         let this = name.clone();
-                        let label = name.0.clone();
+                        let value = name.to_string();
+                                let label = value.clone();
                         view! {
                             <option
-                                value=name.0
+                                value=value
                                 prop:selected=move || presets.selected.get().as_ref() == Some(&this)
                             >
                                 {label}

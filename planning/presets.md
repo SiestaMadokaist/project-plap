@@ -131,3 +131,35 @@ mounted).
   frontend (`Presets::save`'s `old`). A crash between the two leaves both: harmless.
 - Applying doesn't save the storyline, and there is no undo beyond not saving: the page's
   "unsaved changes" tag is the safety net.
+
+## Categories (added after the first skeleton)
+
+A preset is filed under a category: `characters/zongli`, `background/cybercity`. One level, no
+deeper. Kept as `<username>/presets/<category>/<name>.json`.
+
+- **Types** (`domain::storyboard::preset`): `PresetCategory` and `PresetName` (the same slug rule as
+  a theme), `PresetId { category, name }` (ordered by category, then name; `file()` =
+  `<category>/<name>.json`, `from_file` takes exactly that and nothing deeper), and
+  `Preset { id, params, loras }`: `id` replaces `name`, nested like `Storyline.id`. The path is
+  the authority.
+- **Identity is the pair.** `characters/zongli` and `outfits/zongli` are two presets. Moving a
+  preset to another category, or renaming it, is a write under the new id and a delete of the old
+  one (`Presets::save`'s `old` is a `PresetId` now).
+- **A category exists while it has a preset** (S3 has no empty folders). One is made by typing it
+  in the form; the last preset deleted takes it away. A category is required.
+- **List** is one recursive `ls` of `<username>/presets/`: `list(owner) -> Vec<PresetId>`, sorted
+  by category, then name. Only exactly `presets/<category>/<name>.json` counts: a file straight in
+  `presets/`, a deeper folder, a non-`.json`, a bad category or name is ignored.
+- **Nothing was deployed**, so there is no migration of stored presets and no compatibility with
+  the flat `presets/<name>.json` shape: it is simply not read any more.
+- The reservation of `presets` as a theme is unchanged: the folder is still `presets/`.
+
+Skeleton changes (everything else in the earlier commits keeps its code; the types and signatures
+were changed, and these bodies are `todo!("presets: ...")` again, their specs `#[ignore]`d):
+`PresetCategory::try_from`, `PresetId::{file, from_file, fmt}`, `S3PresetRepository::{key, list}`
+and `presets_in`, and in the frontend `PresetForm::id`, `id_of_option`, `categories` and
+`by_category`. `rg 'todo!\("presets'` lists them.
+
+Left for the implementer: the pickers (`PresetPanel` and `ApplyPreset`) still list ids flat, as
+`category/name`; they should use `by_category` for `<optgroup>`s. The form has a category field with
+a `<datalist>` of the existing categories (`categories`).

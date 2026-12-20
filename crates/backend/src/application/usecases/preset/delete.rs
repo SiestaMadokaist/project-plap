@@ -44,7 +44,7 @@ impl<R: PresetDeleteRepo> UsecaseAPI<Placeholder> for PresetDeleteSvc<'_, R> {
 
 #[cfg(test)]
 mod tests {
-    use domain::storyboard::preset::PresetName;
+    use domain::storyboard::preset::{PresetCategory, PresetId, PresetName};
     use pkg::{
         auth::claims::{AuthClaims, Username},
         id::{TraceFlag, TraceId},
@@ -53,6 +53,13 @@ mod tests {
 
     use super::*;
     use crate::application::ports::repository::preset::MockPresetRepository;
+
+    fn id(name: &str) -> PresetId {
+        PresetId {
+            category: PresetCategory("characters".into()),
+            name: PresetName(name.into()),
+        }
+    }
 
     struct Repos(MockPresetRepository);
     impl HasPreset for Repos {
@@ -77,14 +84,16 @@ mod tests {
     }
 
     fn payload() -> DeletePresetPayload {
-        DeletePresetPayload(PresetName("zongli".into()))
+        DeletePresetPayload(id("zongli"))
     }
 
     #[tokio::test]
     async fn deletes_the_asked_preset_of_the_logged_in_user() {
         let mut repo = MockPresetRepository::new();
         repo.expect_delete()
-            .withf(|owner, name| owner.0 == "alice" && name.0 == "zongli")
+            .withf(|owner, name| {
+                owner.0 == "alice" && name.name.0 == "zongli" && name.category.0 == "characters"
+            })
             .once()
             .returning(|_, _| Ok(()));
         PresetDeleteSvc::new(&Repos(repo), &alice(), payload())

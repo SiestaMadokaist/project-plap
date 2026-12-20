@@ -1,6 +1,6 @@
 use domain::{
     errors::DomainError,
-    storyboard::preset::{Preset, PresetName},
+    storyboard::preset::{Preset, PresetId},
 };
 use dto::{
     resources::presets::{
@@ -30,16 +30,20 @@ impl PresetApi {
     }
 
     /// The names of the caller's presets, sorted by name.
-    pub async fn list(&self) -> Result<Vec<PresetName>, DomainError> {
+    pub async fn list(&self) -> Result<Vec<PresetId>, DomainError> {
         let url = self.host.e("/story/presets");
         let builder = Request::post(&url.0)
             .build()
             .map_err(|x| DomainError::Serialize(x.to_string()))?;
-        Ok(self.send::<ListPresetsResponse>(builder).await?.get()?.presets)
+        Ok(self
+            .send::<ListPresetsResponse>(builder)
+            .await?
+            .get()?
+            .presets)
     }
 
     /// One preset. `NotFound` if it was deleted since the list.
-    pub async fn read(&self, name: PresetName) -> Result<Preset, DomainError> {
+    pub async fn read(&self, name: PresetId) -> Result<Preset, DomainError> {
         let url = self.host.e("/story/presets/read");
         let builder = Request::post(&url.0)
             .json(&ReadPresetPayload(name))
@@ -58,7 +62,7 @@ impl PresetApi {
         Ok(())
     }
 
-    pub async fn delete(&self, name: PresetName) -> Result<(), DomainError> {
+    pub async fn delete(&self, name: PresetId) -> Result<(), DomainError> {
         let url = self.host.e("/story/presets/delete");
         let builder = Request::post(&url.0)
             .json(&DeletePresetPayload(name))

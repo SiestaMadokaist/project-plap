@@ -2,7 +2,7 @@ use domain::{
     errors::DomainError,
     storage::{StoragePath, StoragePrefix},
     storyboard::{
-        preset::{Preset, PresetName},
+        preset::{Preset, PresetId},
         workflow::PRESETS_FOLDER,
     },
 };
@@ -14,7 +14,7 @@ use crate::{
 };
 
 /// Presets in the same storage (bucket and root folder) as the stories: the key, below the
-/// storage's `rootdir`, is `<username>/presets/<name>.json`. No new bucket, no new IAM.
+/// storage's `rootdir`, is `<username>/presets/<category>/<name>.json`. No new bucket, no new IAM.
 pub struct S3PresetRepository {
     storage: S3Storage,
 }
@@ -24,39 +24,34 @@ impl S3PresetRepository {
         Self { storage }
     }
 
-    /// `<username>/presets/<name>.json`
-    fn key(owner: &Username, name: &PresetName) -> StoragePath {
-        StoragePath(format!("{}/{PRESETS_FOLDER}/{}", owner.0, name.file()))
+    /// `<username>/presets/<category>/<name>.json`
+    fn key(_owner: &Username, _id: &PresetId) -> StoragePath {
+        todo!("presets: <owner>/presets/<category>/<name>.json (PRESETS_FOLDER, PresetId::file)")
     }
 
     /// `<username>/presets/`, what `ls` takes to list the folder
+    #[allow(dead_code)] // skeleton: `list` and `presets_in` will use it
     fn folder(owner: &Username) -> StoragePrefix {
         StoragePrefix(format!("{}/{PRESETS_FOLDER}/", owner.0))
     }
 }
 
-/// The presets among `paths`, which `ls` gives as `<username>/presets/<name>.json`, sorted by
-/// name. What isn't named like a preset of that owner (a deeper folder, a file that isn't
-/// `.json`, an invalid name) is not one.
-fn presets_in(owner: &Username, paths: &[StoragePath]) -> Vec<PresetName> {
-    let folder = S3PresetRepository::folder(owner);
-    let mut names: Vec<PresetName> = paths
-        .iter()
-        .filter_map(|path| PresetName::from_file(path.0.strip_prefix(&folder.0)?))
-        .collect();
-    names.sort();
-    names
+/// The presets among `paths`, which a recursive `ls` of the owner's folder gives as
+/// `<username>/presets/<category>/<name>.json`, sorted by category, then name. What isn't named
+/// like a preset of that owner (a file straight in `presets/`, a deeper folder, not `.json`, an
+/// invalid category or name) is not one: one level of category, no more.
+#[allow(dead_code)] // skeleton: `list` will call it
+fn presets_in(_owner: &Username, _paths: &[StoragePath]) -> Vec<PresetId> {
+    todo!("presets: keep what PresetId::from_file reads below the folder, sorted")
 }
 
 impl PresetRepository for S3PresetRepository {
-    async fn list(&self, owner: &Username) -> Result<Vec<PresetName>, DomainError> {
-        // the trailing slash makes S3 list what is inside the folder
-        let tree = self.storage.ls(&Self::folder(owner), false).await?;
-        Ok(presets_in(owner, &tree.paths))
+    async fn list(&self, _owner: &Username) -> Result<Vec<PresetId>, DomainError> {
+        todo!("presets: storage.ls(<owner>/presets/, recursive: true) (the categories are folders), presets_in")
     }
 
-    async fn get(&self, owner: &Username, name: &PresetName) -> Result<Preset, DomainError> {
-        let path = Self::key(owner, name);
+    async fn get(&self, owner: &Username, id: &PresetId) -> Result<Preset, DomainError> {
+        let path = Self::key(owner, id);
         // `S3Storage::read` says every failure is a lost connection, a missing object too, so
         // whether it is there is asked first (listing by its exact key)
         let found = self
@@ -67,58 +62,79 @@ impl PresetRepository for S3PresetRepository {
             return Err(DomainError::NotFound);
         }
         let mut preset: Preset = serde_json::from_str(&self.storage.read(&path).await?)?;
-        // the file's name is the preset's name: one edited by hand to say another would be listed
-        // under one name and read under the other
-        preset.name = name.clone();
+        // the file's path is the preset's id: one edited by hand to say another would be listed
+        // under one id and read under the other
+        preset.id = id.clone();
         Ok(preset)
     }
 
     async fn write(&self, owner: &Username, preset: &Preset) -> Result<Preset, DomainError> {
-        let path = Self::key(owner, &preset.name);
+        let path = Self::key(owner, &preset.id);
         self.storage
             .write(&path, &serde_json::to_vec(preset)?)
             .await?;
         Ok(preset.clone())
     }
 
-    async fn delete(&self, owner: &Username, name: &PresetName) -> Result<(), DomainError> {
-        self.storage.delete(&Self::key(owner, name)).await
+    async fn delete(&self, owner: &Username, id: &PresetId) -> Result<(), DomainError> {
+        self.storage.delete(&Self::key(owner, id)).await
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use domain::storyboard::preset::{PresetCategory, PresetName};
+
     use super::*;
 
     fn alice() -> Username {
         Username("alice".into())
     }
 
-    #[test]
-    fn a_preset_is_kept_under_its_owners_presets_folder() {
-        let key = S3PresetRepository::key(&alice(), &PresetName("zongli".into()));
-        assert_eq!(key.0, "alice/presets/zongli.json");
+    fn id(category: &str, name: &str) -> PresetId {
+        PresetId {
+            category: PresetCategory(category.into()),
+            name: PresetName(name.into()),
+        }
     }
 
     #[test]
-    fn the_presets_are_the_json_files_of_the_folder_sorted_by_name() {
+    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
+    fn a_preset_is_kept_under_its_owners_presets_folder_and_its_category() {
+        let key = S3PresetRepository::key(&alice(), &id("characters", "zongli"));
+        assert_eq!(key.0, "alice/presets/characters/zongli.json");
+    }
+
+    #[test]
+    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
+    fn the_presets_are_the_json_files_one_level_down_sorted_by_category_then_name() {
         let paths: Vec<StoragePath> = [
-            "alice/presets/zongli.json",
-            "alice/presets/ayaka.json",
-            // not presets: a deeper folder, not json, a bad name, someone else's, a story
-            "alice/presets/sub/x.json",
-            "alice/presets/notes.txt",
-            "alice/presets/Bad Name.json",
-            "bob/presets/bob.json",
+            "alice/presets/characters/zongli.json",
+            "alice/presets/background/cybercity.json",
+            "alice/presets/characters/ayaka.json",
+            // not presets: no category, too deep, not json, a bad name, someone else's, a story
+            "alice/presets/old.json",
+            "alice/presets/characters/sub/x.json",
+            "alice/presets/characters/notes.txt",
+            "alice/presets/characters/Bad Name.json",
+            "alice/presets/Bad Category/x.json",
+            "bob/presets/characters/bob.json",
             "alice/beach/v1.t2i.json",
         ]
         .iter()
         .map(|p| StoragePath(p.to_string()))
         .collect();
         let found: Vec<String> = presets_in(&alice(), &paths)
-            .into_iter()
-            .map(|n| n.0)
+            .iter()
+            .map(PresetId::to_string)
             .collect();
-        assert_eq!(found, ["ayaka", "zongli"]);
+        assert_eq!(
+            found,
+            [
+                "background/cybercity",
+                "characters/ayaka",
+                "characters/zongli"
+            ]
+        );
     }
 }

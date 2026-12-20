@@ -35,7 +35,7 @@ impl<R: PresetListRepo> UsecaseAPI<ListPresetsResponse> for PresetListSvc<'_, R>
 
 #[cfg(test)]
 mod tests {
-    use domain::storyboard::preset::PresetName;
+    use domain::storyboard::preset::{PresetCategory, PresetId, PresetName};
     use pkg::{
         auth::claims::{AuthClaims, Username},
         id::{TraceFlag, TraceId},
@@ -44,6 +44,13 @@ mod tests {
 
     use super::*;
     use crate::application::ports::repository::preset::MockPresetRepository;
+
+    fn id(name: &str) -> PresetId {
+        PresetId {
+            category: PresetCategory("characters".into()),
+            name: PresetName(name.into()),
+        }
+    }
 
     struct Repos(MockPresetRepository);
     impl HasPreset for Repos {
@@ -73,12 +80,7 @@ mod tests {
         repo.expect_list()
             .withf(|owner| owner.0 == "alice")
             .once()
-            .returning(|_| {
-                Ok(vec![
-                    PresetName("ayaka".into()),
-                    PresetName("zongli".into()),
-                ])
-            });
+            .returning(|_| Ok(vec![id("ayaka"), id("zongli")]));
         let listed = PresetListSvc::new(&Repos(repo), &alice()).exec().await;
         assert_eq!(listed.unwrap().presets.len(), 2);
     }

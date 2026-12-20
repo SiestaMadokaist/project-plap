@@ -44,7 +44,7 @@ impl<R: PresetReadRepo> UsecaseAPI<ReadPresetResponse> for PresetReadSvc<'_, R> 
 
 #[cfg(test)]
 mod tests {
-    use domain::storyboard::preset::{Preset, PresetName};
+    use domain::storyboard::preset::{Preset, PresetCategory, PresetId, PresetName};
     use pkg::{
         auth::claims::{AuthClaims, Username},
         id::{TraceFlag, TraceId},
@@ -54,6 +54,13 @@ mod tests {
 
     use super::*;
     use crate::application::ports::repository::preset::MockPresetRepository;
+
+    fn id(name: &str) -> PresetId {
+        PresetId {
+            category: PresetCategory("characters".into()),
+            name: PresetName(name.into()),
+        }
+    }
 
     struct Repos(MockPresetRepository);
     impl HasPreset for Repos {
@@ -78,18 +85,20 @@ mod tests {
     }
 
     fn payload() -> ReadPresetPayload {
-        ReadPresetPayload(PresetName("zongli".into()))
+        ReadPresetPayload(id("zongli"))
     }
 
     #[tokio::test]
     async fn reads_the_asked_preset_of_the_logged_in_user() {
         let mut repo = MockPresetRepository::new();
         repo.expect_get()
-            .withf(|owner, name| owner.0 == "alice" && name.0 == "zongli")
+            .withf(|owner, name| {
+                owner.0 == "alice" && name.name.0 == "zongli" && name.category.0 == "characters"
+            })
             .once()
             .returning(|_, name| {
                 Ok(Preset {
-                    name: name.clone(),
+                    id: name.clone(),
                     params: Params::new(),
                     loras: vec![],
                 })
@@ -97,7 +106,7 @@ mod tests {
         let read = PresetReadSvc::new(&Repos(repo), &alice(), payload())
             .exec()
             .await;
-        assert_eq!(read.unwrap().0.name.0, "zongli");
+        assert_eq!(read.unwrap().0.id, id("zongli"));
     }
 
     #[tokio::test]
