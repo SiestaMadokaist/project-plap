@@ -1,5 +1,10 @@
 use domain::{billing::IdrRate, errors::DomainError};
-use pkg::types::{strings::URL, time::Timestamp};
+use pkg::types::{
+    money::{Idr, Rate, Usd},
+    strings::URL,
+    time::Timestamp,
+};
+use serde_json::Value;
 
 use crate::application::ports::clients::billing::RateClient;
 
@@ -16,8 +21,17 @@ pub struct IndodaxPair(String);
 pub const DEFAULT_RATE_PAIR: &str = "usdtidr";
 
 impl IndodaxPair {
-    pub fn new(_id: &str) -> Result<Self, DomainError> {
-        todo!("billing: non-empty, only a-z and 0-9; anything else is an error naming the value")
+    pub fn new(id: &str) -> Result<Self, DomainError> {
+        let plain = !id.is_empty()
+            && id
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+        if !plain {
+            return Err(DomainError::ValidationError(format!(
+                "an Indodax pair is lowercase letters and digits only, got {id:?}"
+            )));
+        }
+        Ok(Self(id.to_string()))
     }
 
     pub fn as_str(&self) -> &str {
@@ -35,24 +49,63 @@ impl IndodaxPair {
 /// an error naming the pair, and not a parse that "worked". The rate is best effort, so the bill
 /// would otherwise lose its rupiah figures with nothing saying why: the usecase logs the
 /// error, and the error says which pair to look at in `/api/pairs`.
+#[derive(Debug)]
 pub struct IndodaxRates {
-    #[allow(dead_code)] // skeleton: nothing reads them until the impl is written
     client: reqwest::Client,
-    #[allow(dead_code)]
     base: URL,
-    #[allow(dead_code)]
     pair: IndodaxPair,
 }
 
 impl IndodaxRates {
     /// `base` is `https://indodax.com`; a parameter so a test can point it elsewhere.
-    pub fn new(_client: reqwest::Client, _base: URL, _pair: IndodaxPair) -> Self {
-        todo!("billing: keep them")
+    pub fn new(client: reqwest::Client, base: URL, pair: IndodaxPair) -> Self {
+        Self {
+            client,
+            base: URL(base.0.trim_end_matches('/').to_string()),
+            pair,
+        }
     }
 }
 
 impl RateClient for IndodaxRates {
-    async fn usd_idr(&self, _now: Timestamp) -> Result<IdrRate, DomainError> {
-        todo!("billing: GET /api/ticker/<pair>, no `ticker` in the answer is an error naming the pair, ticker.last parsed, then Rate::new (which refuses what is not a rate)")
+    async fn usd_idr(&self, now: Timestamp) -> Result<IdrRate, DomainError> {
+        let pair = self.pair.as_str();
+        let unreachable = |e: reqwest::Error| {
+            DomainError::HttpConnectionFailed(format!("indodax: {}", e.without_url()))
+        };
+        let response = self
+            .client
+            .get(self.base.e(&format!("/api/ticker/{pair}")).0)
+            .send()
+            .await
+            .map_err(unreachable)?;
+        let status = response.status();
+        let text = response.text().await.map_err(unreachable)?;
+        // an unknown pair may well be answered with a 200 and an error object: what matters is
+        // whether there is a ticker
+        let ticker = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|body| body.get("ticker").cloned())
+            .ok_or_else(|| {
+                DomainError::ApiError(format!(
+                    "indodax has no ticker for {pair:?} (HTTP {status}): look at /api/pairs for its id"
+                ))
+            })?;
+        // `last` is a string of a number; a bare number is taken too
+        let last = match &ticker["last"] {
+            Value::String(s) => s.trim().parse::<f64>().ok(),
+            Value::Number(n) => n.as_f64(),
+            _ => None,
+        }
+        .ok_or_else(|| {
+            DomainError::ApiError(format!("indodax's ticker of {pair:?} has no usable `last`"))
+        })?;
+        let rate = Rate::<Usd, Idr>::new(last)
+            .map_err(|e| DomainError::ApiError(format!("indodax's rate of {pair:?}: {e}")))?;
+        // the date is our clock: Indodax's `server_time` is not in the unit its docs say
+        Ok(IdrRate {
+            rate,
+            fetched_at: now,
+        })
     }
 }

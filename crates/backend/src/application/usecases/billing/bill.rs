@@ -1,3 +1,4 @@
+use chrono::Datelike;
 use domain::{
     billing::{bill_of, CostSnapshot},
     ctx::Context,
@@ -10,8 +11,15 @@ use pkg::{
 };
 
 use crate::application::ports::{
-    clients::container::{HasCostClient, HasRateClient},
-    repository::container::{HasBillingCache, HasUser},
+    clients::{
+        billing::{CostClient, RateClient},
+        container::{HasCostClient, HasRateClient},
+    },
+    repository::{
+        billing::BillingCache,
+        container::{HasBillingCache, HasUser},
+        user::UserRepository,
+    },
     usecase::UsecaseAPI,
 };
 
@@ -43,42 +51,95 @@ trait_clients!(BillClients, HasCostClient, HasRateClient);
 /// What is answered is derived from one snapshot (`bill_of`), so its figures are never from two
 /// different fetches.
 pub struct BillSvc<'a, R: BillRepos, C: BillClients> {
-    #[allow(dead_code)] // skeleton: nothing reads the fields until exec is written
     repos: &'a R,
-    #[allow(dead_code)]
     clients: &'a C,
-    #[allow(dead_code)]
     ctx: &'a Context,
     /// the moment of the request (one reading, so the age of the file and the month agree)
-    #[allow(dead_code)]
     now: Timestamp,
     /// `BILLING_TAX_PERCENT`: `Percent(12.0)` is 12%
-    #[allow(dead_code)]
     tax: Percent,
 }
 
 impl<'a, R: BillRepos, C: BillClients> BillSvc<'a, R, C> {
     pub fn new(
-        _repos: &'a R,
-        _clients: &'a C,
-        _ctx: &'a Context,
-        _now: Timestamp,
-        _tax: Percent,
+        repos: &'a R,
+        clients: &'a C,
+        ctx: &'a Context,
+        now: Timestamp,
+        tax: Percent,
     ) -> Self {
-        todo!("billing: keep them")
+        Self {
+            repos,
+            clients,
+            ctx,
+            now,
+            tax,
+        }
     }
 
     /// Asks Cost Explorer and Indodax and writes the result: step 3.
-    #[allow(dead_code)] // skeleton: exec will call it
     async fn refreshed(&self) -> Result<CostSnapshot, DomainError> {
-        todo!("billing: month_to_date, usd_idr (best effort), a snapshot at `now`, cache.write")
+        let days = self.clients.cost_client().month_to_date(self.now).await?;
+        let rate = match self.clients.rate_client().usd_idr(self.now).await {
+            Ok(rate) => Some(rate),
+            Err(e) => {
+                // best effort: the bill goes on in dollars. Say why, since a renamed pair would
+                // otherwise be rupiah quietly gone
+                tracing::error!("no rupiah rate (look at Indodax's /api/pairs): {e}");
+                None
+            }
+        };
+        let snapshot = CostSnapshot {
+            fetched_at: self.now,
+            days,
+            rate,
+        };
+        if let Err(e) = self.repos.billing_cache().write(&snapshot).await {
+            // just paid for: answered all the same, and the next open pays again
+            tracing::error!("the cost snapshot was not kept: {e}");
+        }
+        Ok(snapshot)
     }
 }
 
 impl<R: BillRepos, C: BillClients> UsecaseAPI<BillResponse> for BillSvc<'_, R, C> {
     async fn exec(&self) -> Result<BillResponse, DomainError> {
-        let _ = bill_of;
-        todo!("billing: the owner only, then steps 2 to 5")
+        let auth = self
+            .ctx
+            .auth()
+            .ok_or(DomainError::NotAllowed("unauthorized".into()))?;
+        if !self.repos.user().get(&auth.username).await?.is_owner {
+            return Err(DomainError::NotAllowed(
+                "only the owner can see the bill".into(),
+            ));
+        }
+        let cached = self.repos.billing_cache().read().await?;
+        if let Some(snapshot) = cached.as_ref().filter(|s| s.is_fresh(self.now)) {
+            return Ok(BillResponse(bill_of(snapshot, self.tax, None)));
+        }
+        match self.refreshed().await {
+            Ok(snapshot) => Ok(BillResponse(bill_of(&snapshot, self.tax, None))),
+            Err(e) => match cached.filter(|s| self.is_this_month(s)) {
+                Some(old) => {
+                    let why = format!("Cost Explorer could not be asked: {e}");
+                    Ok(BillResponse(bill_of(&old, self.tax, Some(why))))
+                }
+                None => Err(e),
+            },
+        }
+    }
+}
+
+impl<R: BillRepos, C: BillClients> BillSvc<'_, R, C> {
+    /// whether `snapshot` is of the month `now` is in: an old one of another month would show the
+    /// wrong month, so it is not worth serving as stale
+    fn is_this_month(&self, snapshot: &CostSnapshot) -> bool {
+        match (snapshot.days.first(), self.now.utc()) {
+            (Some(first), Some(now)) => {
+                (first.date.year(), first.date.month()) == (now.year(), now.month())
+            }
+            _ => false,
+        }
     }
 }
 
@@ -222,7 +283,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "billing: not implemented yet (todo!), see planning/todo.md"]
     async fn someone_who_is_not_the_owner_is_refused_before_anything_is_read() {
         // no cache read, no Cost Explorer call: either would panic
         let mut user_repo = MockUserRepository::new();
@@ -240,7 +300,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "billing: not implemented yet (todo!), see planning/todo.md"]
     async fn a_fresh_file_is_answered_without_asking_cost_explorer() {
         // a call to either client would panic
         let (repos, clients) = setup(true, Some(snapshot(Timestamp(NOW.0 - HOUR))));
@@ -250,7 +309,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "billing: not implemented yet (todo!), see planning/todo.md"]
     async fn an_old_file_is_asked_again_and_the_new_snapshot_is_written() {
         let (mut repos, mut clients) = setup(true, Some(snapshot(Timestamp(NOW.0 - 25 * HOUR))));
         clients
@@ -276,7 +334,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "billing: not implemented yet (todo!), see planning/todo.md"]
     async fn without_a_file_cost_explorer_is_asked_and_the_file_is_made() {
         let (mut repos, mut clients) = setup(true, None);
         clients
@@ -294,7 +351,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "billing: not implemented yet (todo!), see planning/todo.md"]
     async fn a_rate_that_failed_is_a_snapshot_without_rupiah_and_not_a_failure() {
         let (mut repos, mut clients) = setup(true, None);
         clients
@@ -319,7 +375,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "billing: not implemented yet (todo!), see planning/todo.md"]
     async fn cost_explorer_down_with_an_old_file_answers_it_marked_stale() {
         let old = Timestamp(NOW.0 - 25 * HOUR);
         let (repos, mut clients) = setup(true, Some(snapshot(old)));
@@ -335,7 +390,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "billing: not implemented yet (todo!), see planning/todo.md"]
     async fn cost_explorer_down_with_no_file_is_the_failure() {
         let (repos, mut clients) = setup(true, None);
         clients
@@ -350,7 +404,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "billing: not implemented yet (todo!), see planning/todo.md"]
     async fn a_snapshot_that_could_not_be_written_is_still_answered() {
         let (mut repos, mut clients) = setup(true, None);
         clients
@@ -372,7 +425,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "billing: not implemented yet (todo!), see planning/todo.md"]
     async fn a_file_that_cannot_be_read_is_an_error_and_is_not_paid_for_again() {
         let mut user_repo = MockUserRepository::new();
         user_repo.expect_get().returning(|_| Ok(user(true)));

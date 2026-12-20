@@ -10,11 +10,11 @@
 //!
 //! **All dates are UTC**, the way AWS bills.
 
-use chrono::NaiveDate;
+use chrono::{Datelike, Months, NaiveDate};
 use pkg::types::{
     money::{Amount, Idr, Rate, Usd},
     time::{Second, Timestamp},
-    unit::Percent,
+    unit::{Multiplier, Percent},
 };
 use serde::{Deserialize, Serialize};
 
@@ -63,13 +63,18 @@ impl CostSnapshot {
     /// Whether it may be served without asking again: under [`MAX_AGE`] old **and** of the month
     /// `now` is in (a file from the last day of a month is under a day old on the 1st, and says
     /// nothing about the new month).
-    pub fn is_fresh(&self, _now: Timestamp) -> bool {
-        todo!("billing: now - fetched_at < MAX_AGE, and the month of `days` is now's")
+    pub fn is_fresh(&self, now: Timestamp) -> bool {
+        let young = now.0 - self.fetched_at.0 < MAX_AGE.0;
+        let (Some(first), Some(now)) = (self.days.first(), now.utc()) else {
+            // no day says which month it is of, or `now` is out of range: nothing to serve
+            return false;
+        };
+        young && (first.date.year(), first.date.month()) == (now.year(), now.month())
     }
 
     /// The month so far: every day, the estimated ones too.
     pub fn current(&self) -> Amount<Usd> {
-        todo!("billing: the sum of the days")
+        self.days.iter().map(|day| day.usd).sum()
     }
 
     /// The month's end, linearly: the average of the **complete** days (not `estimated`) times
@@ -79,7 +84,22 @@ impl CostSnapshot {
     ///
     /// There is no hourly step: the estimate moves once a day, when a day completes.
     pub fn estimate(&self) -> Option<Amount<Usd>> {
-        todo!("billing: complete days' average (per) scaled by the days in the month of the first day")
+        let first = self.days.first()?;
+        let complete: Vec<Amount<Usd>> = self
+            .days
+            .iter()
+            .filter(|day| !day.estimated)
+            .map(|day| day.usd)
+            .collect();
+        if complete.is_empty() {
+            return None;
+        }
+        let per_day = complete
+            .iter()
+            .copied()
+            .sum::<Amount<Usd>>()
+            .per(complete.len() as u32);
+        Some(per_day.scaled(Multiplier(f64::from(days_in_month(first.date)))))
     }
 }
 
@@ -93,8 +113,11 @@ pub struct Priced {
 
 impl Priced {
     /// `usd`, and in rupiah at `rate` if there is one.
-    pub fn at(_usd: Amount<Usd>, _rate: Option<&IdrRate>) -> Self {
-        todo!("billing: idr = usd.convert(rate.rate), if any")
+    pub fn at(usd: Amount<Usd>, rate: Option<&IdrRate>) -> Self {
+        Self {
+            usd,
+            idr: rate.map(|rate| usd.convert(rate.rate)),
+        }
     }
 }
 
@@ -133,8 +156,39 @@ pub struct Bill {
 /// The bill a snapshot says. `stale` is why it could not be renewed, if it is old and that is the
 /// case; the snapshot's own age is not judged here (`is_fresh` is). The tax is added to the
 /// estimate in dollars and then converted, so the rupiah figures are the dollar ones at one rate.
-pub fn bill_of(_snapshot: &CostSnapshot, _tax: Percent, _stale: Option<String>) -> Bill {
-    todo!("billing: current, estimate, estimate_with_tax and the days, each priced at the rate if any")
+pub fn bill_of(snapshot: &CostSnapshot, tax: Percent, stale: Option<String>) -> Bill {
+    let rate = snapshot.rate.as_ref();
+    let estimate = snapshot.estimate();
+    Bill {
+        month: snapshot
+            .days
+            .first()
+            .map(|day| day.date.format("%Y-%m").to_string())
+            .unwrap_or_default(),
+        fetched_at: snapshot.fetched_at,
+        stale,
+        current: Priced::at(snapshot.current(), rate),
+        estimate: estimate.map(|usd| Priced::at(usd, rate)),
+        estimate_with_tax: estimate.map(|usd| Priced::at(usd.plus(tax), rate)),
+        tax,
+        daily: snapshot
+            .days
+            .iter()
+            .map(|day| DailyPriced {
+                date: day.date,
+                priced: Priced::at(day.usd, rate),
+                estimated: day.estimated,
+            })
+            .collect(),
+        rate: snapshot.rate,
+    }
+}
+
+/// how many days the month of `date` has
+fn days_in_month(date: NaiveDate) -> u32 {
+    let first = date.with_day(1).unwrap_or(date);
+    let next = first.checked_add_months(Months::new(1)).unwrap_or(first);
+    (next - first).num_days() as u32
 }
 
 #[cfg(test)]
@@ -170,7 +224,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "billing: not implemented yet (todo!), see planning/todo.md"]
     fn the_current_bill_is_every_day_so_far_the_unfinished_one_too() {
         let s = snapshot(
             NOON,
@@ -180,7 +233,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "billing: not implemented yet (todo!), see planning/todo.md"]
     fn the_estimate_is_the_average_complete_day_times_the_days_in_the_month() {
         // december has 31 days; the average of 10 and 12 is 11; the 3 of the unfinished day
         // is left out
@@ -192,14 +244,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "billing: not implemented yet (todo!), see planning/todo.md"]
     fn there_is_no_estimate_until_a_day_is_complete() {
         assert_eq!(snapshot(NOON, vec![]).estimate(), None);
         assert_eq!(snapshot(NOON, vec![day(1, 3.0, true)]).estimate(), None);
     }
 
     #[test]
-    #[ignore = "billing: not implemented yet (todo!), see planning/todo.md"]
     fn a_snapshot_is_fresh_for_a_day_and_not_a_second_more() {
         let s = snapshot(NOON, vec![day(20, 1.0, true)]);
         assert!(s.is_fresh(Timestamp(NOON.0 + 23 * HOUR)));
@@ -207,7 +257,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "billing: not implemented yet (todo!), see planning/todo.md"]
     fn a_snapshot_of_last_month_is_stale_however_young() {
         // made at 23:00 on 2026-12-31, looked at 01:00 on 2027-01-01
         let made = Timestamp(1_798_758_000);
@@ -216,7 +265,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "billing: not implemented yet (todo!), see planning/todo.md"]
     fn a_figure_is_priced_in_rupiah_only_when_there_is_a_rate() {
         let rate = IdrRate {
             rate: Rate::new(16_000.0).unwrap(),
@@ -230,7 +278,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "billing: not implemented yet (todo!), see planning/todo.md"]
     fn the_bill_says_every_figure_in_rupiah_when_there_is_a_rate() {
         let mut s = snapshot(NOON, vec![day(1, 10.0, false), day(2, 10.0, false)]);
         s.rate = Some(IdrRate {
@@ -251,7 +298,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "billing: not implemented yet (todo!), see planning/todo.md"]
     fn without_a_rate_there_are_dollars_only_and_a_stale_bill_says_why() {
         let s = snapshot(NOON, vec![day(1, 10.0, false)]);
         let bill = bill_of(&s, Percent(12.0), Some("Cost Explorer: timed out".into()));

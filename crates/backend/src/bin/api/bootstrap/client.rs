@@ -7,8 +7,9 @@ use backend::{
     application::{
         ports::clients::{
             container::{
-                HasAttributionSigner, HasAuthValidator, HasCompute, HasDiffusion, HasGpuPreset,
-                HasModelStorage, HasNotification, HasOutputStorage, HasPush, HasRefiner,
+                HasAttributionSigner, HasAuthValidator, HasCompute, HasCostClient, HasDiffusion,
+                HasGpuPreset, HasModelStorage, HasNotification, HasOutputStorage, HasPush,
+                HasRateClient, HasRefiner,
             },
             diffusions::DiffusionClient,
         },
@@ -18,13 +19,14 @@ use backend::{
         },
     },
     infras::{
-        attribution::HmacAttribution, authorizer::client::EthAuth, diffusions::comfyui::ComfyUI,
-        http::internal_builder, notifications::discord::Discord, refiners::ollama::OllamaRefiner,
-        storage::s3::S3Storage,
+        attribution::HmacAttribution, authorizer::client::EthAuth, cost_explorer::AwsCostExplorer,
+        diffusions::comfyui::ComfyUI, http::internal_builder, indodax::IndodaxRates,
+        notifications::discord::Discord, refiners::ollama::OllamaRefiner, storage::s3::S3Storage,
     },
 };
 use domain::ctx;
 use domain::storyboard::workflow::WorkflowKind;
+use pkg::types::{strings::URL, unit::Percent};
 use reqwest::header::HeaderMap;
 
 #[derive(Debug)]
@@ -37,6 +39,8 @@ struct StaticClients {
     push: ApiGatewayPush,
     compute: PlapEc2,
     workflows: WorkflowCache,
+    cost: AwsCostExplorer,
+    rate: IndodaxRates,
 }
 
 pub struct ApiClients<'a, C: ClientCtx> {
@@ -53,6 +57,10 @@ const I2V_TIMEOUT: Duration = Duration::from_secs(60);
 const COMPUTE_TIMEOUT: Duration = Duration::from_secs(9);
 /// generous: a local model may have to be loaded before it can answer
 const REFINER_TIMEOUT: Duration = Duration::from_secs(120);
+/// Indodax's public ticker is one small answer; it is only worth waiting for briefly, since the
+/// bill goes on without a rate
+const RATE_TIMEOUT: Duration = Duration::from_secs(5);
+const INDODAX: &str = "https://indodax.com";
 
 impl StaticClients {
     pub fn arc(env: &ApiEnv, config: &SdkConfig) -> Arc<Self> {
@@ -119,7 +127,43 @@ impl StaticClients {
                 env.refiner_url.clone(),
                 env.refiner_model.clone(),
             ),
+            // Cost Explorer is only in `BILLING_REGION` (us-east-1, checked when the env is read)
+            cost: AwsCostExplorer::new(aws_sdk_costexplorer::Client::new(
+                &config
+                    .to_builder()
+                    .region(aws_config::Region::new(env.billing.region.clone()))
+                    .build(),
+            )),
+            rate: IndodaxRates::new(
+                reqwest::Client::builder()
+                    .timeout(RATE_TIMEOUT)
+                    .build()
+                    .expect("build rate http client cannot fail"),
+                URL(INDODAX.to_string()),
+                env.billing.rate_pair.clone(),
+            ),
         }
+    }
+}
+
+impl<A: ClientCtx> ApiClients<'_, A> {
+    /// `BILLING_TAX_PERCENT`
+    pub fn billing_tax(&self) -> Percent {
+        self.env.billing.tax
+    }
+}
+
+impl<A: ClientCtx> HasCostClient for ApiClients<'_, A> {
+    type Cost = AwsCostExplorer;
+    fn cost_client(&self) -> &Self::Cost {
+        &self.statics.cost
+    }
+}
+
+impl<A: ClientCtx> HasRateClient for ApiClients<'_, A> {
+    type Rate = IndodaxRates;
+    fn rate_client(&self) -> &Self::Rate {
+        &self.statics.rate
     }
 }
 

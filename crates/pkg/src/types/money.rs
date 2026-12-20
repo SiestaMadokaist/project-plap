@@ -59,6 +59,21 @@ pub enum MoneyError {
     },
 }
 
+/// What an [`Amount`] is on the wire.
+#[derive(Serialize, Deserialize)]
+struct AmountWire {
+    currency: String,
+    amount: f64,
+}
+
+/// What a [`Rate`] is on the wire.
+#[derive(Serialize, Deserialize)]
+struct RateWire {
+    base: String,
+    quote: String,
+    per_base: f64,
+}
+
 /// An amount of `C`. **May be negative** (AWS gives credits and refunds back as negative days), and
 /// is always finite: `new` is the only way in, and it refuses NaN and infinity.
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
@@ -68,12 +83,21 @@ pub struct Amount<C: Currency> {
 }
 
 impl<C: Currency> Amount<C> {
-    pub fn new(_amount: f64) -> Result<Self, MoneyError> {
-        todo!("money: refuse NaN and infinity, keep the number")
+    pub fn new(amount: f64) -> Result<Self, MoneyError> {
+        if !amount.is_finite() {
+            return Err(MoneyError::NotFinite(amount));
+        }
+        Ok(Self {
+            amount,
+            _currency: PhantomData,
+        })
     }
 
     pub fn zero() -> Self {
-        todo!("money: new(0.0), which cannot fail")
+        Self {
+            amount: 0.0,
+            _currency: PhantomData,
+        }
     }
 
     /// the number, in units of `C` (dollars, not cents)
@@ -83,58 +107,80 @@ impl<C: Currency> Amount<C> {
 
     /// `rate` of the way up: `Amount::<Usd>::new(100.0)` taxed at `Percent(12.0)` is 112. The
     /// tax is a percent of the amount, added to it; it is not a rate of exchange.
-    pub fn plus(self, _tax: Percent) -> Self {
-        todo!("money: self * (1 + Multiplier::from(tax))")
+    pub fn plus(self, tax: Percent) -> Self {
+        self.scaled(Multiplier(1.0 + Multiplier::from(tax).0))
     }
 
     /// times `by`: `Multiplier(31.0)` is thirty-one of it
-    pub fn scaled(self, _by: Multiplier) -> Self {
-        todo!("money: amount * by")
+    pub fn scaled(self, by: Multiplier) -> Self {
+        Self {
+            amount: self.amount * by.0,
+            _currency: PhantomData,
+        }
     }
 
     /// one `n`th of it, e.g. the average of `n` days. `n` is not 0 (checked by the caller: this
     /// would be infinity, which `Amount` cannot hold, so it panics).
-    pub fn per(self, _n: u32) -> Self {
-        todo!("money: amount / n, panicking on 0")
+    pub fn per(self, n: u32) -> Self {
+        assert!(n != 0, "an amount cannot be divided among 0");
+        Self {
+            amount: self.amount / f64::from(n),
+            _currency: PhantomData,
+        }
     }
 
     /// worth the same in `Q`, at `rate` (how many `Q` one `C` buys)
-    pub fn convert<Q: Currency>(self, _rate: Rate<C, Q>) -> Amount<Q> {
-        todo!("money: amount * rate.per_base")
+    pub fn convert<Q: Currency>(self, rate: Rate<C, Q>) -> Amount<Q> {
+        Amount {
+            amount: self.amount * rate.per_base,
+            _currency: PhantomData,
+        }
     }
 
     /// whole units of `C`, rounded to the nearest (halves away from zero): what rupiah are shown as.
     /// Not `DECIMALS`-aware: it is the whole-unit figure, for the currencies shown that way.
     pub fn rounded(self) -> i64 {
-        todo!("money: amount.round() as i64")
+        self.amount.round() as i64
     }
 }
 
 /// Only the same currency adds up: `Amount<Usd> + Amount<Idr>` does not compile.
 impl<C: Currency> Add for Amount<C> {
     type Output = Amount<C>;
-    fn add(self, _other: Self) -> Self::Output {
-        todo!("money: the sum")
+    fn add(self, other: Self) -> Self::Output {
+        Self {
+            amount: self.amount + other.amount,
+            _currency: PhantomData,
+        }
     }
 }
 
 impl<C: Currency> Sum for Amount<C> {
-    fn sum<I: Iterator<Item = Self>>(_iter: I) -> Self {
-        todo!("money: fold from zero")
+    fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
+        iter.fold(Self::zero(), |sum, one| sum + one)
     }
 }
 
 impl<C: Currency> Serialize for Amount<C> {
-    fn serialize<S: Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
-        todo!("money: {{\"currency\": C::CODE, \"amount\": number}}")
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        AmountWire {
+            currency: C::CODE.to_string(),
+            amount: self.amount,
+        }
+        .serialize(serializer)
     }
 }
 
 impl<'de, C: Currency> Deserialize<'de> for Amount<C> {
-    fn deserialize<D: Deserializer<'de>>(_deserializer: D) -> Result<Self, D::Error> {
-        todo!(
-            "money: read both, WrongCurrency if the code is not C::CODE, then new() for the number"
-        )
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = AmountWire::deserialize(deserializer)?;
+        if wire.currency != C::CODE {
+            return Err(serde::de::Error::custom(MoneyError::WrongCurrency {
+                expected: C::CODE,
+                found: wire.currency,
+            }));
+        }
+        Self::new(wire.amount).map_err(serde::de::Error::custom)
     }
 }
 
@@ -148,8 +194,17 @@ pub struct Rate<Base: Currency, Quote: Currency> {
 }
 
 impl<B: Currency, Q: Currency> Rate<B, Q> {
-    pub fn new(_per_base: f64) -> Result<Self, MoneyError> {
-        todo!("money: NotFinite for NaN and infinity, NotPositive for 0 and below")
+    pub fn new(per_base: f64) -> Result<Self, MoneyError> {
+        if !per_base.is_finite() {
+            return Err(MoneyError::NotFinite(per_base));
+        }
+        if per_base <= 0.0 {
+            return Err(MoneyError::NotPositive(per_base));
+        }
+        Ok(Self {
+            per_base,
+            _pair: PhantomData,
+        })
     }
 
     /// `Quote` per one `Base`
@@ -159,19 +214,36 @@ impl<B: Currency, Q: Currency> Rate<B, Q> {
 
     /// the same pair the other way round: how many `Base` one `Quote` buys
     pub fn inverse(self) -> Rate<Q, B> {
-        todo!("money: 1 / per_base")
+        Rate {
+            per_base: 1.0 / self.per_base,
+            _pair: PhantomData,
+        }
     }
 }
 
 impl<B: Currency, Q: Currency> Serialize for Rate<B, Q> {
-    fn serialize<S: Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
-        todo!("money: {{\"base\": B::CODE, \"quote\": Q::CODE, \"per_base\": number}}")
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        RateWire {
+            base: B::CODE.to_string(),
+            quote: Q::CODE.to_string(),
+            per_base: self.per_base,
+        }
+        .serialize(serializer)
     }
 }
 
 impl<'de, B: Currency, Q: Currency> Deserialize<'de> for Rate<B, Q> {
-    fn deserialize<D: Deserializer<'de>>(_deserializer: D) -> Result<Self, D::Error> {
-        todo!("money: both codes must match the type (WrongCurrency), then new() for the number")
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = RateWire::deserialize(deserializer)?;
+        for (expected, found) in [(B::CODE, wire.base), (Q::CODE, wire.quote)] {
+            if found != expected {
+                return Err(serde::de::Error::custom(MoneyError::WrongCurrency {
+                    expected,
+                    found,
+                }));
+            }
+        }
+        Self::new(wire.per_base).map_err(serde::de::Error::custom)
     }
 }
 
@@ -184,7 +256,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "money: not implemented yet (todo!), see planning/billing.md"]
     fn an_amount_is_finite_and_may_be_negative() {
         assert_eq!(usd(-3.5).get(), -3.5);
         assert!(matches!(
@@ -198,7 +269,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "money: not implemented yet (todo!), see planning/billing.md"]
     fn a_rate_is_above_zero_and_finite() {
         assert!(Rate::<Usd, Idr>::new(18_475.0).is_ok());
         assert!(matches!(
@@ -216,7 +286,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "money: not implemented yet (todo!), see planning/billing.md"]
     fn twelve_percent_on_a_hundred_is_a_hundred_and_twelve() {
         let taxed = usd(100.0).plus(Percent(12.0));
         assert!((taxed.get() - 112.0).abs() < 1e-9);
@@ -224,21 +293,18 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "money: not implemented yet (todo!), see planning/billing.md"]
     fn scaling_and_averaging() {
         assert_eq!(usd(11.0).scaled(Multiplier(31.0)), usd(341.0));
         assert_eq!(usd(22.0).per(2), usd(11.0));
     }
 
     #[test]
-    #[ignore = "money: not implemented yet (todo!), see planning/billing.md"]
     #[should_panic]
     fn an_average_of_no_days_is_a_bug_and_panics() {
         usd(1.0).per(0);
     }
 
     #[test]
-    #[ignore = "money: not implemented yet (todo!), see planning/billing.md"]
     fn amounts_of_one_currency_add_and_sum() {
         assert_eq!(usd(1.5) + usd(2.0), usd(3.5));
         assert_eq!(
@@ -254,7 +320,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "money: not implemented yet (todo!), see planning/billing.md"]
     fn a_conversion_multiplies_by_the_rate_and_goes_to_the_quote_currency() {
         let rate = Rate::<Usd, Idr>::new(16_000.0).unwrap();
         let idr: Amount<Idr> = usd(2.5).convert(rate);
@@ -263,7 +328,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "money: not implemented yet (todo!), see planning/billing.md"]
     fn an_inverse_rate_converts_back() {
         let rate = Rate::<Usd, Idr>::new(16_000.0).unwrap();
         let back: Amount<Usd> = usd(2.5).convert(rate).convert(rate.inverse());
@@ -271,7 +335,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "money: not implemented yet (todo!), see planning/billing.md"]
     fn rounding_goes_to_the_nearest_whole_unit() {
         assert_eq!(Amount::<Idr>::new(1_234.5).unwrap().rounded(), 1_235);
         assert_eq!(Amount::<Idr>::new(1_234.4).unwrap().rounded(), 1_234);
@@ -279,7 +342,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "money: not implemented yet (todo!), see planning/billing.md"]
     fn on_the_wire_an_amount_says_its_currency() {
         let json = serde_json::to_value(usd(12.3)).unwrap();
         assert_eq!(json, serde_json::json!({"currency": "USD", "amount": 12.3}));
@@ -288,7 +350,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "money: not implemented yet (todo!), see planning/billing.md"]
     fn an_amount_read_as_another_currency_is_refused() {
         let json = serde_json::json!({"currency": "IDR", "amount": 12.3});
         assert!(serde_json::from_value::<Amount<Usd>>(json).is_err());
@@ -297,7 +358,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "money: not implemented yet (todo!), see planning/billing.md"]
     fn on_the_wire_a_rate_says_its_pair_and_a_bad_one_is_refused() {
         let rate = Rate::<Usd, Idr>::new(18_475.0).unwrap();
         let json = serde_json::to_value(rate).unwrap();

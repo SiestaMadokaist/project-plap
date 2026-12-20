@@ -3,7 +3,7 @@ use std::sync::Arc;
 use aws_config::SdkConfig;
 use backend::{
     application::ports::repository::container::{
-        HasAgentCommand, HasHotReload, HasStoryTemplate, HasUser, HasWsConnection,
+        HasAgentCommand, HasBillingCache, HasHotReload, HasStoryTemplate, HasUser, HasWsConnection,
     },
     constant::ddb::DDBTable,
     infras::{
@@ -12,11 +12,13 @@ use backend::{
                 agent_command::DDBAgentCommandRepository, hotreload::DDBHotReloadRepository,
                 user::DDBUserRepository, ws_connection::DDBWsConnectionRepository,
             },
-            multi::story::S3StoryRepository,
+            multi::{billing::S3BillingCache, story::S3StoryRepository},
         },
         storage::s3::S3Storage,
     },
 };
+
+use domain::storage::StoragePrefix;
 
 use crate::env::ApiEnv;
 
@@ -25,6 +27,7 @@ pub struct ApiRepos {
     hotreload: DDBHotReloadRepository,
     user: DDBUserRepository,
     story: S3StoryRepository,
+    billing: S3BillingCache,
     ws_connection: DDBWsConnectionRepository,
 }
 
@@ -56,6 +59,20 @@ impl ApiRepos {
             ),
             user: DDBUserRepository::new(client.clone(), DDBTable::Users.table_name(stage)),
             story: S3StoryRepository::new(storage),
+            // its own bucket and folder, in the region Cost Explorer is in
+            billing: S3BillingCache::new(S3Storage::new(
+                config.clone(),
+                env.billing
+                    .region
+                    .as_str()
+                    .try_into()
+                    .expect("BILLING_REGION must be a valid region"),
+                env.billing.bucket.clone(),
+                StoragePrefix(env.billing.rootdir.clone()),
+                "tmp/".into(),
+                1024 * 1024,
+                None,
+            )),
             ws_connection: DDBWsConnectionRepository::new(
                 client.clone(),
                 DDBTable::WsConnections.table_name(stage),
@@ -89,6 +106,13 @@ impl HasUser for ApiRepos {
     type User = DDBUserRepository;
     fn user(&self) -> &Self::User {
         &self.user
+    }
+}
+
+impl HasBillingCache for ApiRepos {
+    type BillingCache = S3BillingCache;
+    fn billing_cache(&self) -> &Self::BillingCache {
+        &self.billing
     }
 }
 

@@ -13,7 +13,7 @@ API_URL                  = $(shell cd terraform && terraform output -raw api_url
 
 .PHONY: all fullcheck ci-build ci-lint ci-test ci-typos ci-frontend verify check lint fmt test typos build package plan deploy trusted-deploy run api-run api-watch \
         api-invoke ws-invoke cron-invoke tf-init clean \
-        external-build api-build api-package api-deploy ws-build ws-package ws-deploy \
+        external-build api-build api-sanity api-package api-deploy ws-build ws-package ws-deploy \
         ec2-test ec2-build ec2-package ec2-deploy trusted-watch trusted-build reaper-build reaper-package reaper-deploy frontend-serve frontend-build frontend-deploy \
         coverage coverage-summary coverage-lcov dynamo dynamo-tables pm2 pm2-stop \
         pm2build local-build api-start trusted-start frontend-start
@@ -118,7 +118,13 @@ package: build ec2-package
 api-build:
 	cargo lambda build -p backend --release --arm64 $(FEATURES) --bin api
 
-api-package: api-build
+# Reads the api's env the way the api does and stops, before anything is built for the lambda or
+# zipped: a wrong value (BILLING_REGION not us-east-1, a tax that isn't a number) stops the deploy
+# here and not at the first request. A host build: the arm64 lambda binary can't run on this machine.
+api-sanity:
+	SANITY_RUN=true ENV_PATH=$(ENV_DIR)/.env.api cargo run -p backend --bin api
+
+api-package: api-sanity api-build
 	mkdir -p $(DIST_DIR)
 	@echo "unzipped size api: $$(du -h target/lambda/api/bootstrap | cut -f1)"
 	rm -f $(DIST_DIR)/api.zip
