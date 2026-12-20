@@ -54,7 +54,7 @@ fn invalid(what: &str, s: &str) -> FormatError {
 /// **`presets` is not a theme.** A user's presets live in `<username>/presets/`, and the themes
 /// are read off the folders of `<username>/`, so a theme named `presets` would show up as a
 /// folder of stories that is not one, and a story written into it would sit among the presets.
-/// `try_from` must refuse it (see `planning/presets.md`, step 1).
+/// `try_from` must refuse it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Theme(pub String);

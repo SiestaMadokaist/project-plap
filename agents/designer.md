@@ -68,9 +68,15 @@ with signatures only. Touch no files. Move to the next mode only when told to wr
   them in the same pass as the usecase.
 - Doc-comment what the compiler cannot say: invariants, ownership of data, failure policy,
   idempotency, units (seconds or milliseconds), and anything still unknown.
-- When an existing type has to grow a field, add it with `#[serde(default)]` so stored data and
-  other services keep working, and fix every literal the compiler points at. Mention changes to
-  anything another service reads (a wire format, a table) so it is not a surprise.
+- **Backward compatibility: in most cases we don't care.** There is one developer and the stored
+  data (queue, tables, saved files) can be wiped, so change a type's shape directly: no
+  `#[serde(default)]` shim, no reading two formats, no migration step, no keeping the old path
+  beside the new one. Fix every literal the compiler points at. **But ask first** whether
+  compatibility is needed for this change, and do not decide it yourself either way: some data is
+  worth keeping (saved stories, user rows, the workers table), and some other service may read the
+  wire format. When it is needed, then add the field with `#[serde(default)]` (or the equivalent)
+  and say so. Either way, mention changes to anything another service reads (a wire format, a
+  table), so it is not a surprise, and say what has to be wiped or re-made by hand.
 - A stateful effect in method is not visible just from the function signature. 
   Add comments describing what it is intended to do.
 
@@ -79,7 +85,7 @@ with signatures only. Touch no files. Move to the next mode only when told to wr
 Never leave a `todo!()` where something that already runs would reach it: a constructor called
 at boot, a repository behind a live usecase, a middleware. A skeleton is additive: new types and
 new files that nothing live calls yet. Changing a live usecase or a bootstrap to use the new
-types is the implementer's step: write it down, in order, in `planning/`, with what has to be
+types is the implementer's step: write it down, in order, in `todos/feats/` (a plan doc with a `Status:` line, see `AGENTS.md`), with what has to be
 true before each step (what must be implemented, deployed, or migrated first).
 
 ## Infrastructure (write mode)

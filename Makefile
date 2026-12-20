@@ -198,7 +198,7 @@ reaper-package: reaper-build
 	zip -j $(DIST_DIR)/reaper.zip target/lambda/reaper/bootstrap $(ENV_DIR)/.env.reaper
 
 # no -auto-approve: it changes IAM and a table, so read the plan first. The slot rows are made
-# by hand afterwards (planning/worker-split.md, step 2).
+# by hand afterwards (todos/feats/workers-are-slots.md, step 2).
 reaper-deploy: reaper-package
 	cd terraform && terraform apply $(TF_VARS) \
 		-target=aws_dynamodb_table.workers \

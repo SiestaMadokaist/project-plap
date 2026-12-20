@@ -55,13 +55,13 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "dash: not implemented yet (todo!), see planning/worker-split.md"]
+    #[ignore = "dash: not implemented yet (todo!), see todos/feats/workers-are-slots.md"]
     fn it_is_dash() {
         assert_eq!(platform(vec![]).platform(), Platform::Dash);
     }
 
     #[tokio::test]
-    #[ignore = "dash: not implemented yet (todo!), see planning/worker-split.md"]
+    #[ignore = "dash: not implemented yet (todo!), see todos/feats/workers-are-slots.md"]
     async fn dashs_instance_becomes_an_active_worker() {
         let got = platform(vec![instance("d-1", Some("w1"), "running")])
             .active()
@@ -74,7 +74,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "dash: not implemented yet (todo!), see planning/worker-split.md"]
+    #[ignore = "dash: not implemented yet (todo!), see todos/feats/workers-are-slots.md"]
     async fn dash_is_active_unless_it_is_terminated() {
         let got = platform(vec![
             instance("d-1", Some("w1"), "running"),
@@ -89,7 +89,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "dash: not implemented yet (todo!), see planning/worker-split.md"]
+    #[ignore = "dash: not implemented yet (todo!), see todos/feats/workers-are-slots.md"]
     async fn an_instance_dash_cannot_name_the_owner_of_is_nobodys() {
         let got = platform(vec![instance("d-1", None, "running")])
             .active()
@@ -99,7 +99,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "dash: not implemented yet (todo!), see planning/worker-split.md"]
+    #[ignore = "dash: not implemented yet (todo!), see todos/feats/workers-are-slots.md"]
     async fn a_listing_that_failed_is_an_error_and_not_a_shorter_list() {
         let mut client = MockDashClient::new();
         client
@@ -109,7 +109,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "dash: not implemented yet (todo!), see planning/worker-split.md"]
+    #[ignore = "dash: not implemented yet (todo!), see todos/feats/workers-are-slots.md"]
     async fn terminating_goes_to_dash() {
         let mut client = MockDashClient::new();
         client

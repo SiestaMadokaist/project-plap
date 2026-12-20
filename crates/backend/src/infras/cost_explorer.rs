@@ -97,8 +97,8 @@ impl CostClient for AwsCostExplorer {
 /// The only region Cost Explorer's endpoint is in, and so the only one `BILLING_REGION` may be.
 pub const BILLING_REGION: &str = "us-east-1";
 
-/// The `BILLING_*` env of the api. Not read by `ApiEnv::from_env` yet: wiring it is a step in
-/// `planning/billing.md` (a `todo!` there would stop the api from starting).
+/// The `BILLING_*` env of the api, read by `ApiEnv::from_env` (so `make api-sanity` checks it before
+/// a deploy).
 #[derive(Debug, Clone, PartialEq)]
 pub struct BillingEnv {
     /// `BILLING_REGION`: must be [`BILLING_REGION`], because that is where Cost Explorer is (the

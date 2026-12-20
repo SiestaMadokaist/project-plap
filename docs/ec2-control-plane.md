@@ -71,4 +71,4 @@ The caller never sends where to launch from or its own address. A spawn launches
 
 ## Idle instances
 
-Nothing here ends an instance that has gone quiet: the `reaper` Lambda does, from outside the instance (`crates/reaper`, schedule in `terraform/eventbridge.tf`, `make reaper-deploy`). Its design is in `planning/ec2-reaper.md` and `planning/worker-split.md`.
+Nothing here ends an instance that has gone quiet: the `reaper` Lambda does, from outside the instance (`crates/reaper`, schedule in `terraform/eventbridge.tf`, `make reaper-deploy`). Its design is in `todos/feats/workers-are-slots.md`.

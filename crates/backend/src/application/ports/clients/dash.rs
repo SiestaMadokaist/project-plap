@@ -11,7 +11,7 @@ use domain::{
 /// reachable, so a spawn is not one call: `spawn` only creates the machine, and what makes it a
 /// worker (its token, the setup script) is pushed over ssh once `ssh_endpoint` says it is
 /// reachable. That second part is not designed here yet: the direction is a Step Functions
-/// workflow (check, wait, push, activate or roll back), see `planning/worker-split.md`.
+/// workflow (check, wait, push, activate or roll back), see `todos/feats/workers-are-slots.md`.
 #[cfg_attr(test, mockall::automock)]
 #[allow(async_fn_in_trait)]
 pub trait DashClient {

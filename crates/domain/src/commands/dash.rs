@@ -92,20 +92,20 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "dash: not implemented yet (todo!), see planning/worker-split.md"]
+    #[ignore = "dash: not implemented yet (todo!), see todos/feats/workers-are-slots.md"]
     fn it_is_reachable_with_no_reason_or_an_empty_one() {
         assert!(endpoint("null").is_reachable());
         assert!(endpoint(r#""""#).is_reachable());
     }
 
     #[test]
-    #[ignore = "dash: not implemented yet (todo!), see planning/worker-split.md"]
+    #[ignore = "dash: not implemented yet (todo!), see todos/feats/workers-are-slots.md"]
     fn it_is_not_reachable_while_dash_says_why() {
         assert!(!endpoint(r#""instance is starting""#).is_reachable());
     }
 
     #[test]
-    #[ignore = "dash: not implemented yet (todo!), see planning/worker-split.md"]
+    #[ignore = "dash: not implemented yet (todo!), see todos/feats/workers-are-slots.md"]
     fn the_password_never_shows_in_debug() {
         let text = format!("{:?}", endpoint("null"));
         assert!(!text.contains("hunter2-per-machine"), "{text}");

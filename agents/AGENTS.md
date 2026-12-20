@@ -64,3 +64,25 @@ type currently implements it. Endpoint X always returns `DtoX`; what `DtoX`
 wraps internally can change freely without breaking `PlapApi`'s assumptions
 about what endpoint X returns.
 
+
+## Plan docs carry their progress
+
+A plan is a file in `todos/feats/` (gitignored: nothing in `planning/` is tracked any more except
+the `.ts` sketches). It starts with a `Status:` line, so a stale plan can't pass for a live one.
+The stages, in order: **design** (brainstormed, maybe a skeleton) -> **backend** -> **frontend** ->
+**done**. A plan with only one side (a backend-only change) skips the other.
+
+```
+Status: backend (2026-12-21): steps 1-3 built, step 4 next. Nothing in the frontend yet.
+```
+
+- **Only move it when the user says a feature is implemented.** "The backend is done" moves it to
+  `frontend` (or `done`); do not infer it from the code and write it as fact. If you did read the code
+  to answer a question, say so in the line ("read off the code, not confirmed by the owner").
+- Move the **body** along with the status: the lists of `todo!`s, "not wired yet", and "what is
+  additive" in the doc go stale first. Fix them in the same edit, and mention it.
+- When it reaches **done**: set `Status: done (<date>)`, copy anything that is still open into
+  `todos/feats/` (or `todos/bugfix/` if it is wrong today), and say the doc can be deleted. Delete it
+  only when the user says so; git keeps the history. Fix the comments in the code that point at it.
+- `todos/` is gitignored and holds what is left: `todos/feats/` for what is not built, and
+  `todos/bugfix/` for what is wrong or risky today. Both hold plans and what is left of them.

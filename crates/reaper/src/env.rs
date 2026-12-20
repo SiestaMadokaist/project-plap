@@ -33,7 +33,7 @@ pub struct ReaperEnv {
     /// The reaper's **own** wallet for plap-ec2 (`REAPER_PRIVKEY` and `REAPER_ADDRESS`), not the
     /// api's: so it can be revoked, or found in a log, on its own. plap-ec2 lets in the address of
     /// any user of the users table with the role `api` or `worker`, so this wallet needs a user row
-    /// made by hand with the role `api` (`planning/worker-split.md`, step 2). `Role::Worker` is
+    /// made by hand with the role `api` (`todos/feats/workers-are-slots.md`, step 2). `Role::Worker` is
     /// being retired from the Rust side, so `api` is the one to use.
     pub ec2_privkey: EthPriv,
     pub ec2_address: Eth0x,

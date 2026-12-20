@@ -83,7 +83,7 @@ pub struct GpuPreset {
 ///   with `NoCapacity` and the slot is given back.
 ///
 /// It replaces `SpawnRequest::spot` and `SpawnPayload::spot` when the spawn usecase is migrated
-/// (`planning/worker-split.md`, step 6). A spot instance is a persistent request that stops on
+/// (`todos/feats/workers-are-slots.md`, step 6). A spot instance is a persistent request that stops on
 /// interruption, so it can be stopped and started (a quick break costs a disk, not a machine).
 ///
 /// **For the frontend session:** the user must be told, wherever this is chosen, that spot is
