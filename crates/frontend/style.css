@@ -1636,3 +1636,53 @@ body {
 .inference-row.in-range {
   background: var(--tipe-tint, var(--surface-2));
 }
+
+/* the owner's AWS bill, above the compute panel */
+.bill-panel {
+  margin-bottom: 16px;
+}
+
+.bill-figures,
+.bill-daily {
+  margin: 0;
+  padding: 8px 16px;
+  list-style: none;
+}
+
+/* the days, newest first, three to a row */
+.bill-daily {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px 16px;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+}
+
+.bill-day {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+}
+
+.bill-day .field-label {
+  min-width: 2.5em;
+}
+
+@media (max-width: 720px) {
+  .bill-daily {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.bill-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  padding: 3px 0;
+}
+
+.bill-row .field-label {
+  min-width: 12em;
+}

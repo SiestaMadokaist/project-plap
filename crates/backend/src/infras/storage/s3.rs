@@ -22,7 +22,7 @@ use domain::{
     storage::{StorageBucket, StoragePath, StoragePrefix},
 };
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct S3Storage {
     client: Client,
     region: ComputeRegion,

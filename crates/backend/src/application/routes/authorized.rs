@@ -59,6 +59,9 @@ pub enum AuthorizedRoute {
     PresetWrite,
     #[serde(rename = "/story/presets/delete")]
     PresetDelete,
+    // The owner's AWS bill: declared, not routed yet (planning/todo.md, "Monthly bill").
+    #[serde(rename = "/hq/billing")]
+    Billing,
     #[serde(rename = "/refiner/refine")]
     Refine,
 }

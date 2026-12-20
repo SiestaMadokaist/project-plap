@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod billing;
 pub mod hq;
 pub mod preset;
 pub mod reaper;

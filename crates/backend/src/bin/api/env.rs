@@ -1,3 +1,4 @@
+use backend::infras::cost_explorer::BillingEnv;
 use domain::{
     commands::compute::{ComputeRegion, GpuPreset, LaunchTemplate},
     storage::StoragePrefix,
@@ -80,6 +81,11 @@ pub struct ApiEnv {
     /// Ollama chat endpoint, e.g. `http://localhost:11434/api/chat`
     pub refiner_url: URL,
     pub refiner_model: String,
+
+    /// The owner's monthly bill: `BILLING_REGION`, `BILLING_BUCKET`, `BILLING_ROOTDIR`,
+    /// `BILLING_TAX_PERCENT`, and optionally `BILLING_RATE_PAIR`. Read (and so checked) here, which
+    /// runs in `SANITY_RUN`: a wrong one stops the deploy and not the first dashboard open.
+    pub billing: BillingEnv,
 }
 
 /// `GPU_LAUNCH_TEMPLATE`, `GPU_LAUNCH_VERSION` and `GPU_IMAGE_ID`; each may be left empty.
@@ -179,6 +185,14 @@ impl ApiEnv {
                 .map(URL)
                 .expect("REFINER_URL must be set"),
             refiner_model: env::var("REFINER_MODEL").expect("REFINER_MODEL must be set"),
+
+            billing: BillingEnv::from_vars(
+                env::var("BILLING_REGION").ok(),
+                env::var("BILLING_BUCKET").ok(),
+                env::var("BILLING_ROOTDIR").ok(),
+                env::var("BILLING_TAX_PERCENT").ok(),
+                env::var("BILLING_RATE_PAIR").ok().filter(|s| !s.is_empty()),
+            ),
         }
     }
 

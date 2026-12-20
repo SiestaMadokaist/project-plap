@@ -1,4 +1,5 @@
 pub mod agent_command;
+pub mod billing;
 pub mod container;
 pub mod error;
 pub mod hot_reload;

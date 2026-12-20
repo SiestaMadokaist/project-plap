@@ -133,6 +133,7 @@ pub mod fixtures {
                     role,
                     models: vec![],
                     attribution_ttl: None,
+                    is_owner: false,
                 })
             });
         Repos(users)

@@ -3,7 +3,8 @@ use std::sync::Arc;
 use aws_config::SdkConfig;
 use backend::{
     application::ports::repository::container::{
-        HasAgentCommand, HasHotReload, HasPreset, HasStoryTemplate, HasUser, HasWsConnection,
+        HasAgentCommand, HasBillingCache, HasHotReload, HasPreset, HasStoryTemplate, HasUser,
+        HasWsConnection,
     },
     constant::ddb::DDBTable,
     infras::{
@@ -12,11 +13,15 @@ use backend::{
                 agent_command::DDBAgentCommandRepository, hotreload::DDBHotReloadRepository,
                 user::DDBUserRepository, ws_connection::DDBWsConnectionRepository,
             },
-            multi::{preset::S3PresetRepository, story::S3StoryRepository},
+            multi::{
+                billing::S3BillingCache, preset::S3PresetRepository, story::S3StoryRepository,
+            },
         },
         storage::s3::S3Storage,
     },
 };
+
+use domain::storage::StoragePrefix;
 
 use crate::env::ApiEnv;
 
@@ -26,6 +31,7 @@ pub struct ApiRepos {
     user: DDBUserRepository,
     story: S3StoryRepository,
     preset: S3PresetRepository,
+    billing: S3BillingCache,
     ws_connection: DDBWsConnectionRepository,
 }
 
@@ -38,17 +44,15 @@ impl ApiRepos {
         let stage = env.stage();
         let client = aws_sdk_dynamodb::Client::new(config);
         // the stories and the presets are kept in the same bucket and root folder
-        let storage = || {
-            S3Storage::new(
-                config.clone(),
-                env.template_region,
-                env.template_bucket.clone(),
-                env.template_rootdir.clone(),
-                "tmp/".into(),
-                10 * 1024 * 1024,
-                None,
-            )
-        };
+        let storage = S3Storage::new(
+            config.clone(),
+            env.template_region,
+            env.template_bucket.clone(),
+            env.template_rootdir.clone(),
+            "tmp/".into(),
+            10 * 1024 * 1024,
+            None,
+        );
         Self {
             agent_command: DDBAgentCommandRepository::new(
                 client.clone(),
@@ -59,8 +63,22 @@ impl ApiRepos {
                 DDBTable::HotReloads.table_name(stage),
             ),
             user: DDBUserRepository::new(client.clone(), DDBTable::Users.table_name(stage)),
-            story: S3StoryRepository::new(storage()),
-            preset: S3PresetRepository::new(storage()),
+            story: S3StoryRepository::new(storage.clone()),
+            preset: S3PresetRepository::new(storage),
+            // its own bucket and folder, in the region Cost Explorer is in
+            billing: S3BillingCache::new(S3Storage::new(
+                config.clone(),
+                env.billing
+                    .region
+                    .as_str()
+                    .try_into()
+                    .expect("BILLING_REGION must be a valid region"),
+                env.billing.bucket.clone(),
+                StoragePrefix(env.billing.rootdir.clone()),
+                "tmp/".into(),
+                1024 * 1024,
+                None,
+            )),
             ws_connection: DDBWsConnectionRepository::new(
                 client.clone(),
                 DDBTable::WsConnections.table_name(stage),
@@ -94,6 +112,13 @@ impl HasUser for ApiRepos {
     type User = DDBUserRepository;
     fn user(&self) -> &Self::User {
         &self.user
+    }
+}
+
+impl HasBillingCache for ApiRepos {
+    type BillingCache = S3BillingCache;
+    fn billing_cache(&self) -> &Self::BillingCache {
+        &self.billing
     }
 }
 

@@ -228,6 +228,7 @@ mod tests {
                     role,
                     models: vec![],
                     attribution_ttl: ttl.map(pkg::types::time::Second),
+                    is_owner: false,
                 })
             });
         Repos(repo)

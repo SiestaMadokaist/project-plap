@@ -123,6 +123,24 @@ resource "aws_iam_role_policy" "api" {
         ]
       },
       {
+        # BillSvc (usecases/billing/bill.rs): the account's costs for the owner's dashboard.
+        # Cost Explorer has no resource-level permissions, hence "*"; every call is charged, which is
+        # why the usecase keeps the answer a day (cost-ec2.json) and only asks again when it is old.
+        Sid      = "CostExplorerRead"
+        Effect   = "Allow"
+        Action   = ["ce:GetCostAndUsage"]
+        Resource = ["*"]
+      },
+      {
+        # S3BillingCache: BILLING_BUCKET / BILLING_ROOTDIR, i.e. s3://virginia-ramadoka/cost-explorers/.
+        # Get/Put on that folder only. No ListBucket here (the cache reads one exact key); if the
+        # impl lists to see whether the file is there, widen this to the prefix, nothing more.
+        Sid      = "BillingCacheReadWrite"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:PutObject"]
+        Resource = ["arn:aws:s3:::virginia-ramadoka/cost-explorers/*"]
+      },
+      {
         # LaunchCompute/ManageCompute/ListCompute (hq/controls/*.rs), wired into
         # HQInstanceLaunch/HQInstanceControl/HQInstanceList in bin/api/routes/authorized.rs.
         # Spot actions kept from an earlier "in case I can spawn spot instance" pass - RunInstances

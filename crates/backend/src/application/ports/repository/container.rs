@@ -1,5 +1,5 @@
 use crate::application::ports::repository::{
-    agent_command::AgentCommandRepository, hot_reload::HotReloadRepository,
+    agent_command::AgentCommandRepository, billing::BillingCache, hot_reload::HotReloadRepository,
     preset::PresetRepository, prompt_history::PromptHistoryRepository,
     story::StoryTemplateRepository, translation::TranslationRepository, user::UserRepository,
     ws_connection::WsConnectionRepository,
@@ -37,6 +37,11 @@ pub trait HasStoryTemplate {
 pub trait HasPreset {
     type Preset: PresetRepository;
     fn preset(&self) -> &Self::Preset;
+}
+
+pub trait HasBillingCache {
+    type BillingCache: BillingCache;
+    fn billing_cache(&self) -> &Self::BillingCache;
 }
 
 pub trait HasWsConnection {
