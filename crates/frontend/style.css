@@ -1579,6 +1579,64 @@ body {
   margin-top: 8px;
 }
 
+/* presets: the editor under the page title, and the apply row over the scenes */
+.preset-panel {
+  margin-bottom: 20px;
+}
+
+.preset-panel summary {
+  cursor: pointer;
+}
+
+.preset-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.preset-body .tpl-picker {
+  margin-bottom: 0;
+}
+
+.preset-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.preset-lora-row {
+  display: grid;
+  grid-template-columns: 8em minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.preset-lora-row .needs-value {
+  border-color: var(--danger-text);
+}
+
+.preset-actions,
+.preset-apply {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.preset-apply {
+  margin-bottom: 10px;
+}
+
+.preset-apply .tpl-select {
+  margin-bottom: 0;
+}
+
+/* a scene the shared range covers, when it is not all of them */
+.inference-row.in-range {
+  background: var(--tipe-tint, var(--surface-2));
+}
+
 /* the owner's AWS bill, above the compute panel */
 .bill-panel {
   margin-bottom: 16px;

@@ -3,6 +3,7 @@ pub mod billing;
 pub mod container;
 pub mod error;
 pub mod hot_reload;
+pub mod preset;
 pub mod prompt_history;
 pub mod story;
 pub mod translation;

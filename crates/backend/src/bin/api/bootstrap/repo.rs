@@ -3,7 +3,8 @@ use std::sync::Arc;
 use aws_config::SdkConfig;
 use backend::{
     application::ports::repository::container::{
-        HasAgentCommand, HasBillingCache, HasHotReload, HasStoryTemplate, HasUser, HasWsConnection,
+        HasAgentCommand, HasBillingCache, HasHotReload, HasPreset, HasStoryTemplate, HasUser,
+        HasWsConnection,
     },
     constant::ddb::DDBTable,
     infras::{
@@ -12,7 +13,9 @@ use backend::{
                 agent_command::DDBAgentCommandRepository, hotreload::DDBHotReloadRepository,
                 user::DDBUserRepository, ws_connection::DDBWsConnectionRepository,
             },
-            multi::{billing::S3BillingCache, story::S3StoryRepository},
+            multi::{
+                billing::S3BillingCache, preset::S3PresetRepository, story::S3StoryRepository,
+            },
         },
         storage::s3::S3Storage,
     },
@@ -27,6 +30,7 @@ pub struct ApiRepos {
     hotreload: DDBHotReloadRepository,
     user: DDBUserRepository,
     story: S3StoryRepository,
+    preset: S3PresetRepository,
     billing: S3BillingCache,
     ws_connection: DDBWsConnectionRepository,
 }
@@ -39,6 +43,7 @@ impl ApiRepos {
     pub fn new(env: &ApiEnv, config: &SdkConfig) -> Self {
         let stage = env.stage();
         let client = aws_sdk_dynamodb::Client::new(config);
+        // the stories and the presets are kept in the same bucket and root folder
         let storage = S3Storage::new(
             config.clone(),
             env.template_region,
@@ -58,7 +63,8 @@ impl ApiRepos {
                 DDBTable::HotReloads.table_name(stage),
             ),
             user: DDBUserRepository::new(client.clone(), DDBTable::Users.table_name(stage)),
-            story: S3StoryRepository::new(storage),
+            story: S3StoryRepository::new(storage.clone()),
+            preset: S3PresetRepository::new(storage),
             // its own bucket and folder, in the region Cost Explorer is in
             billing: S3BillingCache::new(S3Storage::new(
                 config.clone(),
@@ -120,5 +126,12 @@ impl HasStoryTemplate for ApiRepos {
     type StoryTemplate = S3StoryRepository;
     fn story_template(&self) -> &Self::StoryTemplate {
         &self.story
+    }
+}
+
+impl HasPreset for ApiRepos {
+    type Preset = S3PresetRepository;
+    fn preset(&self) -> &Self::Preset {
+        &self.preset
     }
 }

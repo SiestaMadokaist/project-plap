@@ -49,6 +49,16 @@ pub enum AuthorizedRoute {
     TemplateDelete,
     #[serde(rename = "/story/templates/read")]
     TemplateRead,
+    // Presets (planning/presets.md). The frontend's PresetApi writes these paths by hand, as
+    // TemplateApi does.
+    #[serde(rename = "/story/presets")]
+    PresetList,
+    #[serde(rename = "/story/presets/read")]
+    PresetRead,
+    #[serde(rename = "/story/presets/create")]
+    PresetWrite,
+    #[serde(rename = "/story/presets/delete")]
+    PresetDelete,
     // The owner's AWS bill: declared, not routed yet (planning/todo.md, "Monthly bill").
     #[serde(rename = "/hq/billing")]
     Billing,

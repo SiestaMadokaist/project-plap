@@ -266,20 +266,34 @@ async fn queue_scenes(
     });
 }
 
-/// Picks a run of scenes with one slider, and sends them together.
-#[component]
-pub(super) fn QueueRange(doc: RwSignal<Doc>, senders: StoredValue<Senders>) -> impl IntoView {
+/// The run of scenes that Queue, Apply preset and Clear LoRAs act on, so the three can't hit
+/// different scenes. The signal is the range kept inside the scenes there are now (they may have
+/// been deleted since it was picked), every scene until the slider is touched; the callback sets
+/// it.
+pub(super) fn shared_range(doc: RwSignal<Doc>) -> (Signal<RangeSlice>, Callback<RangeSlice>) {
     let count = Memo::new(move |_| doc.with(|d| i32::try_from(d.keys.len()).unwrap_or(i32::MAX)));
     // `None` until the slider is touched: every scene
     let picked = RwSignal::new(None::<RangeSlice>);
     let range = Signal::derive(move || {
         let last = Index1(count.get().max(INDEX_FIRST.0));
         match picked.get() {
-            // scenes may have been deleted since it was picked
             Some(r) => RangeSlice::new(r.from().min(last), r.to().min(last)),
             None => RangeSlice::new(INDEX_FIRST, last),
         }
     });
+    (range, Callback::new(move |r| picked.set(Some(r))))
+}
+
+/// Picks a run of scenes with one slider (`range`, shared with the preset buttons), and sends
+/// them together.
+#[component]
+pub(super) fn QueueRange(
+    doc: RwSignal<Doc>,
+    senders: StoredValue<Senders>,
+    range: Signal<RangeSlice>,
+    on_pick: Callback<RangeSlice>,
+) -> impl IntoView {
+    let count = Memo::new(move |_| doc.with(|d| i32::try_from(d.keys.len()).unwrap_or(i32::MAX)));
     let note = RwSignal::new(None::<Result<String, String>>);
     let sending = move || {
         doc.with(|d| {
@@ -314,7 +328,7 @@ pub(super) fn QueueRange(doc: RwSignal<Doc>, senders: StoredValue<Senders>) -> i
                 <RangeSlider
                     max=count.into()
                     value=range
-                    on_change=Callback::new(move |r| picked.set(Some(r)))
+                    on_change=on_pick
                 />
                 <button class="ghost-btn" disabled=sending on:click=on_queue>
                     {move || {
