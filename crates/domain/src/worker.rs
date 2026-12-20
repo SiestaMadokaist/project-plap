@@ -94,8 +94,7 @@ impl Worker {
     }
 
     pub fn inactivity_tolerance(&self) -> Second {
-        self
-            .inactivity_tolerance
+        self.inactivity_tolerance
             .unwrap_or(DEFAULT_INACTIVITY_TOLERANCE)
     }
 

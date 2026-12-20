@@ -47,7 +47,10 @@ impl ReaperEnv {
         let must = |name: &str| get(name).unwrap_or_else(|| panic!("{name} must be set"));
         let seconds = |name: &str, default: u64| {
             get(name)
-                .map(|v| v.parse().unwrap_or_else(|_| panic!("{name} must be a number")))
+                .map(|v| {
+                    v.parse()
+                        .unwrap_or_else(|_| panic!("{name} must be a number"))
+                })
                 .unwrap_or(default)
         };
         Self {
