@@ -8,7 +8,6 @@ mod image;
 mod library;
 mod loras;
 mod models;
-#[allow(dead_code)] // skeleton: not mounted yet (planning/presets.md)
 mod presets;
 mod preview;
 mod story_dialog;
@@ -33,6 +32,7 @@ use domain::{
 };
 use leptos::prelude::*;
 use pkg::comfy::workflow::template::WorkflowMeta;
+use pkg::types::range::RangeSlice;
 use pkg::{
     auth::claims::Username,
     auth::claims::JWT,
@@ -55,17 +55,18 @@ use web_sys::HtmlElement;
 use self::{
     args::ArgsInput,
     draft_id::{fill_ids, mint},
-    generate::{generate_scene, GenerateButton, Generation, QueueRange, Senders},
+    generate::{generate_scene, shared_range, GenerateButton, Generation, QueueRange, Senders},
     image::SceneImages,
     image::{Frame, ImageState},
     library::Library,
     models::{load_user_models, UserModels},
+    presets::{ApplyPreset, PresetPanel, Presets},
     preview::DraftPreview,
     story_dialog::StoryDialog,
     workflow::WorkflowPicker,
 };
 use crate::{
-    api::{plap::PlapApi, template::TemplateApi, upload::UploadApi, worker::WorkerApi},
+    api::{plap::PlapApi, preset::PresetApi, template::TemplateApi, upload::UploadApi, worker::WorkerApi},
     cancel::Cancel,
     clipboard,
     components::{dash_bar::DashBar, live_preview::LivePreview, page_title::use_page_title},
@@ -630,6 +631,7 @@ fn StorylineSettings(
     doc: RwSignal<Doc>,
     api: StoredValue<WorkerApi>,
     plap: StoredValue<PlapApi>,
+    presets: Presets,
     user_models: UserModels,
 ) -> impl IntoView {
     let progress = Memo::new(move |_| doc.with(|d| d.refine_progress));
@@ -640,6 +642,7 @@ fn StorylineSettings(
         <div class="scene-columns">
             <div class="scene-column">
                 <WorkflowPicker doc plap user_models />
+                <PresetPanel presets user_models />
             </div>
 
             <div class="scene-column">
@@ -678,6 +681,8 @@ fn SceneRow(
     user_models: UserModels,
     /// pastes the clipboard's scene after the one given
     on_paste: Callback<usize>,
+    /// the scenes Queue, Apply preset and Clear LoRAs act on
+    range: Signal<RangeSlice>,
 ) -> impl IntoView {
     // only image-to-video scenes have images
     let has_image = doc.with_untracked(|d| {
@@ -699,6 +704,13 @@ fn SceneRow(
     let inherited = Memo::new(move |_| doc.with(|d| d.storyline.params.clone()));
 
     let number = move || doc.with(|d| d.position(scene).map(|i| i + 1));
+    // marked only when the range is some of the scenes, or every row would be
+    let in_range = move || {
+        let (r, count) = (range.get(), doc.with(|d| d.keys.len()));
+        let at = number().and_then(|n| i32::try_from(n).ok());
+        let partial = usize::try_from(r.to().0 - r.from().0 + 1).is_ok_and(|n| n < count);
+        partial && at.is_some_and(|n| r.from().0 <= n && n <= r.to().0)
+    };
     let error = move || doc.with(|d| d.errors.get(&scene).cloned());
     let content = move || {
         doc.with(|d| {
@@ -952,6 +964,7 @@ fn SceneRow(
             tabindex="-1"
             on:keydown=on_scene_key
             class:dragging=move || dragging.get() == Some(scene)
+            class:in-range=in_range
             on:dragover=on_drag_over
             on:drop=on_drop
         >
@@ -1097,8 +1110,10 @@ fn StorylineView(
     plap: StoredValue<PlapApi>,
     senders: StoredValue<Senders>,
     library: Library,
+    presets: Presets,
     user_models: UserModels,
 ) -> impl IntoView {
+    let (range, on_pick) = shared_range(doc);
     let tipe = doc.with_untracked(|d| d.storyline.tipe);
     let id = doc.with_untracked(|d| d.storyline.id.to_string());
     let dragging = RwSignal::new(None::<usize>);
@@ -1196,7 +1211,7 @@ fn StorylineView(
                 {move || sync_error().map(|e| view! { <p class="auth-error">{e}</p> })}
 
                 <div hidden=move || settings_hidden.get()>
-                    <StorylineSettings doc api plap user_models />
+                    <StorylineSettings doc api plap presets user_models />
                 </div>
 
                 <div class="tpl-inferences">
@@ -1222,7 +1237,8 @@ fn StorylineView(
                         </button>
                     </div>
                     {move || paste_error().map(|e| view! { <p class="auth-error">{e}</p> })}
-                    <QueueRange doc senders />
+                    <QueueRange doc senders range on_pick />
+                    <ApplyPreset doc presets range />
                     <ul class="item-list tpl-inference-list" class:compact=move || compact.get()>
                         <For
                             each=move || doc.with(|d| d.keys.clone())
@@ -1238,6 +1254,7 @@ fn StorylineView(
                                         senders
                                         user_models
                                         on_paste=Callback::new(move |after| paste.run(Some(after)))
+                                        range
                                     />
                                 }
                             }
@@ -1279,6 +1296,8 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
     let author = session::claims(&jwt)
         .map(|claims| claims.username)
         .unwrap_or_else(|| Username("user".into()));
+    let presets = Presets::new(PresetApi::new(jwt.clone(), host.clone()));
+    presets.refresh();
     let library = Library::new(TemplateApi::new(jwt, host), author);
     library.refresh();
     let user_models = load_user_models(plap);
@@ -1418,7 +1437,7 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
                 <For
                     each=move || library.current()
                     key=|(id, _)| id.clone()
-                    children=move |(_, doc)| view! { <StorylineView doc api uploads plap senders library user_models /> }
+                    children=move |(_, doc)| view! { <StorylineView doc api uploads plap senders library presets user_models /> }
                 />
             </section>
         </main>

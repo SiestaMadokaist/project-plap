@@ -2,6 +2,14 @@ use domain::{
     errors::DomainError,
     storyboard::preset::{Preset, PresetName},
 };
+use dto::{
+    resources::presets::{
+        DeletePresetPayload, ListPresetsResponse, ReadPresetPayload, ReadPresetResponse,
+        WritePresetPayload,
+    },
+    response::{Placeholder, Response},
+};
+use gloo_net::http::Request;
 use pkg::{auth::claims::JWT, types::strings::URL};
 
 /// The caller's presets (`/story/presets*`), like `TemplateApi` is for stories. Every call is
@@ -12,35 +20,60 @@ use pkg::{auth::claims::JWT, types::strings::URL};
 /// `Authorization` header, as in `TemplateApi::send`.
 #[derive(Clone)]
 pub struct PresetApi {
-    #[allow(dead_code)] // skeleton: nothing reads them until the calls are written
     auth: JWT,
-    #[allow(dead_code)]
     host: URL,
 }
 
-#[allow(dead_code)] // skeleton: nothing calls it until the page is wired (planning/presets.md)
 impl PresetApi {
-    pub fn new(_auth: JWT, _host: URL) -> Self {
-        todo!("presets: keep them")
+    pub fn new(auth: JWT, host: URL) -> Self {
+        Self { auth, host }
     }
 
     /// The names of the caller's presets, sorted by name.
     pub async fn list(&self) -> Result<Vec<PresetName>, DomainError> {
-        todo!("presets: POST /story/presets, ListPresetsResponse")
+        let url = self.host.e("/story/presets");
+        let builder = Request::post(&url.0)
+            .build()
+            .map_err(|x| DomainError::Serialize(x.to_string()))?;
+        Ok(self.send::<ListPresetsResponse>(builder).await?.get()?.presets)
     }
 
     /// One preset. `NotFound` if it was deleted since the list.
-    pub async fn read(&self, _name: PresetName) -> Result<Preset, DomainError> {
-        todo!("presets: POST /story/presets/read, ReadPresetResponse")
+    pub async fn read(&self, name: PresetName) -> Result<Preset, DomainError> {
+        let url = self.host.e("/story/presets/read");
+        let builder = Request::post(&url.0)
+            .json(&ReadPresetPayload(name))
+            .map_err(|x| DomainError::Serialize(x.to_string()))?;
+        Ok(self.send::<ReadPresetResponse>(builder).await?.get()?.0)
     }
 
     /// Creates it, or replaces the one of the same name. The server refuses a preset that breaks
     /// `Preset::validate`: the form checks it too, so the user is told before the trip.
-    pub async fn write(&self, _preset: Preset) -> Result<(), DomainError> {
-        todo!("presets: POST /story/presets/create, Placeholder")
+    pub async fn write(&self, preset: Preset) -> Result<(), DomainError> {
+        let url = self.host.e("/story/presets/create");
+        let builder = Request::post(&url.0)
+            .json(&WritePresetPayload(preset))
+            .map_err(|x| DomainError::Serialize(x.to_string()))?;
+        self.send::<Placeholder>(builder).await?.get()?;
+        Ok(())
     }
 
-    pub async fn delete(&self, _name: PresetName) -> Result<(), DomainError> {
-        todo!("presets: POST /story/presets/delete, Placeholder")
+    pub async fn delete(&self, name: PresetName) -> Result<(), DomainError> {
+        let url = self.host.e("/story/presets/delete");
+        let builder = Request::post(&url.0)
+            .json(&DeletePresetPayload(name))
+            .map_err(|x| DomainError::Serialize(x.to_string()))?;
+        self.send::<Placeholder>(builder).await?.get()?;
+        Ok(())
+    }
+
+    async fn send<D: dto::response::DTO>(&self, req: Request) -> Result<Response<D>, DomainError> {
+        req.headers().set("Authorization", &self.auth.0);
+        req.send()
+            .await
+            .map_err(|x| DomainError::HttpConnectionFailed(x.to_string()))?
+            .json()
+            .await
+            .map_err(|x| DomainError::Serialize(x.to_string()))
     }
 }

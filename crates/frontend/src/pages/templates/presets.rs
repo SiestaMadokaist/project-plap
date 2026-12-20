@@ -1,23 +1,39 @@
 //! Presets on the storyboard page: making and keeping them, and putting one on a range of scenes.
 //!
-//! Nothing here is mounted yet (see `planning/presets.md`, step 6): `StorylineView` gets
-//! `<ApplyPreset>` next to `<QueueRange>`, and the page gets `<PresetPanel>`.
+//! `StorylineView` mounts `<ApplyPreset>` and `<ClearLoras>` next to `<QueueRange>` (all three act
+//! on the one range of `generate::shared_range`), and the page mounts `<PresetPanel>`.
 //!
 //! A preset is **copied** onto the scenes, not linked: editing or deleting it later changes no
 //! story, and a story keeps working when the preset is gone.
 
-use domain::storyboard::preset::{LoraAction, Preset, PresetName};
-use leptos::prelude::*;
-use pkg::types::range::RangeSlice;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::{models::UserModels, Doc, ParamRow};
+use domain::{
+    storyboard::{
+        inference::{LorasError, MAX_LORAS},
+        preset::{LoraAction, LoraChange, Preset, PresetName},
+        storyline::{ApplyError, StorylineType},
+    },
+    user::AllowedModel,
+};
+use leptos::prelude::*;
+use pkg::{
+    comfy::workflow::template::Loader,
+    prompt::base::Params,
+    types::{
+        error::FormatError,
+        range::{RangeError, RangeSlice},
+    },
+};
+use wasm_bindgen_futures::spawn_local;
+
+use super::{models::UserModels, Doc, ParamEditor, ParamRow};
 use crate::api::preset::PresetApi;
 
 /// The user's presets and the one being edited: signals, and the trips to the API. Like
 /// `Library` is for stories. Made while the page is built.
 #[derive(Clone, Copy)]
 pub(super) struct Presets {
-    #[allow(dead_code)] // skeleton: the calls are todo!
     api: StoredValue<PresetApi>,
     /// the names on the server, sorted by name (the server sorts)
     pub names: RwSignal<Vec<PresetName>>,
@@ -27,34 +43,117 @@ pub(super) struct Presets {
     pub loaded: RwSignal<Option<Preset>>,
     /// the last list, read, save or delete error
     pub error: RwSignal<Option<String>>,
+    /// the last save or delete that went through
+    pub note: RwSignal<Option<String>>,
 }
 
-#[allow(dead_code)] // skeleton: nothing calls them until the page is wired
 impl Presets {
     /// Must be called while the page is being built.
-    pub fn new(_api: PresetApi) -> Self {
-        todo!("presets: the signals, empty")
+    pub fn new(api: PresetApi) -> Self {
+        Self {
+            api: StoredValue::new(api),
+            names: RwSignal::new(Vec::new()),
+            selected: RwSignal::new(None),
+            loaded: RwSignal::new(None),
+            error: RwSignal::new(None),
+            note: RwSignal::new(None),
+        }
     }
 
     /// Lists the names again. Run once when the page opens, and after a save or a delete.
     pub fn refresh(&self) {
-        todo!("presets: spawn_local api.list -> names, error")
+        let this = *self;
+        let api = self.api.get_value();
+        spawn_local(async move {
+            match api.list().await {
+                Ok(names) => {
+                    this.names.try_set(names);
+                }
+                Err(e) => {
+                    this.error
+                        .try_set(Some(format!("Failed to list presets: {e}")));
+                }
+            }
+        });
     }
 
     /// Picks `name` and reads it into `loaded`. A read that comes back after another pick is
     /// dropped, as `Library::open` does.
-    pub fn open(&self, _name: Option<PresetName>) {
-        todo!("presets: selected, api.read -> loaded, error")
+    pub fn open(&self, name: Option<PresetName>) {
+        let this = *self;
+        self.error.set(None);
+        self.note.set(None);
+        self.selected.set(name.clone());
+        // not the previous one: `ApplyPreset` must never put a preset other than the picked one
+        self.loaded.set(None);
+        let Some(name) = name else { return };
+        let api = self.api.get_value();
+        spawn_local(async move {
+            let reply = api.read(name.clone()).await;
+            if this.selected.try_get_untracked().flatten().as_ref() != Some(&name) {
+                return;
+            }
+            match reply {
+                Ok(preset) => {
+                    this.loaded.try_set(Some(preset));
+                }
+                Err(e) => {
+                    this.error
+                        .try_set(Some(format!("Failed to open {name}: {e}")));
+                    // cleared so that picking it again retries
+                    this.selected.try_set(None);
+                }
+            }
+        });
     }
 
     /// Keeps `preset` (a new one, or a changed one), then refreshes the names. A renamed preset
     /// is a save under the new name and a delete of the old: `old` is that one.
-    pub fn save(&self, _preset: Preset, _old: Option<PresetName>) {
-        todo!("presets: api.write, then api.delete(old) if the name changed, refresh")
+    pub fn save(&self, preset: Preset, old: Option<PresetName>) {
+        let this = *self;
+        let api = self.api.get_value();
+        self.error.set(None);
+        self.note.set(None);
+        spawn_local(async move {
+            let name = preset.name.clone();
+            if let Err(e) = api.write(preset.clone()).await {
+                this.error
+                    .try_set(Some(format!("Failed to save {name}: {e}")));
+                return;
+            }
+            // a crash between the two leaves both: harmless
+            if let Some(old) = old.filter(|old| *old != name) {
+                if let Err(e) = api.delete(old.clone()).await {
+                    this.error.try_set(Some(format!(
+                        "Saved {name}, but failed to remove the old {old}: {e}"
+                    )));
+                }
+            }
+            this.note.try_set(Some(format!("Saved {name}")));
+            this.selected.try_set(Some(name));
+            this.loaded.try_set(Some(preset));
+            this.refresh();
+        });
     }
 
-    pub fn delete(&self, _name: PresetName) {
-        todo!("presets: api.delete, refresh, clear selected and loaded if it was them")
+    pub fn delete(&self, name: PresetName) {
+        let this = *self;
+        let api = self.api.get_value();
+        self.error.set(None);
+        self.note.set(None);
+        spawn_local(async move {
+            if let Err(e) = api.delete(name.clone()).await {
+                this.error
+                    .try_set(Some(format!("Failed to delete {name}: {e}")));
+                return;
+            }
+            if this.selected.try_get_untracked().flatten().as_ref() == Some(&name) {
+                this.selected.try_set(None);
+                this.loaded.try_set(None);
+            }
+            this.note.try_set(Some(format!("Deleted {name}")));
+            this.refresh();
+        });
     }
 }
 
@@ -67,6 +166,17 @@ pub(super) struct LoraRow {
     pub action: RwSignal<LoraAction>,
 }
 
+impl LoraRow {
+    fn new(file: String, action: LoraAction) -> Self {
+        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+        Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            file: RwSignal::new(file),
+            action: RwSignal::new(action),
+        }
+    }
+}
+
 /// A preset while it is being edited: the name, the params as rows (they keep their order and
 /// may be half typed, like the scene's), and the LoRA changes. `to_preset` is what is saved.
 #[derive(Clone)]
@@ -76,22 +186,73 @@ pub(super) struct PresetForm {
     pub loras: RwSignal<Vec<LoraRow>>,
 }
 
-#[allow(dead_code)] // skeleton: nothing calls them until the page is wired
 impl PresetForm {
     /// an empty form, for a new preset
     pub fn blank() -> Self {
-        todo!("presets: empty signals")
+        Self {
+            name: RwSignal::new(String::new()),
+            params: RwSignal::new(Vec::new()),
+            loras: RwSignal::new(Vec::new()),
+        }
     }
 
-    pub fn from_preset(_preset: &Preset) -> Self {
-        todo!("presets: rows from the params (sorted by key, like to_rows), one LoraRow per change")
+    pub fn from_preset(preset: &Preset) -> Self {
+        Self {
+            name: RwSignal::new(preset.name.0.clone()),
+            params: RwSignal::new(super::to_rows(&preset.params)),
+            loras: RwSignal::new(
+                preset
+                    .loras
+                    .iter()
+                    .map(|change| LoraRow::new(change.name.clone(), change.action))
+                    .collect(),
+            ),
+        }
     }
 
     /// The preset the form says, or why it can't be kept: a name that isn't a valid
     /// `PresetName`, or what `Preset::validate` refuses. Rows with an empty key or file are left
     /// out, as the scene's editor does.
     pub fn to_preset(&self) -> Result<Preset, String> {
-        todo!("presets: PresetName::try_from, to_params(rows, &Params::new()), Preset::validate")
+        let name = PresetName::try_from(self.name.get_untracked().trim().to_string()).map_err(
+            |e| match e {
+                FormatError::InvalidContent(why) | FormatError::InvalidPrefix(why) => why,
+            },
+        )?;
+        let params = self
+            .params
+            .with_untracked(|rows| super::to_params(rows, &Params::new()));
+        let loras = self.loras.with_untracked(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let file = row.file.get_untracked().trim().to_string();
+                    (!file.is_empty()).then(|| LoraChange {
+                        name: file,
+                        action: row.action.get_untracked(),
+                    })
+                })
+                .collect()
+        });
+        let preset = Preset {
+            name,
+            params,
+            loras,
+        };
+        preset.validate().map_err(|e| e.to_string())?;
+        Ok(preset)
+    }
+}
+
+/// What a range error says, for the note under the buttons.
+fn range_text(error: RangeError) -> String {
+    match error {
+        RangeError::Overflow(last, target) => format!(
+            "Scene #{} doesn't exist: the storyline has {}",
+            target.0, last.0
+        ),
+        RangeError::Underflow(first, target) => {
+            format!("Scene #{} is before the first one (#{})", target.0, first.0)
+        }
     }
 }
 
@@ -102,73 +263,389 @@ impl Doc {
     /// is what to show (`paste_error`'s way).
     ///
     /// Applying does not save: the storyline shows as unsaved, like after any edit.
-    #[allow(dead_code)] // skeleton: nothing calls it until `ApplyPreset` is written
     pub(super) fn apply_preset(
         &mut self,
-        _preset: &Preset,
-        _range: RangeSlice,
+        preset: &Preset,
+        range: RangeSlice,
     ) -> Result<(), String> {
-        todo!("presets: storyline.apply, map ApplyError to text, evaluate_all")
+        self.storyline
+            .apply(preset, range)
+            .map_err(|e| match e {
+                ApplyError::Range(e) => range_text(e),
+                ApplyError::Loras { scene, why } => match why {
+                    LorasError::Unsupported => format!(
+                        "Scene #{} is a video and takes no LoRA: take the ones to add out of the preset",
+                        scene.0
+                    ),
+                    LorasError::TooMany { would_have } => format!(
+                        "Scene #{} would have {would_have} LoRAs, and a scene holds at most {MAX_LORAS}",
+                        scene.0
+                    ),
+                },
+            })?;
+        self.evaluate_all();
+        Ok(())
     }
-}
 
-impl Doc {
     /// Takes every LoRA off scenes `range` (`Storyline::clear_loras`), and gives how many scenes
     /// had some, for the note. `Err` is what to show: the range is not in the storyline.
     ///
     /// The prompts are not evaluated again: a LoRA is not part of the text. The storyline shows
     /// as unsaved; nothing is asked first, since nothing is saved until Save.
-    #[allow(dead_code)] // skeleton: nothing calls it until `ClearLoras` is written
-    pub(super) fn clear_loras(&mut self, _range: RangeSlice) -> Result<usize, String> {
-        todo!("presets: storyline.clear_loras, map RangeError to text")
+    pub(super) fn clear_loras(&mut self, range: RangeSlice) -> Result<usize, String> {
+        self.storyline.clear_loras(range).map_err(range_text)
+    }
+}
+
+/// The user's own LoRA files, of any family: a preset is not tied to a workflow, so none is
+/// known to filter by. `None` until the models are loaded (or if they failed to).
+fn lora_files(models: &Option<Result<Vec<AllowedModel>, String>>) -> Option<Vec<String>> {
+    match models {
+        Some(Ok(models)) => Some(
+            models
+                .iter()
+                .filter(|m| m.loader == Loader::Lora)
+                .map(|m| m.file.clone())
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+fn action_value(action: LoraAction) -> &'static str {
+    match action {
+        LoraAction::Add => "add",
+        LoraAction::Remove => "remove",
     }
 }
 
 /// The editor of the user's presets: a picker (`presets.names`) with "New", and under it the form
 /// of the picked one: name, params, LoRA changes, Save, Delete.
 ///
-/// The LoRA file of a change is picked from the user's own LoRAs (`user_models`, loader `Lora`),
-/// of any family: a preset is not tied to a workflow, so none is known to filter by. A file that
-/// is in a preset and not in the user's list any more is shown as it is, flagged.
+/// The LoRA file of a change is typed or picked from the user's own LoRAs (`user_models`, loader
+/// `Lora`), of any family. A file that is in a preset and not in the user's list any more is shown
+/// as it is, flagged.
 #[component]
-#[allow(dead_code)] // skeleton: not mounted yet
 pub(super) fn PresetPanel(presets: Presets, user_models: UserModels) -> impl IntoView {
-    let _ = (presets, user_models);
-    todo!("presets: picker, form, save and delete buttons; unsaved-changes note");
-    // the `()` types the body: without it the never type falls back to `()` by accident (denied)
-    #[allow(unreachable_code)]
-    ()
+    // `None` until a preset is picked or "New" is pressed
+    let form = RwSignal::new(None::<PresetForm>);
+    // the name the form was read under, which a rename has to remove
+    let old = RwSignal::new(None::<PresetName>);
+    Effect::new(move |_| {
+        if let Some(preset) = presets.loaded.get() {
+            old.set(Some(preset.name.clone()));
+            form.set(Some(PresetForm::from_preset(&preset)));
+        }
+    });
+
+    let files = Memo::new(move |_| user_models.with(lora_files));
+
+    let on_pick = move |ev: leptos::ev::Event| {
+        let name = PresetName::try_from(event_target_value(&ev)).ok();
+        if name.is_none() {
+            form.set(None);
+            old.set(None);
+        }
+        presets.open(name);
+    };
+    let on_new = move |_| {
+        presets.selected.set(None);
+        presets.loaded.set(None);
+        presets.error.set(None);
+        presets.note.set(None);
+        old.set(None);
+        form.set(Some(PresetForm::blank()));
+    };
+
+    view! {
+        <details class="preset-panel">
+            <summary class="tpl-subtitle">"Presets"</summary>
+            <div class="preset-body">
+                {move || presets.error.get().map(|e| view! { <p class="auth-error">{e}</p> })}
+                {move || presets.note.get().map(|n| view! { <p class="muted">{n}</p> })}
+                <div class="tpl-picker">
+                    <select class="panel-input tpl-select" on:change=on_pick>
+                        <option value="" prop:selected=move || presets.selected.get().is_none()>
+                            "— choose a preset —"
+                        </option>
+                        <For
+                            each=move || presets.names.get()
+                            key=|name| name.clone()
+                            children=move |name| {
+                                let this = name.clone();
+                                let label = name.0.clone();
+                                view! {
+                                    <option
+                                        value=name.0
+                                        prop:selected=move || {
+                                            presets.selected.get().as_ref() == Some(&this)
+                                        }
+                                    >
+                                        {label}
+                                    </option>
+                                }
+                            }
+                        />
+                    </select>
+                    <button class="ghost-btn" on:click=on_new>
+                        "+ New"
+                    </button>
+                </div>
+                {move || {
+                    (presets.selected.get().is_some() && form.with(Option::is_none))
+                        .then(|| view! { <p class="muted">"Loading…"</p> })
+                }}
+                <datalist id="preset-loras">
+                    <For
+                        each=move || files.get().unwrap_or_default()
+                        key=|file| file.clone()
+                        children=move |file| view! { <option value=file></option> }
+                    />
+                </datalist>
+                {move || form.get().map(|f| view! { <PresetEditor form=f old presets files /> })}
+            </div>
+        </details>
+    }
 }
 
-/// Picks a preset and a range of scenes, and puts the one on the other (`Doc::apply_preset`).
-/// The range is the same slider `QueueRange` has, over the scenes of `doc`. An error from the
-/// apply is shown under it and nothing changed; a success says how many scenes it went on.
+/// The form of one preset, with its Save and Delete.
+#[component]
+fn PresetEditor(
+    form: PresetForm,
+    old: RwSignal<Option<PresetName>>,
+    presets: Presets,
+    files: Memo<Option<Vec<String>>>,
+) -> impl IntoView {
+    let PresetForm {
+        name,
+        params,
+        loras,
+    } = form.clone();
+
+    let on_add_lora = move |_| {
+        loras.update(|l| l.push(LoraRow::new(String::new(), LoraAction::Add)));
+    };
+    let on_save = {
+        let form = form.clone();
+        move |_| match form.to_preset() {
+            Ok(preset) => presets.save(preset, old.get_untracked()),
+            Err(why) => presets.error.set(Some(why)),
+        }
+    };
+    let on_delete = move |_| {
+        let Some(name) = old.get_untracked() else {
+            return;
+        };
+        if window()
+            .confirm_with_message(&format!(
+                "Delete preset {name}? Scenes it was put on keep what they got."
+            ))
+            .unwrap_or(false)
+        {
+            presets.delete(name);
+        }
+    };
+
+    view! {
+        <div class="preset-form">
+            <label class="field-label">"Name"</label>
+            <input
+                class="panel-input"
+                placeholder="lowercase letters, digits, _ and -"
+                prop:value=move || name.get()
+                on:input=move |ev| name.set(event_target_value(&ev))
+            />
+            <ParamEditor
+                label="Params (put on each scene; the scene's other params stay)"
+                rows=params
+                on_change=Callback::new(|_| ())
+            />
+            <div class="scene-column">
+                <label class="field-label">"LoRA changes"</label>
+                <For
+                    each=move || loras.get()
+                    key=|row| row.id
+                    children=move |row| {
+                        let unknown = move || {
+                            let file = row.file.get();
+                            let file = file.trim();
+                            !file.is_empty()
+                                && files
+                                    .get()
+                                    .is_some_and(|known| !known.iter().any(|k| k == file))
+                        };
+                        view! {
+                            <div class="preset-lora-row">
+                                <select
+                                    class="panel-input"
+                                    on:change=move |ev| {
+                                        row.action
+                                            .set(
+                                                if event_target_value(&ev) == "remove" {
+                                                    LoraAction::Remove
+                                                } else {
+                                                    LoraAction::Add
+                                                },
+                                            )
+                                    }
+                                >
+                                    {[LoraAction::Add, LoraAction::Remove]
+                                        .into_iter()
+                                        .map(|a| {
+                                            view! {
+                                                <option
+                                                    value=action_value(a)
+                                                    prop:selected=move || row.action.get() == a
+                                                >
+                                                    {action_value(a)}
+                                                </option>
+                                            }
+                                        })
+                                        .collect_view()}
+                                </select>
+                                <input
+                                    class="panel-input"
+                                    class:needs-value=unknown
+                                    list="preset-loras"
+                                    placeholder="LoRA file"
+                                    title=move || {
+                                        unknown().then_some("Not one of your LoRAs any more")
+                                    }
+                                    prop:value=move || row.file.get()
+                                    on:input=move |ev| row.file.set(event_target_value(&ev))
+                                />
+                                <button
+                                    class="peek-btn danger"
+                                    title="Remove change"
+                                    on:click=move |_| loras.update(|l| l.retain(|x| x.id != row.id))
+                                >
+                                    "✕"
+                                </button>
+                            </div>
+                        }
+                    }
+                />
+                <button class="ghost-btn" on:click=on_add_lora>
+                    "+ Add LoRA change"
+                </button>
+            </div>
+            <div class="preset-actions">
+                <button class="ghost-btn" on:click=on_save>
+                    "Save preset"
+                </button>
+                <button
+                    class="ghost-btn danger"
+                    disabled=move || old.get().is_none()
+                    on:click=on_delete
+                >
+                    "Delete"
+                </button>
+            </div>
+        </div>
+    }
+}
+
+/// Picks a preset, and puts it on the scenes of the shared range (`Doc::apply_preset`). An error
+/// from the apply is shown under it and nothing changed; a success says how many scenes it went
+/// on. It puts the preset as the server has it, not the form's unsaved edits.
 ///
-/// Disabled while no preset is picked. An image-to-video storyline can take a preset that has
-/// only params, or removals: one with an LoRA to add is refused by the apply, with the scene
+/// Disabled until the picked preset is read. An image-to-video storyline can take a preset that
+/// has only params, or removals: one with an LoRA to add is refused by the apply, with the scene
 /// that refused.
 #[component]
-#[allow(dead_code)] // skeleton: not mounted yet
-pub(super) fn ApplyPreset(doc: RwSignal<Doc>, presets: Presets) -> impl IntoView {
-    let _ = (doc, presets);
-    todo!("presets: select over presets.names, RangeSlider, Apply button, note");
-    // the `()` types the body: without it the never type falls back to `()` by accident (denied)
-    #[allow(unreachable_code)]
-    ()
-}
+pub(super) fn ApplyPreset(
+    doc: RwSignal<Doc>,
+    presets: Presets,
+    range: Signal<RangeSlice>,
+) -> impl IntoView {
+    let note = RwSignal::new(None::<Result<String, String>>);
+    let ready = move || presets.loaded.with(Option::is_some);
+    let tipe = doc.with_untracked(|d| d.storyline.tipe);
 
-/// "Clear LoRAs (#3–#7)": takes every LoRA off the scenes of the shared range (`Doc::clear_loras`),
-/// and says how many scenes had some ("Cleared 3 scenes", or that there was nothing to clear).
-/// The label carries the range, so what it will hit is on the button.
-///
-/// Not shown on an image-to-video storyline: its scenes have no LoRAs. It takes the range from
-/// the one signal `QueueRange` and `ApplyPreset` use too (`planning/presets.md`, step 5).
-#[component]
-#[allow(dead_code)] // skeleton: not mounted yet
-pub(super) fn ClearLoras(doc: RwSignal<Doc>, range: Signal<RangeSlice>) -> impl IntoView {
-    let _ = (doc, range);
-    todo!("presets: button over the range, note of how many scenes had LoRAs");
-    // the `()` types the body: without it the never type falls back to `()` by accident (denied)
-    #[allow(unreachable_code)]
-    ()
+    let on_pick = move |ev: leptos::ev::Event| {
+        presets.open(PresetName::try_from(event_target_value(&ev)).ok());
+    };
+    let on_apply = move |_| {
+        let Some(preset) = presets.loaded.get_untracked() else {
+            return;
+        };
+        let range = range.get_untracked();
+        let size = range.to().0 - range.from().0 + 1;
+        let applied = doc.try_update(|d| d.apply_preset(&preset, range));
+        note.set(applied.map(|applied| {
+            applied.map(|()| {
+                let scenes = if size == 1 { "scene" } else { "scenes" };
+                format!("Put {} on {size} {scenes}", preset.name)
+            })
+        }));
+    };
+    let on_clear = move |_| {
+        let range = range.get_untracked();
+        let cleared = doc.try_update(|d| d.clear_loras(range));
+        note.set(cleared.map(|cleared| {
+            cleared.map(|n| match n {
+                0 => "None of those scenes had a LoRA".to_string(),
+                1 => "Cleared the LoRAs of 1 scene".to_string(),
+                n => format!("Cleared the LoRAs of {n} scenes"),
+            })
+        }));
+    };
+    let label = move || {
+        let r = range.get();
+        if r.from() == r.to() {
+            format!("#{}", r.from().0)
+        } else {
+            format!("#{}–#{}", r.from().0, r.to().0)
+        }
+    };
+
+    view! {
+        <div class="preset-apply">
+            <select class="panel-input tpl-select" on:change=on_pick>
+                <option value="" prop:selected=move || presets.selected.get().is_none()>
+                    "— choose a preset —"
+                </option>
+                <For
+                    each=move || presets.names.get()
+                    key=|name| name.clone()
+                    children=move |name| {
+                        let this = name.clone();
+                        let label = name.0.clone();
+                        view! {
+                            <option
+                                value=name.0
+                                prop:selected=move || presets.selected.get().as_ref() == Some(&this)
+                            >
+                                {label}
+                            </option>
+                        }
+                    }
+                />
+            </select>
+            <button
+                class="ghost-btn"
+                disabled=move || !ready()
+                title="Copy the preset onto these scenes. Nothing is saved until Save."
+                on:click=on_apply
+            >
+                {move || format!("Apply to {}", label())}
+            </button>
+            <Show when=move || tipe == StorylineType::T2I>
+                <button
+                    class="ghost-btn"
+                    title="Take every LoRA off these scenes. Nothing is saved until Save."
+                    on:click=on_clear
+                >
+                    {move || format!("Clear LoRAs ({})", label())}
+                </button>
+            </Show>
+        </div>
+        {move || {
+            note.get()
+                .map(|outcome| match outcome {
+                    Ok(text) => view! { <p class="muted">{text}</p> }.into_any(),
+                    Err(text) => view! { <p class="auth-error">{text}</p> }.into_any(),
+                })
+        }}
+    }
 }
