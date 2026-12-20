@@ -36,7 +36,7 @@ export function loadEnv(source: Record<string, string | undefined>): Env {
     SENTRY_ENV: source.SENTRY_ENV || 'ec2',
     STAGE: source.STAGE || 'production',
     EC2_REGION: source.EC2_REGION || 'us-east-1',
-    DNS_NAME: source.DNS_NAME || 'plap-engine.ramadoka.com',
+    DNS_NAME: source.DNS_NAME ?? '',
     HOSTED_ZONE_ID: source.HOSTED_ZONE_ID ?? '',
     SECURITY_GROUP: source.SECURITY_GROUP || 'ec2-stable-diffusions',
     TAG_KEY: source.TAG_KEY || 'plap:managed',

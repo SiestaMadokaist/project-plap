@@ -1,5 +1,5 @@
 # ---------------------------------------------------------------------------
-# Custom domain for the websocket: wss://plap-ws.ramadoka.com
+# Custom domain for the websocket: wss://var.ws_domain
 #   Route53 (alias A/AAAA) -> API Gateway v2 regional domain -> the ws stage
 #
 # Mapped at the root, so the url has no /<stage> path. A websocket api can't share the HTTP

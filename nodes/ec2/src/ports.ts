@@ -36,7 +36,7 @@ export interface RunSpec {
   spot: boolean;
 }
 
-/** The one DNS record the engine is reached by (`plap-engine.ramadoka.com`, an A record). */
+/** The one DNS record the engine is reached by (e.g. `plap-engine.example.com`, an A record). */
 export interface Dns {
   /** the record's name */
   readonly name: string;

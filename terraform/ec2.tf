@@ -1,5 +1,5 @@
 # ---------------------------------------------------------------------------
-# EC2 control plane (nodes/ec2, node + typescript): https://plap-ec2.ramadoka.com/compute/...
+# EC2 control plane (nodes/ec2, node + typescript): https://<var.ec2_domain>/compute/...
 #   spawn / list / start / stop / reboot / terminate the GPU instances, and the ip whitelist of their
 #   security group. The instances come and go (spot): the ones it may touch are the ones it tagged.
 #

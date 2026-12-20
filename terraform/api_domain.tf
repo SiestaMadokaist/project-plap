@@ -1,5 +1,5 @@
 # ---------------------------------------------------------------------------
-# Custom domain for the HTTP API: plap-api.ramadoka.com
+# Custom domain for the HTTP API: var.api_domain
 #   Route53 (alias A/AAAA) -> API Gateway v2 regional domain -> $default stage
 #
 # The ACM cert is REGIONAL (same region as the API) — unlike the frontend's,

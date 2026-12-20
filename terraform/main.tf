@@ -8,10 +8,11 @@ terraform {
     }
   }
 
+  # The state bucket is not named here (a backend block cannot read variables, and the repo is
+  # public): `make tf-init` passes it from the gitignored terraform/backend.hcl, see
+  # terraform/backend.hcl.example.
   backend "s3" {
-    bucket  = "serverless.ramadoka.com"
     key     = "terraform/rust-api/terraform.tfstate"
-    region  = "ap-southeast-1"
     encrypt = true
   }
 }

@@ -17,7 +17,7 @@ use std::env;
 /// How the api calls plap-ec2: it is a user there, with the role `api`, and signs every request.
 #[derive(Debug)]
 pub struct Ec2Env {
-    /// where plap-ec2 is, an origin: `https://plap-ec2.ramadoka.com`
+    /// where plap-ec2 is, an origin: `https://plap-ec2.example.com`
     pub url: URL,
     /// the api's own wallet: not `AUTH_PRIVKEY`, which only signs login challenges
     pub privkey: EthPriv,

@@ -21,3 +21,5 @@ o.txt
 samples/outputs
 samples/inputs/images
 playground/
+
+terraform/backend.hcl

@@ -140,15 +140,19 @@ api-deploy: api-package reaper-package
 # A running box doesn't see it: copy it there again and `pm2 restart worker-trusted`.
 # A native build, not a cross build: it needs an x86_64 machine, and the box's glibc must be at
 # least this machine's (built on Ubuntu 24.04, it won't start on 22.04).
-TRUSTED_S3 ?= s3://virginia-ramadoka/comfyui/setup/worker-trusted
+# MODEL_BUCKET is the same bucket as terraform's model_bucket; no default (the repo is public):
+# `make trusted-deploy MODEL_BUCKET=...`, or export it in your shell.
+MODEL_BUCKET ?=
+TRUSTED_S3 ?= s3://$(MODEL_BUCKET)/comfyui/setup/worker-trusted
 # the box's env file (it holds the wallet key: the bucket stays private)
 TRUSTED_ENV ?= $(ENV_DIR)/.env.trusted.remote
-TRUSTED_ENV_S3 ?= s3://virginia-ramadoka/comfyui/setup/worker-trusted.env
+TRUSTED_ENV_S3 ?= s3://$(MODEL_BUCKET)/comfyui/setup/worker-trusted.env
 
 trusted-build:
 	cargo build --release --config 'profile.release.strip=true' -p backend --features datatransfer --bin worker-trusted
 
 trusted-deploy: trusted-build
+	@test -n "$(strip $(MODEL_BUCKET))" || { echo "MODEL_BUCKET is not set: make trusted-deploy MODEL_BUCKET=<bucket>"; exit 1; }
 	aws s3 cp target/release/worker-trusted $(TRUSTED_S3)
 	aws s3 cp $(TRUSTED_ENV) $(TRUSTED_ENV_S3)
 
@@ -250,8 +254,8 @@ external-build:
 # --- frontend (Leptos CSR, requires: cargo install trunk) ---
 
 # Build-time config (API base, bucket names) is baked into the wasm by
-# crates/frontend/build.rs. envs/.env.frontend is exported into the process env,
-# which wins over what build.rs reads itself (.env.frontend.example when absent).
+# crates/frontend/build.rs. envs/.env.frontend (gitignored) is exported into the process env, the
+# only place build.rs reads. A release build without the required keys fails there (see build.rs).
 FRONTEND_ENV = set -a; [ ! -f $(ENV_DIR)/.env.frontend ] || . $(ENV_DIR)/.env.frontend; set +a;
 
 frontend-serve:
@@ -353,10 +357,13 @@ cron-run:
 # 	@cargo lambda invoke cron --invoke-address 127.0.0.1 --data-file events/cron.json
 
 # --- terraform ---
-# Run `make tf-init` once before first deploy
+# Run `make tf-init` once before first deploy. It needs terraform/backend.hcl (gitignored, the state
+# bucket and its region: see terraform/backend.hcl.example) and terraform/terraform.tfvars
+# (see terraform/terraform.tfvars.example).
 
 tf-init:
-	cd terraform && terraform init
+	@test -f terraform/backend.hcl || { echo "terraform/backend.hcl is missing: copy terraform/backend.hcl.example"; exit 1; }
+	cd terraform && terraform init -backend-config=backend.hcl
 
 plan: package
 	cd terraform && terraform plan $(TF_VARS)

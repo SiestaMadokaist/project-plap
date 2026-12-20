@@ -1,5 +1,5 @@
 # ---------------------------------------------------------------------------
-# Frontend hosting: plap.ramadoka.com
+# Frontend hosting: var.frontend_domain
 #   Route53 (alias) -> CloudFront (OAC, HTTPS) -> private S3 bucket
 # Shares state with the rest of terraform/ (backend "s3" in main.tf).
 #
@@ -171,7 +171,7 @@ resource "aws_cloudfront_distribution" "frontend" {
   }
 }
 
-# --- DNS: plap.ramadoka.com -> CloudFront ---
+# --- DNS: var.frontend_domain -> CloudFront ---
 
 resource "aws_route53_record" "frontend_a" {
   zone_id = data.aws_route53_zone.root.zone_id

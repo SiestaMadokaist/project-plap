@@ -102,9 +102,9 @@ pub const BILLING_REGION: &str = "us-east-1";
 #[derive(Debug, Clone, PartialEq)]
 pub struct BillingEnv {
     /// `BILLING_REGION`: must be [`BILLING_REGION`], because that is where Cost Explorer is (the
-    /// bucket is there too: `virginia-ramadoka`)
+    /// bucket is there too: `example-models-bucket`)
     pub region: String,
-    /// `BILLING_BUCKET`, e.g. `virginia-ramadoka`
+    /// `BILLING_BUCKET`, e.g. `example-models-bucket`
     pub bucket: String,
     /// `BILLING_ROOTDIR`, e.g. `cost-explorers/`: `domain::billing::COST_FILE` is kept below it
     pub rootdir: String,
@@ -170,7 +170,7 @@ mod tests {
     fn vars(region: &str, tax: &str) -> BillingEnv {
         BillingEnv::from_vars(
             Some(region.into()),
-            Some("virginia-ramadoka".into()),
+            Some("example-models-bucket".into()),
             Some("cost-explorers/".into()),
             Some(tax.into()),
             None,

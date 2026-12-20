@@ -37,7 +37,7 @@ test('nothing set falls to the safe side: production, no types, one instance', (
   assert.equal(env.SENTRY_ENV, 'ec2');
   assert.equal(env.STAGE, 'production');
   assert.equal(env.EC2_REGION, 'us-east-1');
-  assert.equal(env.DNS_NAME, 'plap-engine.ramadoka.com');
+  assert.equal(env.DNS_NAME, '');
   assert.equal(env.HOSTED_ZONE_ID, '');
   assert.equal(env.SECURITY_GROUP, 'ec2-stable-diffusions');
   assert.equal(env.TAG_KEY, 'plap:managed');

@@ -1,0 +1,11 @@
+# Copy to terraform.tfvars (gitignored) and fill in. None of these has a default in variables.tf.
+root_domain       = "example.com"                # existing Route53 public hosted zone
+frontend_domain   = "plap.example.com"
+api_domain        = "plap-api.example.com"
+ws_domain         = "plap-ws.example.com"
+ec2_domain        = "plap-ec2.example.com"
+ec2_engine_domain = "plap-engine.example.com"
+model_bucket      = "<existing-models-bucket>"    # comfyui/ tree, worker binary, cost-explorers/ cache
+output_bucket     = "<existing-output-bucket>"    # generated files, public-read
+
+# optional: ec2_instance_types = ["g5.xlarge"], ec2_max_instances = 1, ...

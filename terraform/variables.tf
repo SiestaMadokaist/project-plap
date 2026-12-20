@@ -10,10 +10,6 @@ variable "service_name" {
   default = "rust-api"
 }
 
-variable "deploy_bucket" {
-  default = "serverless.ramadoka.com"
-}
-
 variable "memory_size" {
   default = 512
 }
@@ -23,23 +19,19 @@ variable "log_retention_days" {
 }
 
 variable "root_domain" {
-  description = "Existing Route53 public hosted zone"
-  default     = "ramadoka.com"
+  description = "Existing Route53 public hosted zone (e.g. example.com). No default: every domain below comes from terraform.tfvars (gitignored, see terraform.tfvars.example)"
 }
 
 variable "frontend_domain" {
   description = "Hostname that serves the Leptos frontend"
-  default     = "plap.ramadoka.com"
 }
 
 variable "api_domain" {
   description = "Custom domain for the HTTP API"
-  default     = "plap-api.ramadoka.com"
 }
 
 variable "ws_domain" {
   description = "Custom domain for the websocket"
-  default     = "plap-ws.ramadoka.com"
 }
 
 variable "frontend_bucket_name" {
@@ -54,7 +46,6 @@ variable "frontend_price_class" {
 
 variable "ec2_domain" {
   description = "Custom domain for the EC2 control plane (nodes/ec2): called by plap-api and the workers, not by browsers"
-  default     = "plap-ec2.ramadoka.com"
 }
 
 variable "ec2_region" {
@@ -64,7 +55,6 @@ variable "ec2_region" {
 
 variable "ec2_engine_domain" {
   description = "The A record the GPU instance is reached at (ComfyUI, :8188): the control plane points it at an instance of its own when that asks to"
-  default     = "plap-engine.ramadoka.com"
 }
 
 variable "ec2_instance_types" {
@@ -92,4 +82,14 @@ variable "ec2_instance_role" {
 variable "ec2_security_group" {
   description = "Name of the security group the control plane keeps the caller's ip whitelisted in"
   default     = "ec2-stable-diffusions"
+}
+
+variable "model_bucket" {
+  description = "Existing S3 bucket holding the ComfyUI model tree (comfyui/...), the worker binary and the billing cache (cost-explorers/...). No default: set it in terraform.tfvars."
+  type        = string
+}
+
+variable "output_bucket" {
+  description = "Existing S3 bucket for generated files (OUTPUT_BUCKET). Objects are written with a public-read ACL. No default: set it in terraform.tfvars."
+  type        = string
 }

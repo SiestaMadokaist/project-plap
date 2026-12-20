@@ -92,7 +92,7 @@ resource "aws_iam_role_policy" "api" {
         Sid      = "ModelBucketList"
         Effect   = "Allow"
         Action   = ["s3:ListBucket"]
-        Resource = ["arn:aws:s3:::virginia-ramadoka"]
+        Resource = ["arn:aws:s3:::${var.model_bucket}"]
       },
       {
         # PreviewSvc::exec -> storage.read() (get_object) for the .civitai.json, and
@@ -104,22 +104,18 @@ resource "aws_iam_role_policy" "api" {
         Sid      = "ModelBucketObjectReadDelete"
         Effect   = "Allow"
         Action   = ["s3:GetObject", "s3:DeleteObject"]
-        Resource = ["arn:aws:s3:::virginia-ramadoka/comfyui/*"]
+        Resource = ["arn:aws:s3:::${var.model_bucket}/comfyui/*"]
       },
       {
-        # ap3.ramadoka.com = OUTPUT_BUCKET (ApiClients, output_storage), objects written with PublicRead ACL.
+        # var.output_bucket = OUTPUT_BUCKET (ApiClients, output_storage), objects written with PublicRead ACL.
         # DeleteObject: DeleteSvc::run -> storage.delete() (models/delete.rs) also has to clear generated
         # artifacts out of the output bucket.
-        # v.ramadoka.com is not referenced by any current .env.* file or code path - confirm this is still
-        # actually needed before applying.
         Sid    = "OutputBucketReadWrite"
         Effect = "Allow"
         Action = ["s3:GetObject", "s3:PutObject", "s3:PutObjectAcl", "s3:DeleteObject", "s3:ListBucket"]
         Resource = [
-          "arn:aws:s3:::ap3.ramadoka.com",
-          "arn:aws:s3:::ap3.ramadoka.com/*",
-          "arn:aws:s3:::v.ramadoka.com",
-          "arn:aws:s3:::v.ramadoka.com/*",
+          "arn:aws:s3:::${var.output_bucket}",
+          "arn:aws:s3:::${var.output_bucket}/*",
         ]
       },
       {
@@ -132,13 +128,13 @@ resource "aws_iam_role_policy" "api" {
         Resource = ["*"]
       },
       {
-        # S3BillingCache: BILLING_BUCKET / BILLING_ROOTDIR, i.e. s3://virginia-ramadoka/cost-explorers/.
+        # S3BillingCache: BILLING_BUCKET / BILLING_ROOTDIR, i.e. s3://<var.model_bucket>/cost-explorers/.
         # Get/Put on that folder only. No ListBucket here (the cache reads one exact key); if the
         # impl lists to see whether the file is there, widen this to the prefix, nothing more.
         Sid      = "BillingCacheReadWrite"
         Effect   = "Allow"
         Action   = ["s3:GetObject", "s3:PutObject"]
-        Resource = ["arn:aws:s3:::virginia-ramadoka/cost-explorers/*"]
+        Resource = ["arn:aws:s3:::${var.model_bucket}/cost-explorers/*"]
       },
       {
         # LaunchCompute/ManageCompute/ListCompute (hq/controls/*.rs), wired into
@@ -278,7 +274,7 @@ resource "aws_iam_role_policy" "cron" {
         Sid      = "OutputBucketWrite"
         Effect   = "Allow"
         Action   = ["s3:PutObject", "s3:PutObjectAcl"]
-        Resource = ["arn:aws:s3:::ap3.ramadoka.com/*"]
+        Resource = ["arn:aws:s3:::${var.output_bucket}/*"]
       },
     ]
   })
@@ -379,20 +375,20 @@ resource "aws_iam_role_policy" "diffusion_agent" {
         Sid      = "ModelBucketList"
         Effect   = "Allow"
         Action   = ["s3:ListBucket"]
-        Resource = ["arn:aws:s3:::virginia-ramadoka"]
+        Resource = ["arn:aws:s3:::${var.model_bucket}"]
       },
       {
         Sid      = "ModelBucketObjectReadWrite"
         Effect   = "Allow"
         Action   = ["s3:GetObject", "s3:PutObject"]
-        Resource = ["arn:aws:s3:::virginia-ramadoka/*"]
+        Resource = ["arn:aws:s3:::${var.model_bucket}/*"]
       },
       {
         # EC2DiffusionClients::new - output_storage, PublicRead ACL. OUTPUT_BUCKET in .env.diffusion.
         Sid      = "OutputBucketWrite"
         Effect   = "Allow"
         Action   = ["s3:PutObject", "s3:PutObjectAcl"]
-        Resource = ["arn:aws:s3:::ap3.ramadoka.com/*"]
+        Resource = ["arn:aws:s3:::${var.output_bucket}/*"]
       },
       {
         # ComputeEngine::{stop,terminate,reboot}, called via IdleTerminator -> ManageCompute

@@ -1,8 +1,10 @@
 //! Build-time configuration, baked into the wasm bundle.
 //!
-//! Values are read from `.env.frontend.example` at the workspace root by `build.rs`
-//! and passed in via `option_env!`. Nothing here is secret — it all ships to the
-//! browser. Each field falls back to the dev default below when its key is unset.
+//! Values come from the build's process env (`make` exports `envs/.env.frontend` into it) and are
+//! passed in by `build.rs` via `option_env!`. Nothing here is secret — it all ships to the
+//! browser. A debug build (`trunk serve`, `cargo check`, CI) falls back to the placeholders
+//! below when a key is unset; a **release build fails in `build.rs`** instead, so a shipped
+//! bundle can't carry a placeholder.
 
 /// The frontend's compiled-in config. Access through [`ENV`].
 pub struct Env {
@@ -32,11 +34,11 @@ pub const ENV: Env = Env {
     },
     model_bucket: match option_env!("PLAP_MODEL_BUCKET") {
         Some(v) => v,
-        None => "virginia-ramadoka",
+        None => "example-models-bucket",
     },
     io_bucket: match option_env!("PLAP_IO_BUCKET") {
         Some(v) => v,
-        None => "ap3.ramadoka.com",
+        None => "example-output-bucket",
     },
     ws: match option_env!("PLAP_WS") {
         Some(v) => v,
