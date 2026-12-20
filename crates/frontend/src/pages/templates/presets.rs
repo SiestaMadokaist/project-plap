@@ -20,7 +20,10 @@ use leptos::prelude::*;
 use pkg::{
     comfy::workflow::template::Loader,
     prompt::base::Params,
-    types::range::{RangeError, RangeSlice},
+    types::{
+        error::FormatError,
+        range::{RangeError, RangeSlice},
+    },
 };
 use wasm_bindgen_futures::spawn_local;
 
@@ -33,8 +36,10 @@ use crate::api::preset::PresetApi;
 pub(super) struct Presets {
     api: StoredValue<PresetApi>,
     /// the ids on the server, sorted by category, then name (the server sorts)
-    pub names: RwSignal<Vec<PresetId>>,
-    /// the one picked, in the editor and in `ApplyPreset`
+    pub ids: RwSignal<Vec<PresetId>>,
+    /// the category whose presets the pickers list, in the editor and in `ApplyPreset`
+    pub category: RwSignal<Option<PresetCategory>>,
+    /// the one picked, in the editor and in `ApplyPreset`. Always of `category`.
     pub selected: RwSignal<Option<PresetId>>,
     /// the picked one as the server has it, `None` until it has been read
     pub loaded: RwSignal<Option<Preset>>,
@@ -49,7 +54,8 @@ impl Presets {
     pub fn new(api: PresetApi) -> Self {
         Self {
             api: StoredValue::new(api),
-            names: RwSignal::new(Vec::new()),
+            ids: RwSignal::new(Vec::new()),
+            category: RwSignal::new(None),
             selected: RwSignal::new(None),
             loaded: RwSignal::new(None),
             error: RwSignal::new(None),
@@ -57,14 +63,41 @@ impl Presets {
         }
     }
 
-    /// Lists the names again. Run once when the page opens, and after a save or a delete.
+    /// Every category that has a preset, sorted. A category exists while it has a preset.
+    pub fn categories(&self) -> Vec<PresetCategory> {
+        self.ids.with(|ids| categories(ids))
+    }
+
+    /// The names of the presets of the picked category, sorted.
+    pub fn names(&self) -> Vec<PresetName> {
+        let Some(category) = self.category.get() else {
+            return Vec::new();
+        };
+        self.ids.with(|ids| {
+            ids.iter()
+                .filter(|id| id.category == category)
+                .map(|id| id.name.clone())
+                .collect()
+        })
+    }
+
+    /// Lists the ids again. Run once when the page opens, and after a save or a delete.
     pub fn refresh(&self) {
         let this = *self;
         let api = self.api.get_value();
         spawn_local(async move {
             match api.list().await {
-                Ok(names) => {
-                    this.names.try_set(names);
+                Ok(ids) => {
+                    // a category goes when its last preset does
+                    let gone = this
+                        .category
+                        .try_get_untracked()
+                        .flatten()
+                        .is_some_and(|c| !ids.iter().any(|id| id.category == c));
+                    if gone {
+                        this.category.try_set(None);
+                    }
+                    this.ids.try_set(ids);
                 }
                 Err(e) => {
                     this.error
@@ -72,6 +105,21 @@ impl Presets {
                 }
             }
         });
+    }
+
+    /// Picks the category whose presets are listed. The preset picked stays only if it is of that
+    /// category; if it doesn't, nothing is picked, and this says so (`false`) so the caller can
+    /// drop what it shows of it.
+    pub fn open_category(&self, category: Option<PresetCategory>) -> bool {
+        let stays = self
+            .selected
+            .get_untracked()
+            .is_some_and(|id| Some(&id.category) == category.as_ref());
+        self.category.set(category);
+        if !stays {
+            self.open(None);
+        }
+        stays
     }
 
     /// Picks `name` and reads it into `loaded`. A read that comes back after another pick is
@@ -128,6 +176,7 @@ impl Presets {
                 }
             }
             this.note.try_set(Some(format!("Saved {name}")));
+            this.category.try_set(Some(name.category.clone()));
             this.selected.try_set(Some(name));
             this.loaded.try_set(Some(preset));
             this.refresh();
@@ -187,10 +236,10 @@ pub(super) struct PresetForm {
 }
 
 impl PresetForm {
-    /// an empty form, for a new preset
-    pub fn blank() -> Self {
+    /// an empty form, for a new preset: filed under `category`, the one on show, to start with
+    pub fn blank(category: Option<&PresetCategory>) -> Self {
         Self {
-            category: RwSignal::new(String::new()),
+            category: RwSignal::new(category.map(|c| c.0.clone()).unwrap_or_default()),
             name: RwSignal::new(String::new()),
             params: RwSignal::new(Vec::new()),
             loras: RwSignal::new(Vec::new()),
@@ -215,7 +264,14 @@ impl PresetForm {
     /// The id the form says, or why it can't be one: a category or a name that isn't valid.
     /// Both are trimmed.
     fn id(&self) -> Result<PresetId, String> {
-        todo!("presets: PresetCategory::try_from and PresetName::try_from, the reason of either")
+        let why = |e: FormatError| match e {
+            FormatError::InvalidContent(why) | FormatError::InvalidPrefix(why) => why,
+        };
+        let category = PresetCategory::try_from(self.category.get_untracked().trim().to_string())
+            .map_err(why)?;
+        let name =
+            PresetName::try_from(self.name.get_untracked().trim().to_string()).map_err(why)?;
+        Ok(PresetId { category, name })
     }
 
     /// The preset the form says, or why it can't be kept: an id that isn't valid, or what
@@ -319,26 +375,90 @@ fn action_value(action: LoraAction) -> &'static str {
     }
 }
 
-/// The preset an `<option>`'s value is: `<category>/<name>` (what `PresetId`'s `Display` gives),
-/// `None` for the "— choose a preset —" option (an empty value) or anything that isn't one.
-fn id_of_option(_value: &str) -> Option<PresetId> {
-    todo!("presets: PresetId::from_file of value + \".json\"")
+/// The categories of `ids`, each once, sorted: what the pickers and the category field list.
+fn categories(ids: &[PresetId]) -> Vec<PresetCategory> {
+    let mut categories: Vec<PresetCategory> = ids.iter().map(|id| id.category.clone()).collect();
+    categories.sort();
+    categories.dedup();
+    categories
 }
 
-/// The categories of `ids`, each once, sorted: what the category field suggests.
-fn categories(_ids: &[PresetId]) -> Vec<PresetCategory> {
-    todo!("presets: the distinct categories, sorted")
+/// The two pickers of a preset: its category first, then its name among the presets of that
+/// category (disabled until a category is picked). `on_pick` is told what is picked after every
+/// change, `None` when nothing is any more (the category changed to one the preset isn't in, or
+/// the empty option was picked); the picker itself has already opened it.
+#[component]
+fn PresetPicker(
+    presets: Presets,
+    #[prop(into)] on_pick: Callback<Option<PresetId>>,
+) -> impl IntoView {
+    let on_category = move |ev: leptos::ev::Event| {
+        let category = PresetCategory::try_from(event_target_value(&ev)).ok();
+        if !presets.open_category(category) {
+            on_pick.run(None);
+        }
+    };
+    let on_name = move |ev: leptos::ev::Event| {
+        let id = presets.category.get_untracked().and_then(|category| {
+            let name = PresetName::try_from(event_target_value(&ev)).ok()?;
+            Some(PresetId { category, name })
+        });
+        presets.open(id.clone());
+        on_pick.run(id);
+    };
+    view! {
+        <select class="panel-input tpl-select" on:change=on_category>
+            <option value="" prop:selected=move || presets.category.get().is_none()>
+                "— choose a category —"
+            </option>
+            <For
+                each=move || presets.categories()
+                key=|category| category.clone()
+                children=move |category| {
+                    let this = category.clone();
+                    let label = category.0.clone();
+                    view! {
+                        <option
+                            value=category.0
+                            prop:selected=move || presets.category.get().as_ref() == Some(&this)
+                        >
+                            {label}
+                        </option>
+                    }
+                }
+            />
+        </select>
+        <select
+            class="panel-input tpl-select"
+            disabled=move || presets.category.get().is_none()
+            on:change=on_name
+        >
+            <option value="" prop:selected=move || presets.selected.get().is_none()>
+                "— choose a preset —"
+            </option>
+            <For
+                each=move || presets.names()
+                key=|name| name.clone()
+                children=move |name| {
+                    let this = name.clone();
+                    let label = name.0.clone();
+                    view! {
+                        <option
+                            value=name.0
+                            prop:selected=move || {
+                                presets.selected.get().is_some_and(|id| id.name == this)
+                            }
+                        >
+                            {label}
+                        </option>
+                    }
+                }
+            />
+        </select>
+    }
 }
 
-/// `ids` (already sorted by category, then name) as one group per category, for the pickers'
-/// `<optgroup>`s: `characters` with its names, `background` with its names. The pickers still
-/// list them flat as `category/name` until the views use this.
-#[allow(dead_code)] // skeleton: the views don't use it yet (planning/presets.md, categories)
-fn by_category(_ids: &[PresetId]) -> Vec<(PresetCategory, Vec<PresetName>)> {
-    todo!("presets: consecutive ids of one category together, in order")
-}
-
-/// The editor of the user's presets: a picker (`presets.names`) with "New", and under it the form
+/// The editor of the user's presets: a category and a name picker with "New", and under it the form
 /// of the picked one: category, name, params, LoRA changes, Save, Delete.
 ///
 /// The LoRA file of a change is typed or picked from the user's own LoRAs (`user_models`, loader
@@ -359,21 +479,21 @@ pub(super) fn PresetPanel(presets: Presets, user_models: UserModels) -> impl Int
 
     let files = Memo::new(move |_| user_models.with(lora_files));
 
-    let on_pick = move |ev: leptos::ev::Event| {
-        let name = id_of_option(&event_target_value(&ev));
-        if name.is_none() {
+    let on_pick = Callback::new(move |id: Option<PresetId>| {
+        if id.is_none() {
             form.set(None);
             old.set(None);
         }
-        presets.open(name);
-    };
+    });
     let on_new = move |_| {
         presets.selected.set(None);
         presets.loaded.set(None);
         presets.error.set(None);
         presets.note.set(None);
         old.set(None);
-        form.set(Some(PresetForm::blank()));
+        form.set(Some(PresetForm::blank(
+            presets.category.get_untracked().as_ref(),
+        )));
     };
 
     view! {
@@ -383,30 +503,7 @@ pub(super) fn PresetPanel(presets: Presets, user_models: UserModels) -> impl Int
                 {move || presets.error.get().map(|e| view! { <p class="auth-error">{e}</p> })}
                 {move || presets.note.get().map(|n| view! { <p class="muted">{n}</p> })}
                 <div class="tpl-picker">
-                    <select class="panel-input tpl-select" on:change=on_pick>
-                        <option value="" prop:selected=move || presets.selected.get().is_none()>
-                            "— choose a preset —"
-                        </option>
-                        <For
-                            each=move || presets.names.get()
-                            key=|name| name.clone()
-                            children=move |name| {
-                                let this = name.clone();
-                                let value = name.to_string();
-                                let label = value.clone();
-                                view! {
-                                    <option
-                                        value=value
-                                        prop:selected=move || {
-                                            presets.selected.get().as_ref() == Some(&this)
-                                        }
-                                    >
-                                        {label}
-                                    </option>
-                                }
-                            }
-                        />
-                    </select>
+                    <PresetPicker presets on_pick />
                     <button class="ghost-btn" on:click=on_new>
                         "+ New"
                     </button>
@@ -417,7 +514,7 @@ pub(super) fn PresetPanel(presets: Presets, user_models: UserModels) -> impl Int
                 }}
                 <datalist id="preset-categories">
                     <For
-                        each=move || categories(&presets.names.get())
+                        each=move || presets.categories()
                         key=|category| category.clone()
                         children=move |category| view! { <option value=category.0></option> }
                     />
@@ -598,9 +695,6 @@ pub(super) fn ApplyPreset(
     let ready = move || presets.loaded.with(Option::is_some);
     let tipe = doc.with_untracked(|d| d.storyline.tipe);
 
-    let on_pick = move |ev: leptos::ev::Event| {
-        presets.open(id_of_option(&event_target_value(&ev)));
-    };
     let on_apply = move |_| {
         let Some(preset) = presets.loaded.get_untracked() else {
             return;
@@ -637,28 +731,7 @@ pub(super) fn ApplyPreset(
 
     view! {
         <div class="preset-apply">
-            <select class="panel-input tpl-select" on:change=on_pick>
-                <option value="" prop:selected=move || presets.selected.get().is_none()>
-                    "— choose a preset —"
-                </option>
-                <For
-                    each=move || presets.names.get()
-                    key=|name| name.clone()
-                    children=move |name| {
-                        let this = name.clone();
-                        let value = name.to_string();
-                                let label = value.clone();
-                        view! {
-                            <option
-                                value=value
-                                prop:selected=move || presets.selected.get().as_ref() == Some(&this)
-                            >
-                                {label}
-                            </option>
-                        }
-                    }
-                />
-            </select>
+            <PresetPicker presets on_pick=Callback::new(|_| ()) />
             <button
                 class="ghost-btn"
                 disabled=move || !ready()
@@ -684,5 +757,29 @@ pub(super) fn ApplyPreset(
                     Err(text) => view! { <p class="auth-error">{text}</p> }.into_any(),
                 })
         }}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use domain::storyboard::preset::{PresetCategory, PresetId, PresetName};
+
+    use super::categories;
+
+    fn id(category: &str, name: &str) -> PresetId {
+        PresetId {
+            category: PresetCategory(category.into()),
+            name: PresetName(name.into()),
+        }
+    }
+
+    #[test]
+    fn a_category_is_listed_once_and_sorted() {
+        let ids = [id("a", "x"), id("a", "y"), id("b", "x"), id("c", "z")];
+        assert_eq!(
+            categories(&ids),
+            ["a", "b", "c"].map(|c| PresetCategory(c.into()))
+        );
+        assert!(categories(&[]).is_empty());
     }
 }

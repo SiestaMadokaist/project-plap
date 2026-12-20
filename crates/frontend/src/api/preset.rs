@@ -29,7 +29,7 @@ impl PresetApi {
         Self { auth, host }
     }
 
-    /// The names of the caller's presets, sorted by name.
+    /// The ids of the caller's presets, sorted by category, then name.
     pub async fn list(&self) -> Result<Vec<PresetId>, DomainError> {
         let url = self.host.e("/story/presets");
         let builder = Request::post(&url.0)
@@ -43,10 +43,10 @@ impl PresetApi {
     }
 
     /// One preset. `NotFound` if it was deleted since the list.
-    pub async fn read(&self, name: PresetId) -> Result<Preset, DomainError> {
+    pub async fn read(&self, id: PresetId) -> Result<Preset, DomainError> {
         let url = self.host.e("/story/presets/read");
         let builder = Request::post(&url.0)
-            .json(&ReadPresetPayload(name))
+            .json(&ReadPresetPayload(id))
             .map_err(|x| DomainError::Serialize(x.to_string()))?;
         Ok(self.send::<ReadPresetResponse>(builder).await?.get()?.0)
     }
@@ -62,10 +62,10 @@ impl PresetApi {
         Ok(())
     }
 
-    pub async fn delete(&self, name: PresetId) -> Result<(), DomainError> {
+    pub async fn delete(&self, id: PresetId) -> Result<(), DomainError> {
         let url = self.host.e("/story/presets/delete");
         let builder = Request::post(&url.0)
-            .json(&DeletePresetPayload(name))
+            .json(&DeletePresetPayload(id))
             .map_err(|x| DomainError::Serialize(x.to_string()))?;
         self.send::<Placeholder>(builder).await?.get()?;
         Ok(())
