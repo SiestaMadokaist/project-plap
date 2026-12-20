@@ -12,6 +12,8 @@ pub(crate) fn code(e: &DomainError) -> u16 {
         DomainError::RateLimited => 429,
         // try again once the queue is empty: not an outage, so not a 5xx
         DomainError::GPUInUse => 409,
+        // nothing wrong with the request: try again later, or on another market
+        DomainError::NoCapacity => 503,
 
         // --- something failed on our side (5xx) ---
         DomainError::Unhandled => 500,

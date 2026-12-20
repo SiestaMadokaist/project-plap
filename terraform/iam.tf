@@ -75,6 +75,19 @@ resource "aws_iam_role_policy" "api" {
         ]
       },
       {
+        # DDBWorkerRepository (infras/repos/dynamo/worker.rs): `claim` Queries the `platform` index
+        # and UpdateItems the slot it takes; `transition` (a spawn confirming or giving up);
+        # `get` and `touch_activity` in presign_attributed. The rows are made by hand, so no
+        # PutItem and no DeleteItem.
+        Sid    = "WorkersReadWrite"
+        Effect = "Allow"
+        Action = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:UpdateItem"]
+        Resource = [
+          "arn:aws:dynamodb:${var.region}:${local.account_id}:table/${var.stage}-workers",
+          "arn:aws:dynamodb:${var.region}:${local.account_id}:table/${var.stage}-workers/index/platform",
+        ]
+      },
+      {
         # NOTE: no "presets" table exists yet (not in dynamodb.tf, no DDBTable variant, no code path).
         # Add the aws_dynamodb_table resource before this grant does anything.
         Sid      = "PresetsReadWrite"
@@ -256,6 +269,44 @@ resource "aws_iam_role_policy" "cron" {
         Effect   = "Allow"
         Action   = ["s3:PutObject", "s3:PutObjectAcl"]
         Resource = ["arn:aws:s3:::ap3.ramadoka.com/*"]
+      },
+    ]
+  })
+}
+
+# =========================================================================
+# reaper
+# =========================================================================
+
+resource "aws_iam_role" "reaper" {
+  name               = "${var.service_name}-${var.stage}-reaper-role"
+  assume_role_policy = local.lambda_assume_role_policy
+}
+
+resource "aws_iam_role_policy_attachment" "reaper_basic_execution" {
+  role       = aws_iam_role.reaper.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+resource "aws_iam_role_policy" "reaper" {
+  name = "${var.service_name}-${var.stage}-reaper-policy"
+  role = aws_iam_role.reaper.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        # DDBWorkerRepository (infras/repos/dynamo/worker.rs): list_by_platform is a Query on the
+        # `platform` index, and `transition` an UpdateItem (the reaper sets slots right). No
+        # claim, no touch: those are the api's. It reaches EC2 through plap-ec2 over HTTP, signed
+        # as an `api` user, so it has no ec2:* here, and dash has no AWS at all.
+        Sid    = "WorkersReadHeal"
+        Effect = "Allow"
+        Action = ["dynamodb:Query", "dynamodb:UpdateItem"]
+        Resource = [
+          "arn:aws:dynamodb:${var.region}:${local.account_id}:table/${var.stage}-workers",
+          "arn:aws:dynamodb:${var.region}:${local.account_id}:table/${var.stage}-workers/index/platform",
+        ]
       },
     ]
   })

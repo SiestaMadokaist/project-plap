@@ -56,7 +56,7 @@ impl<'a, C: HandleInferenceClients> HandleInference<'a, C> {
     /// this again for the same id waits for the earlier submission instead of
     /// generating twice.
     pub async fn exec(&self) -> Result<(), DomainError> {
-        let diffusion = self.clients.diffusion();
+        let diffusion = self.clients.diffusion(self.task.args.workflow_kind());
         let mut submits = 0;
         loop {
             match diffusion.status(&self.id).await? {

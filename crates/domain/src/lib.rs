@@ -7,4 +7,5 @@ pub mod storage;
 pub mod storyboard;
 pub mod translation;
 pub mod user;
+pub mod worker;
 pub mod ws;

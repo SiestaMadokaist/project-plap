@@ -11,7 +11,7 @@ use bootstrap::{
     engine_dns, ready,
     repo::EC2DiffusionRepo,
 };
-use env::{DiffusionEnv, RemoteEnv};
+use env::{DiffusionEnv, UploadEnv};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
@@ -37,28 +37,38 @@ async fn main() -> anyhow::Result<()> {
         repos.as_ref(),
         pkg::types::time::Second(1),
     );
-    let Some(remote) = &env.remote else {
-        tracing::info!("local worker: outputs stay here, the engine's DNS name is left alone");
-        queue_handler.run().await;
-        return Ok(());
+    let upload = async {
+        match &env.upload {
+            Some(upload) => upload_outputs(upload).await,
+            None => {
+                tracing::info!("UPLOAD_OUTPUT is false: outputs stay here");
+                std::future::pending().await
+            }
+        }
     };
     // side by side: an upload goes on while the queue runs. The queue never ends, so this
     // returns only if the uploader can't start (wrong key or address).
     let work = async {
         tokio::select! {
             () = queue_handler.run() => Ok(()),
-            result = upload_outputs(remote) => result,
+            result = upload => result,
         }
     };
-    let (result, (), ()) = tokio::join!(
-        work,
-        engine_dns::point_at_this_box(remote),
-        ready::announce_when_ready(remote, &env.inference_host.0),
-    );
+    let remote = async {
+        let Some(remote) = &env.remote else {
+            return tracing::info!("local worker: the engine's DNS name is left alone");
+        };
+        let hosts = [env.t2i_host.0.as_str(), env.i2v_host.0.as_str()];
+        tokio::join!(
+            engine_dns::point_at_this_box(remote),
+            ready::announce_when_ready(remote, &hosts),
+        );
+    };
+    let (result, ()) = tokio::join!(work, remote);
     result
 }
 
-async fn upload_outputs(env: &RemoteEnv) -> anyhow::Result<()> {
+async fn upload_outputs(env: &UploadEnv) -> anyhow::Result<()> {
     let uploader = Uploader::new(env)?;
     NewOutputListener::new(
         &uploader,

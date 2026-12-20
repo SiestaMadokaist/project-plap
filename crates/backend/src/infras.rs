@@ -1,12 +1,14 @@
 pub mod attribution;
 pub mod authorizer;
 pub mod civitai;
+pub mod dash;
 pub mod diffusions;
 pub mod ec2;
 pub mod http;
 pub(crate) mod http_error;
 pub mod notifications;
 pub mod plap;
+pub mod platforms;
 pub mod push;
 pub mod raws;
 pub mod refiners;

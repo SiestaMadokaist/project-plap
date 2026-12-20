@@ -1,4 +1,4 @@
-use domain::storyboard::inference::Medium;
+use domain::storyboard::{draft::DraftID, inference::Medium};
 use serde::{Deserialize, Serialize};
 
 /// The subprotocol a client opens the websocket with, followed by its session token:
@@ -17,5 +17,8 @@ pub enum ServerMessage {
         medium: Medium,
         /// not the presigned url: where the file can be read from
         public_url: String,
+        /// the draft it is a preview of, when the upload's file name says one
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        draft_id: Option<DraftID>,
     },
 }

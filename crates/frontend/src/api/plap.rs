@@ -237,9 +237,10 @@ impl PlapApi {
         self.send::<QueueInferenceResponse>(builder).await?.get()
     }
 
-    /// Send one scene straight to the GPU server: no queue, no command.
-    pub async fn call(&self, task: Prepared) -> Result<CallInferenceResponse, DomainError> {
-        let payload = CallInferencePayload { tasks: vec![task] };
+    /// Send tasks straight to the GPU server: no queue, no command. The reply has
+    /// one prompt id per task.
+    pub async fn call(&self, tasks: Vec<Prepared>) -> Result<CallInferenceResponse, DomainError> {
+        let payload = CallInferencePayload { tasks };
         let url = self.host.e("/agents/command/push/call");
         let builder = Request::post(&url.0)
             .json(&payload)

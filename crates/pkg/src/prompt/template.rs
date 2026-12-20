@@ -5,7 +5,7 @@ use crate::prompt::{
     error::PromptError,
 };
 
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq, Eq, Hash)]
 pub struct Template(pub String);
 impl Template {
     /**

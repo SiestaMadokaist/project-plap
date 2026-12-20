@@ -99,6 +99,8 @@ struct Wire {
     tipe: Option<String>,
     public_ip: Option<IpAddr>,
     spot: bool,
+    /// the worker it was launched for: the tag set at spawn
+    owner: Option<String>,
 }
 
 impl From<Wire> for ComputeInstance {
@@ -109,6 +111,7 @@ impl From<Wire> for ComputeInstance {
             is_spot: w.spot,
             status: w.state,
             tipe: w.tipe.unwrap_or_else(|| "unknown".into()),
+            owner: w.owner,
         }
     }
 }
@@ -247,6 +250,11 @@ impl PlapEc2 {
 }
 
 impl ComputeClient for PlapEc2 {
+    async fn list_all(&self) -> Result<Vec<ComputeInstance>, DomainError> {
+        let out: ListOut = self.call("/compute/list-all", None).await?;
+        Ok(out.instances.into_iter().map(Into::into).collect())
+    }
+
     async fn list(&self) -> Result<Vec<ComputeInstance>, DomainError> {
         let out: ListOut = self.call("/compute/list", None).await?;
         Ok(out.instances.into_iter().map(Into::into).collect())

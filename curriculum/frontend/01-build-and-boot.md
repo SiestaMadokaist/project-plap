@@ -39,13 +39,13 @@ There's no `std::env::var` at runtime in a browser, because a browser has no
 environment variables. So config is baked in at **compile time**:
 
 1. `build.rs` reads `.env.frontend` (or `.env.frontend.example`) and emits
-   `cargo:rustc-env=PLAP_API_BASE=...`.
+   `cargo:rustc-env=PLAP_API_LOCAL=...`.
 2. `src/env.rs` reads it with `option_env!` inside a `const`:
 
 ```rust
 // src/env.rs:21
 pub const ENV: Env = Env {
-    api_base: match option_env!("PLAP_API_BASE") {
+    api_local: match option_env!("PLAP_API_LOCAL") {
         Some(v) => v,
         None => "http://127.0.0.1:9001",
     },

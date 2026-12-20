@@ -27,8 +27,10 @@ use backend::application::{
         ws::notify::NotifyNewFile,
     },
 };
-use domain::{ctx::Context, errors::DomainError};
-use dto::resources::uploads::{PresignAttributedPayload, PresignUploadResponse};
+use domain::{ctx::Context, errors::DomainError, storyboard::draft::DraftID};
+use dto::resources::uploads::{
+    PresignAttributedPayload, PresignUploadPayload, PresignUploadResponse,
+};
 use pkg::{
     auth::claims::Username,
     types::time::{Timestamp, TimestampMS},
@@ -231,6 +233,7 @@ async fn announce(
     app: &AppState,
     ctx: &Context,
     username: &Username,
+    draft_id: Option<DraftID>,
     signed: &Result<PresignUploadResponse, DomainError>,
 ) {
     let Ok(signed) = signed else { return };
@@ -240,6 +243,7 @@ async fn announce(
         &clients,
         username,
         &signed.public_url,
+        draft_id,
         Timestamp::now(),
     );
     match tokio::time::timeout(NOTIFY_TIMEOUT, notify.exec()).await {
@@ -251,11 +255,14 @@ async fn announce(
 
 async fn upload_presign(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
     let clients = app.clients.start(&ctx);
-    let signed = PresignUploadSvc::new(&clients, &ctx, p.try_into()?, TimestampMS::now())
+    let payload: PresignUploadPayload = p.try_into()?;
+    // read from the name the file had: the one it gets says nothing
+    let draft_id = DraftID::from_file_name(&payload.filename.0);
+    let signed = PresignUploadSvc::new(&clients, &ctx, payload, TimestampMS::now())
         .exec()
         .await;
     if let Some(auth) = ctx.auth() {
-        announce(&app, &ctx, &auth.username, &signed).await;
+        announce(&app, &ctx, &auth.username, draft_id, &signed).await;
     }
     reply(signed)
 }
@@ -269,6 +276,7 @@ async fn upload_presign_attributed(
     let payload: PresignAttributedPayload = p.try_into()?;
     // whose folder it goes to, and so whose room: the usecase checks the proof for it
     let username = payload.username.clone();
+    let draft_id = DraftID::from_file_name(&payload.filename.0);
     let signed = PresignAttributedSvc::new(
         app.repos.as_ref(),
         &clients,
@@ -278,7 +286,7 @@ async fn upload_presign_attributed(
     )
     .exec()
     .await;
-    announce(&app, &ctx, &username, &signed).await;
+    announce(&app, &ctx, &username, draft_id, &signed).await;
     reply(signed)
 }
 

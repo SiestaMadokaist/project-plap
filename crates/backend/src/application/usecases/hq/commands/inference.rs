@@ -9,6 +9,7 @@ use domain::{
     user::User,
 };
 use pkg::{
+    auth::attribution::stem_for_draft,
     comfy::workflow::template::WorkflowFile,
     macros::trait_clients,
     types::{strings::URL, time::Timestamp},
@@ -78,7 +79,7 @@ fn assert_own_image<C: InferenceChecks>(clients: &C, task: &Prepared) -> Result<
 /// models that fits it. Nothing is queued or sent before all of them pass.
 ///
 /// Each task also gets the proof that `user` asked for it, in `output_stem`: whatever a request put
-/// there is replaced. Only an i2v video is named after it.
+/// there is replaced. The stem also says which draft the task was made from, if it says.
 pub async fn check_tasks<C: InferenceChecks>(
     clients: &C,
     user: &User,
@@ -119,10 +120,11 @@ pub async fn check_tasks<C: InferenceChecks>(
                 .map_err(|e| DomainError::ValidationError(e.to_string()))?,
         }
         let mut task = task.clone();
-        task.output_stem = match task.args {
-            InferenceArgs::LTX(_) => Some(signer.sign(&user.username, now).file_stem()),
-            InferenceArgs::Anima(_) => None,
-        };
+        let stem = signer.sign(&user.username, now).file_stem();
+        task.output_stem = Some(match &task.draft_id {
+            Some(draft) => stem_for_draft(&stem, draft.as_str()),
+            None => stem,
+        });
         checked.push(Checked { task, workflow });
     }
     Ok(checked)
@@ -137,7 +139,7 @@ pub mod fixtures {
     use domain::{
         storyboard::{
             inference::{I2V, T2I},
-            workflow::WorkflowName,
+            workflow::{WorkflowKind, WorkflowName},
         },
         user::{AllowedModel, Role},
     };
@@ -226,7 +228,7 @@ pub mod fixtures {
     }
 
     impl HasDiffusion for Clients {
-        fn diffusion(&self) -> Box<dyn DiffusionClient> {
+        fn diffusion(&self, _: WorkflowKind) -> Box<dyn DiffusionClient> {
             Box::new(self.diffusion.clone())
         }
     }
@@ -315,6 +317,8 @@ pub mod fixtures {
             output_stem: None,
             models: picked("image", model),
             evaluated: Evaluated::new(Compiled("a scene".into())),
+            keyword: Default::default(),
+            draft_id: None,
             args: InferenceArgs::Anima(T2I {
                 height: Px(512),
                 width: Px(512),
@@ -331,6 +335,8 @@ pub mod fixtures {
             output_stem: None,
             models: picked("video", "ltx.safetensors"),
             evaluated: Evaluated::new(Compiled("a scene".into())),
+            keyword: Default::default(),
+            draft_id: None,
             args: InferenceArgs::LTX(I2V {
                 duration: Second(10),
                 fps: Counter(20),
@@ -348,6 +354,7 @@ pub mod fixtures {
 
 #[cfg(test)]
 mod tests {
+    use domain::storyboard::draft::DraftID;
     use pkg::auth::attribution::Attribution;
 
     use super::{fixtures::*, *};
@@ -367,7 +374,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_a_video_is_named_after_the_proof_and_a_request_cannot_set_it(
+    async fn every_output_is_named_after_the_proof_and_a_request_cannot_set_it(
     ) -> Result<(), DomainError> {
         let clients = Clients::with_workflows();
         let mut forged_video = i2v_task();
@@ -384,7 +391,24 @@ mod tests {
         assert_eq!(proof.username.0, "alice");
         assert_eq!(proof.issued_at, Timestamp(100));
         assert!(signer().verify(&proof));
-        assert_eq!(checked[1].task.output_stem, None);
+        let image = checked[1]
+            .task
+            .output_stem
+            .clone()
+            .expect("an image has one");
+        assert!(image.starts_with("alice-100-"), "{image}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_stem_says_which_draft_it_is_for() -> Result<(), DomainError> {
+        let clients = Clients::with_workflows();
+        let mut task = i2v_task();
+        task.draft_id = Some(DraftID::try_from("alice-5".to_string()).expect("an id"));
+        let checked = check(&clients, vec![task]).await?;
+        let stem = checked[0].task.output_stem.clone().expect("named");
+        let name = format!("{stem}_00001_.mp4");
+        assert_eq!(DraftID::from_file_name(&name), checked[0].task.draft_id);
         Ok(())
     }
 

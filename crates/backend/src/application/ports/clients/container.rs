@@ -1,4 +1,4 @@
-use domain::commands::compute::GpuPreset;
+use domain::{commands::compute::GpuPreset, storyboard::workflow::WorkflowKind};
 
 use crate::application::ports::clients::{
     attribution::AttributionSigner, authorizer::Authorizer, compute::ComputeClient,
@@ -40,6 +40,10 @@ pub trait HasUploadClient {
 
 pub trait HasCompute {
     type Compute: ComputeClient;
+    /**
+     * @todo:
+     * this might need to be a Box to handle both dash and ec2 compute client.
+     */
     fn compute(&self) -> &Self::Compute;
 }
 
@@ -51,6 +55,18 @@ pub trait HasGpuPreset {
 pub trait HasPush {
     type Push: PushClient;
     fn push(&self) -> &Self::Push;
+}
+
+/// what spawning a machine mints its token with
+pub trait HasWorkerTokenIssuer {
+    type Issuer: crate::application::ports::clients::worker_token::WorkerTokenIssuer;
+    fn worker_token_issuer(&self) -> &Self::Issuer;
+}
+
+/// what a worker's route checks its token with
+pub trait HasWorkerTokenValidator {
+    type WorkerValidator: crate::application::ports::clients::worker_token::WorkerTokenValidator;
+    fn worker_token_validator(&self) -> &Self::WorkerValidator;
 }
 
 pub trait HasTokenValidator {
@@ -70,7 +86,8 @@ pub trait HasNotification {
 // Doesn't fit impl_has!: no associated type, returns a trait object instead
 // (see the "runtime-chosen A1111 vs ComfyUI" discussion).
 pub trait HasDiffusion {
-    fn diffusion(&self) -> Box<dyn DiffusionClient>;
+    /// the server that runs the workflows of `kind`: each kind may have a server of its own
+    fn diffusion(&self, kind: WorkflowKind) -> Box<dyn DiffusionClient>;
 }
 
 pub trait HasCivitai {

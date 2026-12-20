@@ -32,6 +32,9 @@ pub struct ComputeInstance {
     pub status: String, // idk, if ec2 has enum for status just return it.
     #[serde(rename = "type")]
     pub tipe: String,
+    /// the worker it was launched for, from its tag; `None` when it was launched by hand
+    #[serde(default)]
+    pub owner: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, thiserror::Error)]
@@ -68,6 +71,33 @@ pub struct GpuPreset {
     pub launch_template: Option<LaunchTemplate>,
 }
 
+/// Which market a machine is bought on. It is a policy, not a flag: what is asked for is not always
+/// what is available, and spot capacity is often not.
+///
+/// - `OnDemand`: on-demand only; no capacity is an error.
+/// - `Spot`: spot only; no capacity is an error.
+/// - `PreferSpot` (the default): spot first, and on-demand if spot has no capacity
+///   (`DomainError::NoCapacity`). Only that error falls back: any other is the spawn's failure. The
+///   slot stays claimed through the fallback (same token, same generation); the market is a
+///   property of the machine, not of the slot. If on-demand has no capacity either, the spawn fails
+///   with `NoCapacity` and the slot is given back.
+///
+/// It replaces `SpawnRequest::spot` and `SpawnPayload::spot` when the spawn usecase is migrated
+/// (`planning/worker-split.md`, step 6). A spot instance is a persistent request that stops on
+/// interruption, so it can be stopped and started (a quick break costs a disk, not a machine).
+///
+/// **For the frontend session:** the user must be told, wherever this is chosen, that spot is
+/// cheaper but AWS can take the machine back at any time (a job running on it is lost), and that
+/// `PreferSpot` may therefore end up on either. After a spawn, say which one it got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Market {
+    OnDemand,
+    Spot,
+    #[default]
+    PreferSpot,
+}
+
 /// What a caller chooses when it launches an instance: the part of EC2's `RunInstances` input
 /// the control plane takes. It launches from an image or a template, and everything else (user
 /// data, instance profile, security groups, tags) is the control plane's or the template's.
@@ -102,7 +132,19 @@ pub enum ComputeCommand {
 
 #[cfg(test)]
 mod tests {
-    use crate::commands::compute::{ComputeArgs, ComputeCommand, ComputeRegion};
+    use crate::commands::compute::{ComputeArgs, ComputeCommand, ComputeRegion, Market};
+
+    #[test]
+    fn the_market_prefers_spot_unless_told_otherwise() {
+        assert_eq!(Market::default(), Market::PreferSpot);
+    }
+
+    #[test]
+    fn the_market_is_written_in_snake_case() {
+        let all = [Market::OnDemand, Market::Spot, Market::PreferSpot];
+        let json = serde_json::to_string(&all).unwrap();
+        assert_eq!(json, r#"["on_demand","spot","prefer_spot"]"#);
+    }
 
     #[test]
     fn shape_test() {

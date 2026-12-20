@@ -1906,6 +1906,7 @@ dependencies = [
  "leptos",
  "leptos_router",
  "pkg",
+ "send_wrapper",
  "serde",
  "serde_json",
  "wasm-bindgen",
@@ -4214,6 +4215,25 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn",
+]
+
+[[package]]
+name = "reaper"
+version = "0.1.0"
+dependencies = [
+ "aws-config",
+ "aws-sdk-dynamodb",
+ "backend",
+ "domain",
+ "dto",
+ "lambda_runtime",
+ "pkg",
+ "reqwest 0.12.28",
+ "sentry",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 /**
  * Every environment variable of the service, in one place: nothing else reads `process.env`.
  * Most are set by terraform (`terraform/ec2.tf`, `environment`). The rest are in `envs/.env.ec2`,
- * which `make package-ec2` puts in the zip; what terraform sets wins over it.
+ * which `make ec2-package` puts in the zip; what terraform sets wins over it.
  */
 export interface Env {
   /** where errors are reported (none: nowhere) */

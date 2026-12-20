@@ -145,6 +145,7 @@ pub mod fixtures {
             is_spot: false,
             status: status.into(),
             tipe: "g6.xlarge".into(),
+            owner: None,
         }
     }
 

@@ -24,6 +24,8 @@ pub enum Role {
     #[default]
     Creator,
     /// a machine that uploads what was made for others: it may take a proof from a file name
+    /// @todo
+    /// probably need to be removed as worker now is its own table separate from user.
     Worker,
     /// plap-api itself, when it calls a service of ours (the EC2 control plane) as a user
     Api,

@@ -62,6 +62,12 @@ pub enum DomainError {
     #[error("Bill Optimization: {0}")]
     BillOptimization(String),
 
+    /// The market has no machine of that kind to give right now (EC2's `InsufficientInstanceCapacity`
+    /// and the spot ones). Not a bug and not an outage: it is what lets a spawn that prefers spot
+    /// fall back to on-demand, so the control plane must report it as this and nothing else.
+    #[error("no capacity for it right now")]
+    NoCapacity,
+
     /// ollama shares the GPU with ComfyUI, so nothing may use it while the queue runs
     #[error("the gpu is in use by the inference queue")]
     GPUInUse,

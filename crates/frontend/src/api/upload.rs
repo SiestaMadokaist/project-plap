@@ -4,6 +4,7 @@ use chrono::NaiveDate;
 use domain::{
     errors::DomainError,
     storage::{StoragePath, StoragePrefix},
+    storyboard::inference::Medium,
 };
 use dto::{
     resources::uploads::{
@@ -100,12 +101,15 @@ impl UploadApi {
         Ok(self.send::<UploadDatesResponse>(request).await?.dates)
     }
 
-    /// Every file the logged-in user uploaded or generated on `date`, oldest
-    /// first.
-    pub async fn list(&self, date: NaiveDate) -> Result<Vec<UploadedFile>, DomainError> {
+    /// Every `medium` output of the logged-in user on `date`, oldest first.
+    pub async fn list(
+        &self,
+        date: NaiveDate,
+        medium: Medium,
+    ) -> Result<Vec<UploadedFile>, DomainError> {
         let url = self.host.e("/hq/upload/list");
         let request = Request::post(&url.0)
-            .json(&UploadListPayload { date })
+            .json(&UploadListPayload { date, medium })
             .map_err(|x| DomainError::Serialize(x.to_string()))?;
         Ok(self.send::<UploadListResponse>(request).await?.files)
     }

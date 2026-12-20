@@ -1,4 +1,4 @@
-//! Sending a scene to be generated: queued for the worker, or called straight on the server.
+//! Queueing scenes for the worker to generate.
 
 use domain::{
     commands::command::ActionId,
@@ -18,23 +18,70 @@ use pkg::{
 };
 
 use super::Doc;
-use crate::{api::plap::PlapApi, components::range_slider::RangeSlider};
+use crate::{api::plap::PlapApi, components::range_slider::RangeSlider, i2v_host::I2vHost};
 
-/// The APIs a scene can be sent through: a queued t2i scene goes to `t2i`, a
-/// queued i2v scene to `i2v`, and any scene that is called to `direct`.
+/// How scenes reach the GPU: queued for the worker, or sent straight to it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Delivery {
+    Queue,
+    Call,
+}
+
+/// The APIs a scene is sent through: a t2i scene is queued on `t2i`. An i2v scene
+/// goes to `i2v`, queued if that is the remote host and called if it is the local
+/// one.
 #[derive(Clone)]
 pub(super) struct Senders {
     pub t2i: PlapApi,
     pub i2v: PlapApi,
-    pub direct: PlapApi,
+    pub i2v_host: I2vHost,
 }
 
 impl Senders {
-    fn queue_for(&self, tipe: StorylineType) -> &PlapApi {
-        match tipe {
-            StorylineType::T2I => &self.t2i,
-            StorylineType::I2V => &self.i2v,
+    fn route(&self, tipe: StorylineType) -> (&PlapApi, Delivery) {
+        match (tipe, self.i2v_host) {
+            (StorylineType::T2I, _) => (&self.t2i, Delivery::Queue),
+            (StorylineType::I2V, I2vHost::Remote) => (&self.i2v, Delivery::Queue),
+            (StorylineType::I2V, I2vHost::Local) => (&self.i2v, Delivery::Call),
         }
+    }
+}
+
+/// What the server made of tasks that were sent.
+enum Delivered {
+    Queued(ActionId),
+    /// one prompt id per task
+    Sent(Vec<String>),
+}
+
+impl Delivered {
+    /// How it went for the `at`-th of the tasks.
+    fn generation(&self, at: usize) -> Generation {
+        match self {
+            Delivered::Queued(id) => Generation::Queued(id.clone()),
+            Delivered::Sent(ids) => Generation::Sent(ids.get(at).cloned().into_iter().collect()),
+        }
+    }
+}
+
+/// Sends `tasks` of `storyline`, a scene kind `tipe`, the way `senders` says.
+async fn deliver(
+    senders: &Senders,
+    storyline: &StorylineId,
+    tipe: StorylineType,
+    tasks: Vec<Prepared>,
+) -> Result<Delivered, String> {
+    match senders.route(tipe) {
+        (api, Delivery::Queue) => api
+            .queue(storyline, tasks)
+            .await
+            .map(|r| Delivered::Queued(r.command.action_id))
+            .map_err(|e| format!("Failed to queue: {e}")),
+        (api, Delivery::Call) => api
+            .call(tasks)
+            .await
+            .map(|r| Delivered::Sent(r.prompt_ids))
+            .map_err(|e| format!("Failed to send: {e}")),
     }
 }
 
@@ -105,7 +152,7 @@ impl Doc {
 
     /// Scene `key` as the agent needs it, or why it can't be built yet.
     fn prepare(&self, key: usize) -> Result<Prepared, &'static str> {
-        if self.refining.contains(&key) {
+        if self.refining.contains_key(&key) {
             return Err("Wait for the refinement to finish");
         }
         if self.is_uploading(key) {
@@ -141,6 +188,11 @@ impl Doc {
                 return Err("This workflow takes no LoRA: remove the scene's LoRAs");
             }
         }
+        // appended to the prompt as it is: the refiner never sees it
+        let keyword = draft
+            .raw
+            .compiled_keyword(self.storyline.params.clone())
+            .map_err(|_| "Fill in the params the keyword uses")?;
         let mut args = draft.args.clone();
         if let InferenceArgs::LTX(i2v) = &mut args {
             // kept in the draft, for switching back to a workflow that takes one
@@ -154,38 +206,27 @@ impl Doc {
             output_stem: None,
             models: self.storyline.models.clone(),
             evaluated,
+            keyword,
             args,
+            draft_id: draft.id.clone(),
         })
     }
 }
 
-/// Where a scene is sent: the worker's queue, or straight to the GPU server.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Route {
-    Queue,
-    Call,
-}
-
-/// Sends scene `key` as it is now, by `route`. Safe to outlive the page.
-pub(super) async fn generate_scene(doc: RwSignal<Doc>, senders: Senders, key: usize, route: Route) {
+/// Sends scene `key` as it is now. Safe to outlive the page.
+pub(super) async fn generate_scene(doc: RwSignal<Doc>, senders: Senders, key: usize) {
     let Some((storyline, tipe, task)) = doc.try_update(|d| d.start_generate(key)).flatten() else {
         return;
     };
-    let outcome = match route {
-        Route::Queue => match senders.queue_for(tipe).queue(&storyline, vec![task]).await {
-            Ok(response) => Generation::Queued(response.command.action_id),
-            Err(e) => Generation::Failed(format!("Failed to queue: {e}")),
-        },
-        Route::Call => match senders.direct.call(task).await {
-            Ok(response) => Generation::Sent(response.prompt_ids),
-            Err(e) => Generation::Failed(format!("Failed to send: {e}")),
-        },
+    let outcome = match deliver(&senders, &storyline, tipe, vec![task]).await {
+        Ok(delivered) => delivered.generation(0),
+        Err(e) => Generation::Failed(e),
     };
     doc.try_update(|d| d.finish_generate(key, outcome));
 }
 
-/// Queues the scenes in `range` as one command, and says how it went in `note`.
-/// Safe to outlive the page.
+/// Sends the scenes in `range` together, as one command or as one call, and says how
+/// it went in `note`. Safe to outlive the page.
 async fn queue_scenes(
     doc: RwSignal<Doc>,
     senders: Senders,
@@ -208,22 +249,24 @@ async fn queue_scenes(
     note.try_set(None);
     let (keys, tasks): (Vec<usize>, Vec<Prepared>) = tasks.into_iter().unzip();
     let count = keys.len();
-    let outcome = match senders.queue_for(tipe).queue(&storyline, tasks).await {
-        Ok(response) => Generation::Queued(response.command.action_id),
-        Err(e) => Generation::Failed(format!("Failed to queue: {e}")),
-    };
-    note.try_set(Some(match &outcome {
-        Generation::Failed(e) => Err(e.clone()),
-        _ => Ok(format!("Queued {count} as one command")),
+    let delivered = deliver(&senders, &storyline, tipe, tasks).await;
+    note.try_set(Some(match &delivered {
+        Ok(Delivered::Queued(_)) => Ok(format!("Queued {count} as one command")),
+        Ok(Delivered::Sent(_)) => Ok(format!("Sent {count} to the server")),
+        Err(e) => Err(e.clone()),
     }));
     doc.try_update(|d| {
-        for key in keys {
-            d.finish_generate(key, outcome.clone());
+        for (at, key) in keys.into_iter().enumerate() {
+            let outcome = match &delivered {
+                Ok(delivered) => delivered.generation(at),
+                Err(e) => Generation::Failed(e.clone()),
+            };
+            d.finish_generate(key, outcome);
         }
     });
 }
 
-/// Picks a run of scenes with one slider, and queues them together.
+/// Picks a run of scenes with one slider, and sends them together.
 #[component]
 pub(super) fn QueueRange(doc: RwSignal<Doc>, senders: StoredValue<Senders>) -> impl IntoView {
     let count = Memo::new(move |_| doc.with(|d| i32::try_from(d.keys.len()).unwrap_or(i32::MAX)));
@@ -276,7 +319,11 @@ pub(super) fn QueueRange(doc: RwSignal<Doc>, senders: StoredValue<Senders>) -> i
                 <button class="ghost-btn" disabled=sending on:click=on_queue>
                     {move || {
                         let size = range.get().to().0 - range.get().from().0 + 1;
-                        format!("Queue {size}")
+                        let tipe = doc.with(|d| d.storyline.tipe);
+                        match senders.with_value(|s| s.route(tipe).1) {
+                            Delivery::Queue => format!("Queue {size}"),
+                            Delivery::Call => format!("Send {size}"),
+                        }
                     }}
                 </button>
             </div>
@@ -296,31 +343,21 @@ pub(super) fn QueueRange(doc: RwSignal<Doc>, senders: StoredValue<Senders>) -> i
 pub(super) fn GenerateButton(
     doc: RwSignal<Doc>,
     scene: usize,
-    on_generate: Callback<Route>,
+    on_generate: Callback<()>,
 ) -> impl IntoView {
     let generation = move || doc.with(|d| d.generations.get(&scene).cloned());
     let sending = move || matches!(generation(), Some(Generation::Sending));
-    let refining = move || doc.with(|d| d.refining.contains(&scene));
+    let refining = move || doc.with(|d| d.refining.contains_key(&scene));
 
     view! {
-        <div class="generate-row">
         <button
             class="ghost-btn"
             title="Ctrl+Enter"
             disabled=move || sending() || refining()
-            on:click=move |_| on_generate.run(Route::Queue)
+            on:click=move |_| on_generate.run(())
         >
-            {move || if sending() { "Sending…" } else { "Queue" }}
+            {move || if sending() { "Queueing…" } else { "Generate" }}
         </button>
-        <button
-            class="ghost-btn"
-            title="Ctrl+` · straight to the server, no queue"
-            disabled=move || sending() || refining()
-            on:click=move |_| on_generate.run(Route::Call)
-        >
-            "Call"
-        </button>
-        </div>
         {move || match generation() {
             Some(Generation::Queued(id)) => {
                 Some(
@@ -330,9 +367,6 @@ pub(super) fn GenerateButton(
                         .into_any(),
                 )
             }
-            Some(Generation::Failed(e)) => {
-                Some(view! { <p class="auth-error">{e}</p> }.into_any())
-            }
             Some(Generation::Sent(ids)) => {
                 Some(
                     view! {
@@ -340,6 +374,9 @@ pub(super) fn GenerateButton(
                     }
                         .into_any(),
                 )
+            }
+            Some(Generation::Failed(e)) => {
+                Some(view! { <p class="auth-error">{e}</p> }.into_any())
             }
             Some(Generation::Sending) | None => None,
         }}

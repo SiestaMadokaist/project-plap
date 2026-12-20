@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use chrono::NaiveDate;
-use domain::storage::StoragePath;
+use domain::{storage::StoragePath, storyboard::inference::Medium};
 use dto::resources::{uploads::UploadedFile, ws::ServerMessage};
 use leptos::prelude::*;
 use pkg::{auth::claims::JWT, types::strings::URL};
@@ -65,7 +65,7 @@ fn release_dropdown(ev: &leptos::ev::Event) {
 pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView {
     use_page_title(|| "Outputs · Project-Plap".to_string());
 
-    let api = StoredValue::new(UploadApi::new(jwt.clone(), URL(ENV.api_base.into())));
+    let api = StoredValue::new(UploadApi::new(jwt.clone(), URL(ENV.api_local.into())));
     let dates = RwSignal::new(Vec::<NaiveDate>::new());
     let selected = RwSignal::new(None::<NaiveDate>);
     let files = RwSignal::new(Vec::<UploadedFile>::new());
@@ -90,7 +90,7 @@ pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView
         loading.set(true);
         error.set(None);
         spawn_local(async move {
-            let reply = api.get_value().list(date).await;
+            let reply = api.get_value().list(date, Medium::Video).await;
             if !is_latest(id) {
                 return;
             }

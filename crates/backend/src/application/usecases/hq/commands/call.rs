@@ -47,9 +47,9 @@ impl<R: CallInferenceRepos, C: InferenceChecks + HasDiffusion> UsecaseAPI<CallIn
     async fn exec(&self) -> Result<CallInferenceResponse, DomainError> {
         let user = load_user(self.repos, self.ctx).await?;
         let checked = check_tasks(self.clients, &user, &self.payload.tasks, self.now).await?;
-        let diffusion = self.clients.diffusion();
         let mut prompt_ids = Vec::new();
         for checked in checked {
+            let diffusion = self.clients.diffusion(checked.task.args.workflow_kind());
             let id = PromptId(uuid::Uuid::new_v4().to_string());
             diffusion
                 .submit(&id, &checked.task, &checked.workflow)
@@ -120,17 +120,16 @@ mod tests {
             .expect_submit()
             .times(2)
             .withf(|id, task, workflow| {
-                let video = task.output_stem.as_deref().is_some_and(|stem| {
+                let proven = task.output_stem.as_deref().is_some_and(|stem| {
                     Attribution::from_file_name(&format!("{stem}_00001_.mp4"))
                         .is_some_and(|proof| proof.username.0 == "alice" && signer().verify(&proof))
                 });
-                uuid::Uuid::parse_str(&id.0).is_ok()
+                // each carries the proof, and its own workflow
+                proven
+                    && uuid::Uuid::parse_str(&id.0).is_ok()
                     && match task.models.keys().next().map(String::as_str) {
-                        // the image task has no proof; the video one carries it, and its workflow
-                        Some("image") => {
-                            task.output_stem.is_none() && workflow.meta.label == "Anima T2I"
-                        }
-                        Some("video") => video && workflow.meta.label == "LTX 2.3 I2V",
+                        Some("image") => workflow.meta.label == "Anima T2I",
+                        Some("video") => workflow.meta.label == "LTX 2.3 I2V",
                         _ => false,
                     }
             })

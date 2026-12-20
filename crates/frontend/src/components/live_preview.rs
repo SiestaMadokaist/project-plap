@@ -1,10 +1,11 @@
-//! A small version of the Outputs page, floating at the bottom right: today's
-//! generated files, jumping to each new one the server announces. It can be
+//! A small version of the Outputs page, floating at the bottom right: today's videos,
+//! jumping to each new one the server announces. It can be
 //! minimized or closed, and takes no keys from the page around it.
 
 use std::time::Duration;
 
 use chrono::NaiveDate;
+use domain::storyboard::{draft::DraftID, inference::Medium};
 use dto::resources::{uploads::UploadedFile, ws::ServerMessage};
 use gloo_storage::{LocalStorage, Storage};
 use leptos::prelude::*;
@@ -85,8 +86,13 @@ fn Media(file: UploadedFile, autoplay: RwSignal<bool>) -> impl IntoView {
 }
 
 #[component]
-pub fn LivePreview(jwt: JWT) -> impl IntoView {
-    let api = StoredValue::new(UploadApi::new(jwt.clone(), URL(ENV.api_base.into())));
+pub fn LivePreview(
+    jwt: JWT,
+    /// told about each result made from a draft: its id and where it is
+    #[prop(optional)]
+    on_draft: Option<Callback<(DraftID, String)>>,
+) -> impl IntoView {
+    let api = StoredValue::new(UploadApi::new(jwt.clone(), URL(ENV.api_local.into())));
     let files = RwSignal::new(Vec::<UploadedFile>::new());
     let index = RwSignal::new(0_usize);
     let error = RwSignal::new(None::<String>);
@@ -109,7 +115,7 @@ pub fn LivePreview(jwt: JWT) -> impl IntoView {
         latest.update_value(|id| *id += 1);
         let id = latest.get_value();
         spawn_local(async move {
-            let reply = api.get_value().list(date).await;
+            let reply = api.get_value().list(date, Medium::Video).await;
             if latest.try_get_value() != Some(id) {
                 return;
             }
@@ -157,12 +163,22 @@ pub fn LivePreview(jwt: JWT) -> impl IntoView {
         }
     });
     let connection = notifications::listen(ENV.ws, jwt, move |message| {
-        let ServerMessage::NewFile { public_url, .. } = message;
+        let ServerMessage::NewFile {
+            public_url,
+            draft_id,
+            ..
+        } = message;
         // a first frame uploaded from this page is not a result
         if is_output(&public_url) {
-            awaited.set_value(Some(public_url));
-            tries.set_value(0);
-            look();
+            if let (Some(id), Some(on_draft)) = (draft_id, on_draft) {
+                on_draft.run((id, public_url.clone()));
+            }
+            // the panel follows videos; an image only reaches the draft it came from
+            if is_video(&public_url) {
+                awaited.set_value(Some(public_url));
+                tries.set_value(0);
+                look();
+            }
         }
     });
     // whatever was announced while disconnected was missed

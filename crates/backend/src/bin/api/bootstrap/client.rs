@@ -24,6 +24,7 @@ use backend::{
     },
 };
 use domain::ctx;
+use domain::storyboard::workflow::WorkflowKind;
 use reqwest::header::HeaderMap;
 
 #[derive(Debug)]
@@ -162,9 +163,9 @@ impl<'a> HasNotification for ApiClients<'a, ctx::Context> {
     }
 }
 
-/// The only diffusion server the api talks to is the one for i2v.
+/// The only diffusion server the api talks to is the one for i2v, whatever the kind.
 impl HasDiffusion for ApiClients<'_, ctx::Context> {
-    fn diffusion(&self) -> Box<dyn DiffusionClient> {
+    fn diffusion(&self, _: WorkflowKind) -> Box<dyn DiffusionClient> {
         let builder = internal_builder(self.ctx, HeaderMap::new()).timeout(I2V_TIMEOUT);
         let client = builder.build().expect("client build must not fail");
         Box::new(ComfyUI::new(client, self.env.i2v_host.clone()))

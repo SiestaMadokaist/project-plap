@@ -17,6 +17,32 @@ trait_clients!(InstanceControlClients, HasCompute);
 /// Starts, stops, reboots or terminates one of the instances `list` gave. A start or a reboot
 /// lets the caller's address in the firewall first (it may have changed since the last time), and
 /// is refused if that address can't be read.
+///
+/// # Spec: a start or a reboot counts as activity (not built yet; `planning/worker-split.md`)
+///
+/// Both refresh the worker's `last_activity`, after the control plane has accepted the call:
+/// `worker().touch_activity(owner, now)`, with the worker taken from the instance's `owner` tag
+/// (`ComputeInstance::owner`; an instance with no tag is nobody's, so there is nothing to touch).
+/// Stop and terminate don't: they say the machine is not wanted.
+///
+/// Why: a stopped machine is *paused*, and is not ended for being quiet, so it keeps its
+/// `last_activity` as old as its last upload. The moment it is started it is up again, and with a
+/// 40 minute old `last_activity` it would be past `inactivity_tolerance` on the reaper's next run,
+/// before it has booted and loaded its models and uploaded anything. The person who starts or
+/// reboots it has just said it is wanted, which is the same kind of signal as an upload.
+///
+/// - Best effort, as it is in `presign_attributed`: a failed touch is logged and doesn't fail
+///   the call, because the machine has already been started and refusing then would leave it so.
+///   The cost of a failed touch is that the reaper may end a machine just started.
+/// - It moves `last_activity` only. The lifetime is counted from the claim (`Worker::spawned_at`),
+///   so a start or a reboot does not extend it: a machine that is stopped and started again is as
+///   old as it was. The slot's `generation` and `status` stay as they are.
+/// - A start does not give the machine a new token, and that is accepted: its token is made for the
+///   same lifetime as the machine (both from the claim), so a machine that is started past it is
+///   also past its own lifetime, and the reaper ends it for its age. Nothing here renews a token,
+///   and nothing should be built to.
+///
+/// Needs: `HasWorker` in `InstanceControlRepos`, and a `now`.
 pub struct InstanceControlSvc<'a, R: InstanceControlRepos, C: InstanceControlClients> {
     repos: &'a R,
     clients: &'a C,
@@ -51,6 +77,8 @@ impl<R: InstanceControlRepos, C: InstanceControlClients> UsecaseAPI<ComputeDTO>
         assert_creator(self.repos, self.ctx).await?;
         let compute = self.clients.compute();
         let id = &self.payload.instance_id;
+        // spec: for Start and Reboot, after the call below has been accepted, touch the worker of
+        // the instance it returns (`instance.owner`), best effort
         let instance = match self.payload.command {
             ComputeCommand::Start => compute.start(id, Some(need_ip(self.ip)?)).await?,
             ComputeCommand::Reboot => {

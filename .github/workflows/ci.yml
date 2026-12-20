@@ -26,8 +26,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      # Lint levels (incl. warnings = deny) come from [lints] in crates/backend/Cargo.toml.
-      - run: cargo clippy -p backend --features datatransfer
+      # Lint levels (incl. warnings = deny) come from [workspace.lints] in the root Cargo.toml.
+      - run: cargo clippy --workspace --all-targets --features backend/datatransfer
 
   test:
     runs-on: ubuntu-latest
@@ -35,7 +35,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test -p backend --features datatransfer
+      # frontend is wasm-only: it is checked by its own job
+      - run: cargo test --workspace --exclude frontend --features backend/datatransfer
 
   typos:
     runs-on: ubuntu-latest

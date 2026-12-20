@@ -2,16 +2,18 @@
 //! through the template API.
 
 mod args;
+mod draft_id;
 mod generate;
 mod image;
 mod library;
 mod loras;
 mod models;
+mod preview;
 mod story_dialog;
 mod workflow;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
@@ -19,6 +21,7 @@ use std::{
 use domain::{
     errors::DomainError,
     storage::StorageBucket,
+    storyboard::draft::DraftID,
     storyboard::{
         draft::Draft,
         inference::{InferenceArgs, Medium, I2V, T2I},
@@ -29,6 +32,7 @@ use domain::{
 use leptos::prelude::*;
 use pkg::comfy::workflow::template::WorkflowMeta;
 use pkg::{
+    auth::claims::Username,
     auth::claims::JWT,
     prompt::{
         base::{Compiled, Params, VarName, VarValue},
@@ -48,20 +52,25 @@ use web_sys::HtmlElement;
 
 use self::{
     args::ArgsInput,
-    generate::{generate_scene, GenerateButton, Generation, QueueRange, Route, Senders},
+    draft_id::{fill_ids, mint},
+    generate::{generate_scene, GenerateButton, Generation, QueueRange, Senders},
     image::SceneImages,
     image::{Frame, ImageState},
     library::Library,
     models::{load_user_models, UserModels},
+    preview::DraftPreview,
     story_dialog::StoryDialog,
     workflow::WorkflowPicker,
 };
 use crate::{
     api::{plap::PlapApi, template::TemplateApi, upload::UploadApi, worker::WorkerApi},
+    cancel::Cancel,
     clipboard,
     components::{dash_bar::DashBar, live_preview::LivePreview, page_title::use_page_title},
     debounce::debounced,
     env::ENV,
+    i2v_host::I2vHost,
+    session,
 };
 
 /// How long typing has to pause before a scene is re-evaluated.
@@ -103,8 +112,11 @@ fn blank_draft(tipe: StorylineType) -> Draft {
             megapixels: None,
         }),
     };
+    // the `Doc` it goes into gives it its id
     Draft {
-        raw: Raw::new(Template(String::new())),
+        id: None,
+        preview: None,
+        raw: Raw::new(Template(String::new()), Template("".into())),
         evaluated: None,
         args,
     }
@@ -114,6 +126,9 @@ fn blank_draft(tipe: StorylineType) -> Draft {
 /// one that starts from it, and has no last image yet.
 fn follow_up(draft: &Draft) -> Draft {
     let mut next = draft.clone();
+    // it is another draft, which nothing has been generated from
+    next.id = None;
+    next.preview = None;
     if let InferenceArgs::LTX(i2v) = &mut next.args {
         if let Some(last) = i2v.last_image_ref.take() {
             i2v.image_ref = Some(last);
@@ -137,8 +152,10 @@ struct Doc {
     deleting: bool,
     /// last save or delete error
     sync_error: Option<String>,
+    /// why the last paste of a scene didn't go through
+    paste_error: Option<String>,
     /// keys of the scenes waiting on the refiner
-    refining: HashSet<usize>,
+    refining: HashMap<usize, Cancel>,
     /// `(done, total)` while every scene is being refined
     refine_progress: Option<(usize, usize)>,
     /// this session's image uploads, by scene key and frame
@@ -147,10 +164,14 @@ struct Doc {
     generations: HashMap<usize, Generation>,
     /// what the picked workflow takes, `None` until it is known
     meta: Option<WorkflowMeta>,
+    /// who new drafts are made by
+    author: Username,
 }
 
 impl Doc {
-    fn new(storyline: Storyline, saved: Option<Value>) -> Self {
+    fn new(mut storyline: Storyline, saved: Option<Value>, author: Username) -> Self {
+        // an older storyline then shows as unsaved, since its ids are new
+        fill_ids(&mut storyline.scenes, &author);
         let count = storyline.scenes.len();
         Self {
             storyline,
@@ -161,17 +182,61 @@ impl Doc {
             saving: false,
             deleting: false,
             sync_error: None,
-            refining: HashSet::new(),
+            paste_error: None,
+            refining: HashMap::new(),
             refine_progress: None,
             images: HashMap::new(),
             generations: HashMap::new(),
             meta: None,
+            author,
         }
     }
 
     /// Compared as JSON values, which ignore the order of params.
     fn is_unsaved(&self) -> bool {
         self.saved.is_none() || serde_json::to_value(&self.storyline).ok() != self.saved
+    }
+
+    /// Scene `key` as text for the clipboard. It has no id: whoever pastes it makes one.
+    fn copy_text(&self, key: usize) -> Option<String> {
+        let mut draft = self.scene(key)?.clone();
+        draft.id = None;
+        serde_json::to_string(&draft).ok()
+    }
+
+    /// Adds the scene in `text` after scene `after`, or at the end. It brings its
+    /// preview along, under an id of its own.
+    fn paste(&mut self, after: Option<usize>, text: &str) -> Result<(), String> {
+        let draft: Draft = serde_json::from_str(text)
+            .map_err(|_| "The clipboard doesn't hold a copied scene".to_string())?;
+        let same_kind = std::mem::discriminant(&draft.args)
+            == std::mem::discriminant(&blank_draft(self.storyline.tipe).args);
+        if !same_kind {
+            return Err(format!(
+                "That scene is not {}, like this storyline",
+                tipe_label(self.storyline.tipe)
+            ));
+        }
+        match after.filter(|key| self.position(*key).is_some()) {
+            Some(key) => self.insert_after(key, draft),
+            None => self.push(draft),
+        }
+        Ok(())
+    }
+
+    /// Whether the draft `id` is here, without `url` as its preview yet.
+    fn wants_preview(&self, id: &DraftID, url: &str) -> bool {
+        self.storyline.scenes.iter().any(|draft| {
+            draft.id.as_ref() == Some(id) && draft.preview.as_ref().is_none_or(|p| p.0 != url)
+        })
+    }
+
+    fn set_preview(&mut self, id: &DraftID, url: String) {
+        for draft in &mut self.storyline.scenes {
+            if draft.id.as_ref() == Some(id) {
+                draft.preview = Some(URL(url.clone()));
+            }
+        }
     }
 
     fn position(&self, key: usize) -> Option<usize> {
@@ -188,15 +253,25 @@ impl Doc {
         self.storyline.scenes.get_mut(position)
     }
 
-    fn push(&mut self, draft: Draft) {
+    fn push(&mut self, mut draft: Draft) {
+        draft.id = Some(mint(&self.author));
         self.storyline.scenes.push(draft);
         self.keys.push(self.next_key);
         self.next_key += 1;
     }
 
+    /// Adds `draft` before every other scene, which moves them all down by one.
+    fn insert_first(&mut self, mut draft: Draft) {
+        draft.id = Some(mint(&self.author));
+        self.storyline.scenes.insert(0, draft);
+        self.keys.insert(0, self.next_key);
+        self.next_key += 1;
+    }
+
     /// Adds `draft` right after scene `key`, which moves the scenes below it down
     /// by one. Goes last if `key` is gone.
-    fn insert_after(&mut self, key: usize, draft: Draft) {
+    fn insert_after(&mut self, key: usize, mut draft: Draft) {
+        draft.id = Some(mint(&self.author));
         let at = self.position(key).map_or(self.keys.len(), |i| i + 1);
         self.storyline.scenes.insert(at, draft);
         self.keys.insert(at, self.next_key);
@@ -210,6 +285,7 @@ impl Doc {
             self.errors.remove(&key);
             self.generations.remove(&key);
             self.forget_images(key);
+            self.cancel_refine(key);
         }
     }
 
@@ -231,6 +307,8 @@ impl Doc {
                     .is_some_and(|old| old.original == new.original);
                 if !unchanged {
                     draft.evaluated = Some(new);
+                    // what is being refined is not what is there any more
+                    self.cancel_refine(key);
                 }
                 self.errors.remove(&key);
             }
@@ -250,6 +328,7 @@ impl Doc {
     fn clear(&mut self) {
         for key in self.keys.clone() {
             self.forget_images(key);
+            self.cancel_refine(key);
         }
         self.storyline.scenes.clear();
         self.keys.clear();
@@ -259,23 +338,39 @@ impl Doc {
 
     /// Marks scene `key` as refining and returns the prompt to send. `None` if
     /// there is nothing to send or it's already being refined.
-    fn start_refine(&mut self, key: usize) -> Option<(Compiled, Medium)> {
+    fn start_refine(&mut self, key: usize) -> Option<(Compiled, Medium, Cancel)> {
         let draft = self.scene(key)?;
         let medium = draft.args.medium();
         let original = draft.evaluated.as_ref()?.original.clone();
-        if original.0.trim().is_empty() || !self.refining.insert(key) {
+        if original.0.trim().is_empty() || self.refining.contains_key(&key) {
             return None;
         }
+        let cancel = Cancel::new();
+        self.refining.insert(key, cancel.clone());
         self.errors.remove(&key);
-        Some((original, medium))
+        Some((original, medium, cancel))
     }
 
+    /// Calls off the refinement of scene `key`, if one is running. Its reply is
+    /// ignored, whatever it turns out to be.
+    fn cancel_refine(&mut self, key: usize) {
+        if let Some(cancel) = self.refining.remove(&key) {
+            cancel.abort();
+        }
+    }
+
+    /// Records the reply to the refinement `token` started, unless that was
+    /// called off, or a newer one took its place.
     fn finish_refine(
         &mut self,
         key: usize,
+        token: u64,
         original: &Compiled,
         reply: Result<Compiled, DomainError>,
     ) {
+        if self.refining.get(&key).map(Cancel::id) != Some(token) {
+            return;
+        }
         self.refining.remove(&key);
         match reply {
             Ok(prompt) => {
@@ -327,11 +422,14 @@ impl Doc {
 /// Sends scene `key`'s evaluated prompt to the refiner and stores the reply as
 /// `refined`. Safe to outlive the page.
 async fn refine_scene(doc: RwSignal<Doc>, api: WorkerApi, key: usize) {
-    let Some((original, medium)) = doc.try_update(|d| d.start_refine(key)).flatten() else {
+    let Some((original, medium, cancel)) = doc.try_update(|d| d.start_refine(key)).flatten() else {
         return;
     };
-    let reply = api.refine(original.clone(), medium).await.map(|r| r.prompt);
-    doc.try_update(|d| d.finish_refine(key, &original, reply));
+    let reply = api
+        .refine(original.clone(), medium, &cancel)
+        .await
+        .map(|r| r.prompt);
+    doc.try_update(|d| d.finish_refine(key, cancel.id(), &original, reply));
 }
 
 /// Re-evaluates every scene, then refines them one at a time.
@@ -576,13 +674,15 @@ fn SceneRow(
     uploads: StoredValue<UploadApi>,
     senders: StoredValue<Senders>,
     user_models: UserModels,
+    /// pastes the clipboard's scene after the one given
+    on_paste: Callback<usize>,
 ) -> impl IntoView {
     // only image-to-video scenes have images
     let has_image = doc.with_untracked(|d| {
         d.scene(scene)
             .is_some_and(|draft| matches!(draft.args, InferenceArgs::LTX(_)))
     });
-    let refining = Memo::new(move |_| doc.with(|d| d.refining.contains(&scene)));
+    let refining = Memo::new(move |_| doc.with(|d| d.refining.contains_key(&scene)));
     let rows = RwSignal::new(doc.with_untracked(|d| {
         d.scene(scene)
             .map(|draft| to_rows(&draft.raw.params))
@@ -590,7 +690,7 @@ fn SceneRow(
     }));
     // a row for every variable the template uses, so the ones taking the
     // storyline's value show it. Only the editor changes: nothing is stored until an edit.
-    let used = doc.with_untracked(|d| d.scene(scene)?.raw.content.varnames().ok());
+    let used = doc.with_untracked(|d| d.scene(scene)?.raw.varnames().ok());
     if let Some(used) = used {
         rows.update(|r| sync_rows(r, &used));
     }
@@ -637,7 +737,7 @@ fn SceneRow(
         let found = doc.with_untracked(|d| {
             let draft = d.scene(scene)?;
             // an invalid name leaves the rows alone; evaluating reports it
-            let used = draft.raw.content.varnames().ok()?;
+            let used = draft.raw.varnames().ok()?;
             Some((used, d.storyline.params.clone()))
         });
         if let Some((used, defaults)) = found {
@@ -653,12 +753,16 @@ fn SceneRow(
     }
 
     let on_content_settled = debounced(EDIT_DEBOUNCE, sync_and_evaluate);
+    let on_keyword_settled = debounced(EDIT_DEBOUNCE, sync_and_evaluate);
     // params never add or remove rows, so a deleted row stays deleted
     let on_params_settled = debounced(EDIT_DEBOUNCE, evaluate);
 
     let on_content = move |ev: leptos::ev::Event| {
         let content = Template(event_target_value(&ev));
         doc.update(|d| {
+            // the prompt being refined is the old text: no use waiting for it, and the
+            // refiner, which shares the GPU, is freed
+            d.cancel_refine(scene);
             if let Some(draft) = d.scene_mut(scene) {
                 draft.raw.content = content;
             }
@@ -666,7 +770,37 @@ fn SceneRow(
         on_content_settled();
     };
 
+    let keyword = move || {
+        doc.with(|d| {
+            d.scene(scene)
+                .map(|draft| draft.raw.keyword.0.clone())
+                .unwrap_or_default()
+        })
+    };
+    // `None` until every variable has a value: the error for that is shown already
+    let compiled_keyword = Memo::new(move |_| {
+        doc.with(|d| {
+            let draft = d.scene(scene)?;
+            let compiled = draft
+                .raw
+                .compiled_keyword(d.storyline.params.clone())
+                .ok()?;
+            (!compiled.0.trim().is_empty()).then_some(compiled.0)
+        })
+    });
+    let on_keyword = move |ev: leptos::ev::Event| {
+        let keyword = Template(event_target_value(&ev));
+        doc.update(|d| {
+            if let Some(draft) = d.scene_mut(scene) {
+                draft.raw.keyword = keyword;
+            }
+        });
+        on_keyword_settled();
+    };
+
     let on_params = Callback::new(move |params| {
+        // edited by hand, unlike what `set_params` does when generating
+        doc.update(|d| d.cancel_refine(scene));
         set_params(params);
         on_params_settled();
     });
@@ -680,15 +814,14 @@ fn SceneRow(
     };
 
     // same as refining: evaluate first, and stop if that fails
-    let generate = move |route: Route| {
+    let generate = move || {
         sync_and_evaluate();
         if doc.with_untracked(|d| !d.errors.contains_key(&scene)) {
-            spawn_local(generate_scene(doc, senders.get_value(), scene, route));
+            spawn_local(generate_scene(doc, senders.get_value(), scene));
         }
     };
 
-    // from anywhere in the scene: Ctrl+Enter queues, Ctrl+` (the ~ key) calls,
-    // Ctrl+Space refines
+    // from anywhere in the scene: Ctrl+Enter generates, Ctrl+Space refines
     let on_scene_key = move |ev: leptos::ev::KeyboardEvent| {
         if !ev.ctrl_key() || ev.alt_key() {
             return;
@@ -698,11 +831,9 @@ fn SceneRow(
             sync_and_evaluate();
             return;
         }
-        // by physical key: "Backquote" is both ` and ~
-        let route = match ev.code().as_str() {
-            "Enter" | "NumpadEnter" if !ev.shift_key() => Some(Route::Queue),
-            "Backquote" => Some(Route::Call),
-            "Space" => None,
+        let generating = match ev.code().as_str() {
+            "Enter" | "NumpadEnter" => true,
+            "Space" => false,
             _ => return,
         };
         ev.prevent_default();
@@ -710,12 +841,11 @@ fn SceneRow(
         if ev.repeat() {
             return;
         }
-        match route {
-            Some(route) => {
-                commit_focused(&ev);
-                generate(route);
-            }
-            None => refine(),
+        if generating {
+            commit_focused(&ev);
+            generate();
+        } else {
+            refine();
         }
     };
 
@@ -771,6 +901,26 @@ fn SceneRow(
         });
     };
 
+    let (scene_copied, set_scene_copied) = signal(false);
+    let on_scene_copied_expired = debounced(COPIED_NOTE, move || set_scene_copied.set(false));
+    let on_copy_scene = move |_| {
+        let Some(text) = doc.with_untracked(|d| d.copy_text(scene)) else {
+            return;
+        };
+        spawn_local(async move {
+            match clipboard::copy(&text).await {
+                Ok(()) => {
+                    if set_scene_copied.try_set(true).is_none() {
+                        on_scene_copied_expired();
+                    }
+                }
+                Err(e) => {
+                    doc.try_update(|d| d.paste_error = Some(format!("Failed to copy: {e}")));
+                }
+            }
+        });
+    };
+
     // only the handle is draggable, so text in the inputs can still be selected
     let on_drag_start = move |ev: leptos::ev::DragEvent| {
         if let Some(transfer) = ev.data_transfer() {
@@ -817,6 +967,13 @@ fn SceneRow(
                     <span class="inference-idx">
                         {move || number().map(|n| format!("#{n}"))}
                     </span>
+                    <button
+                        class="ghost-btn"
+                        title="Copy this scene, to paste in this or another storyline"
+                        on:click=on_copy_scene
+                    >
+                        {move || if scene_copied.get() { "Copied" } else { "Copy" }}
+                    </button>
                 </div>
                 <div class="scene-title">
                     <button
@@ -832,7 +989,11 @@ fn SceneRow(
                 </div>
             </div>
 
-            <div class="scene-columns" class:with-image=has_image>
+            <div
+                class="scene-columns"
+                class:with-image=has_image
+                class:with-preview=!has_image
+            >
                 {has_image.then(|| view! { <SceneImages doc scene api=uploads /> })}
 
                 <div class="scene-column">
@@ -842,6 +1003,19 @@ fn SceneRow(
                         prop:value=content
                         on:input=on_content
                     ></textarea>
+
+                    <label class="field-label">"Keyword"</label>
+                    <textarea
+                        class="panel-input tpl-textarea tpl-keyword"
+                        placeholder="optional, added after the prompt and never refined"
+                        prop:value=keyword
+                        on:input=on_keyword
+                    ></textarea>
+                    {move || {
+                        compiled_keyword
+                            .get()
+                            .map(|text| view! { <p class="muted keyword-preview">"→ " {text}</p> })
+                    }}
 
                     {move || error().map(|e| view! { <p class="auth-error">{e}</p> })}
 
@@ -863,17 +1037,37 @@ fn SceneRow(
                         on:click=on_refined_click
                     ></textarea>
 
-                    <GenerateButton doc scene on_generate=Callback::new(generate) />
+                    <GenerateButton doc scene on_generate=Callback::new(move |()| generate()) />
                 </div>
 
                 <div class="scene-column">
                     <ArgsInput doc scene user_models />
                     <ParamEditor label="Scene params" rows on_change=on_params inherit=inherited />
                 </div>
+
+                // text-to-image results have a column of their own
+                {(!has_image)
+                    .then(|| {
+                        view! {
+                            <DraftPreview
+                                doc
+                                scene
+                                on_drag_start=Callback::new(on_drag_start)
+                                on_drag_end=Callback::new(move |()| dragging.set(None))
+                            />
+                        }
+                    })}
             </div>
 
             <button class="ghost-btn add-below" on:click=on_add_below>
                 {move || number().map(|n| format!("+ Add copy after #{n}"))}
+            </button>
+            <button
+                class="ghost-btn add-below"
+                title="Paste the copied scene here"
+                on:click=move |_| on_paste.run(scene)
+            >
+                {move || number().map(|n| format!("Paste after #{n}"))}
             </button>
         </li>
     }
@@ -921,8 +1115,23 @@ fn StorylineView(
         }
     };
 
-    let on_add = move |_| doc.update(|d| d.push(blank_draft(tipe)));
+    let on_add = move |_| doc.update(|d| d.insert_first(blank_draft(tipe)));
+    // reads the system clipboard, which the browser may ask permission for
+    let paste = Callback::new(move |after: Option<usize>| {
+        spawn_local(async move {
+            let pasted = match clipboard::read().await {
+                Ok(text) => doc.try_update(|d| d.paste(after, &text)),
+                Err(e) => Some(Err(format!("Failed to paste: {e}"))),
+            };
+            doc.try_update(|d| d.paste_error = pasted.and_then(Result::err));
+        });
+    });
+    let paste_error = move || doc.with(|d| d.paste_error.clone());
     let save_as_open = RwSignal::new(false);
+    // hidden, not removed, so what was typed in it stays
+    let settings_hidden = RwSignal::new(false);
+    // scenes shown as a grid of their results only
+    let compact = RwSignal::new(false);
 
     // Ctrl+S saves from anywhere on the page
     let save_key = window_event_listener(leptos::ev::keydown, move |ev| {
@@ -948,6 +1157,14 @@ fn StorylineView(
                     <span class="tag">
                         {move || if unsaved.get() { "unsaved changes" } else { "saved" }}
                     </span>
+                    <button
+                        class="ghost-btn"
+                        title="Show only the scenes"
+                        aria-expanded=move || (!settings_hidden.get()).to_string()
+                        on:click=move |_| settings_hidden.update(|h| *h = !*h)
+                    >
+                        {move || if settings_hidden.get() { "Show settings" } else { "Hide settings" }}
+                    </button>
                     <button
                         class="ghost-btn danger"
                         disabled=move || saving.get() || deleting.get()
@@ -976,22 +1193,51 @@ fn StorylineView(
             <div class="tpl-body">
                 {move || sync_error().map(|e| view! { <p class="auth-error">{e}</p> })}
 
-                <StorylineSettings doc api plap user_models />
+                <div hidden=move || settings_hidden.get()>
+                    <StorylineSettings doc api plap user_models />
+                </div>
 
                 <div class="tpl-inferences">
                     <div class="tpl-inferences-head">
                         <h3 class="tpl-subtitle">"Scenes"</h3>
+                        <button
+                            class="ghost-btn"
+                            title="Show only each scene's result, side by side"
+                            aria-pressed=move || compact.get().to_string()
+                            on:click=move |_| compact.update(|c| *c = !*c)
+                        >
+                            {move || if compact.get() { "Expand scenes" } else { "Minimize scenes" }}
+                        </button>
                         <button class="ghost-btn" on:click=on_add>
                             "+ Add scene"
                         </button>
+                        <button
+                            class="ghost-btn"
+                            title="Paste the copied scene at the end"
+                            on:click=move |_| paste.run(None)
+                        >
+                            "Paste scene"
+                        </button>
                     </div>
+                    {move || paste_error().map(|e| view! { <p class="auth-error">{e}</p> })}
                     <QueueRange doc senders />
-                    <ul class="item-list tpl-inference-list">
+                    <ul class="item-list tpl-inference-list" class:compact=move || compact.get()>
                         <For
                             each=move || doc.with(|d| d.keys.clone())
                             key=|scene| *scene
                             children=move |scene| {
-                                view! { <SceneRow doc scene dragging api uploads senders user_models /> }
+                                view! {
+                                    <SceneRow
+                                        doc
+                                        scene
+                                        dragging
+                                        api
+                                        uploads
+                                        senders
+                                        user_models
+                                        on_paste=Callback::new(move |after| paste.run(Some(after)))
+                                    />
+                                }
                             }
                         />
                     </ul>
@@ -1006,11 +1252,12 @@ fn StorylineView(
 pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView {
     let account = jwt.clone();
     let preview = jwt.clone();
-    let host = URL(ENV.api_base.into());
+    let host = URL(ENV.api_local.into());
     let api = StoredValue::new(WorkerApi::new(jwt.clone(), host.clone()));
     let uploads = StoredValue::new(UploadApi::new(jwt.clone(), host.clone()));
-    // one instance per API: t2i and everything else go to the base one, a queued
-    // i2v scene to the remote one, and a call to the direct one
+    // one instance per API: everything goes to the local one, except an i2v scene,
+    // which goes to the one the controls page picked: queued on the remote one,
+    // sent straight to the GPU server (a call) from the local one
     let api_at = |base: &str| {
         PlapApi::new(
             jwt.clone(),
@@ -1019,13 +1266,18 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
             StorageBucket(ENV.io_bucket.to_string()),
         )
     };
-    let plap = StoredValue::new(api_at(ENV.api_base));
+    let plap = StoredValue::new(api_at(ENV.api_local));
+    let i2v_host = I2vHost::load();
     let senders = StoredValue::new(Senders {
-        t2i: api_at(ENV.api_base),
-        i2v: api_at(ENV.api_remote),
-        direct: api_at(ENV.api_direct_call),
+        t2i: api_at(ENV.api_local),
+        i2v: api_at(i2v_host.url()),
+        i2v_host,
     });
-    let library = Library::new(TemplateApi::new(jwt, host));
+    // a token that can't be read gets nowhere with the api, so the name doesn't matter
+    let author = session::claims(&jwt)
+        .map(|claims| claims.username)
+        .unwrap_or_else(|| Username("user".into()));
+    let library = Library::new(TemplateApi::new(jwt, host), author);
     library.refresh();
     let user_models = load_user_models(plap);
 
@@ -1084,9 +1336,12 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
     view! {
         <main class="dash" on:dragover=ignore_files on:drop=ignore_files>
             <DashBar jwt=account set_session may_leave />
-            <LivePreview jwt=preview />
+            <LivePreview
+                jwt=preview
+                on_draft=Callback::new(move |(id, url)| library.set_preview(id, url))
+            />
 
-            <section class="dash-body wide">
+            <section class="dash-body wide storyboard">
                 <h1>"Storyboard"</h1>
 
                 {move || library.error.get().map(|e| view! { <p class="auth-error">{e}</p> })}
@@ -1174,6 +1429,7 @@ mod tests {
     use pkg::types::strings::URL;
 
     use leptos::prelude::GetUntracked;
+    use pkg::auth::claims::Username;
     use pkg::prompt::base::{Params, VarName, VarValue};
 
     use super::{blank_draft, follow_up, sync_rows, to_params, ParamRow};
@@ -1190,6 +1446,68 @@ mod tests {
             .iter()
             .map(|(k, v)| ParamRow::new((*k).into(), (*v).into()))
             .collect()
+    }
+
+    #[test]
+    fn a_preview_goes_to_the_draft_it_was_made_from() {
+        let storyline = domain::storyboard::storyline::Storyline {
+            id: domain::storyboard::storyline::StorylineId::from_file("a/b.t2i.json")
+                .expect("an id"),
+            tipe: StorylineType::T2I,
+            workflow: None,
+            models: Default::default(),
+            params: Default::default(),
+            scenes: vec![blank_draft(StorylineType::T2I); 2],
+        };
+        let mut doc = super::Doc::new(storyline, None, Username("alice".into()));
+        let id = doc.storyline.scenes[1].id.clone().expect("filled in");
+        assert!(doc.wants_preview(&id, "https://a/1.png"));
+        doc.set_preview(&id, "https://a/1.png".into());
+        assert!(!doc.wants_preview(&id, "https://a/1.png"));
+        assert!(doc.storyline.scenes[0].preview.is_none());
+        // a copy starts without the preview, under its own id
+        doc.insert_after(1, follow_up(&doc.storyline.scenes[1].clone()));
+        assert!(doc.storyline.scenes[2].preview.is_none());
+        assert_ne!(doc.storyline.scenes[2].id, Some(id));
+    }
+
+    #[test]
+    fn a_copied_scene_is_pasted_with_its_preview_and_a_new_id() {
+        let doc_of = |tipe| {
+            let storyline = domain::storyboard::storyline::Storyline {
+                id: domain::storyboard::storyline::StorylineId::from_file("a/b.t2i.json")
+                    .expect("an id"),
+                tipe,
+                workflow: None,
+                models: Default::default(),
+                params: Default::default(),
+                scenes: vec![blank_draft(tipe)],
+            };
+            super::Doc::new(storyline, None, Username("alice".into()))
+        };
+        let mut from = doc_of(StorylineType::T2I);
+        let key = from.keys[0];
+        from.scene_mut(key).expect("a scene").preview = Some(URL("https://a/1.png".into()));
+        let text = from.copy_text(key).expect("text");
+
+        let mut to = doc_of(StorylineType::T2I);
+        to.paste(None, &text).expect("pasted");
+        let pasted = &to.storyline.scenes[1];
+        assert_eq!(pasted.preview, from.storyline.scenes[0].preview);
+        assert!(pasted.id.is_some() && pasted.id != from.storyline.scenes[0].id);
+
+        // only into a storyline of the same kind, and only a copied scene
+        let mut video = doc_of(StorylineType::I2V);
+        assert!(video.paste(None, &text).is_err());
+        assert!(to.paste(None, "hello").is_err());
+        assert_eq!(to.storyline.scenes.len(), 2);
+
+        // a new scene goes first, under a key no other scene has
+        let before = to.keys.clone();
+        to.insert_first(blank_draft(StorylineType::T2I));
+        assert_eq!(to.storyline.scenes.len(), 3);
+        assert_eq!(&to.keys[1..], &before[..]);
+        assert!(!before.contains(&to.keys[0]));
     }
 
     #[test]

@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     displayable,
-    types::{error::FormatError, strings::StringFormat, time::Timestamp},
+    types::{error::FormatError, strings::StringFormat, time::Timestamp, unit::Generation},
 };
 
 /// Lowercase ascii letters, digits, `_` and `-`, and not empty.
@@ -66,6 +66,32 @@ pub struct AuthClaims {
     pub exp: Timestamp,
 }
 
+// Who a worker is: the name in its token. Not a `Username`: a worker is not a user, and the two
+// never stand for each other. (Open: give it the same character rule as `Username`, which keeps
+// a name safe in a path or a tag.)
+crate::macros::id_type!(WorkerId);
+
+/// What a worker's token says. A different type from `AuthClaims` on purpose, so that neither
+/// token can be read as the other: a user's has no `worker`, a worker's has no `username`. That
+/// is the whole separation of the two: `Context::auth()` is `None` for a worker, so every usecase
+/// that wants a user refuses a worker with no check of its own.
+///
+/// Minted by the api when it spawns a machine (`WorkerTokenIssuer`), and handed to the machine in
+/// its startup command: the worker never logs in. `exp` is how long the machine may run. (The
+/// local worker's is minted by hand, for a day or so, and renewed when its process is restarted.)
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct WorkerClaims {
+    pub worker: WorkerId,
+    /// The generation of the slot this token was made for: a slot is claimed again and again, and
+    /// the token of a machine that is gone must not open the next one. The row says which one is
+    /// current (`Worker::accepts`).
+    pub generation: Generation,
+    /// issued-at, unix seconds.
+    pub iat: Timestamp,
+    /// expiry, unix seconds.
+    pub exp: Timestamp,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct JWT(pub String);
 displayable!(JWT);
@@ -122,5 +148,33 @@ mod tests {
         // and written back as the plain string it was
         let user = Username::try_from("alice".to_string()).unwrap();
         assert_eq!(serde_json::to_value(&user).unwrap(), "alice");
+    }
+}
+
+#[cfg(test)]
+mod worker_claims_tests {
+    use super::*;
+
+    #[test]
+    fn a_users_token_is_not_a_workers() {
+        let user = serde_json::json!({
+            "username": "alice", "sub": "0x0", "iat": 1, "exp": 2
+        });
+        assert!(serde_json::from_value::<AuthClaims>(user.clone()).is_ok());
+        assert!(serde_json::from_value::<WorkerClaims>(user).is_err());
+    }
+
+    #[test]
+    fn a_workers_token_is_not_a_users() {
+        let worker = serde_json::json!({ "worker": "dash-1", "generation": 3, "iat": 1, "exp": 2 });
+        assert!(serde_json::from_value::<WorkerClaims>(worker.clone()).is_ok());
+        assert!(serde_json::from_value::<AuthClaims>(worker).is_err());
+    }
+
+    /// the case that would make the separation worthless: a worker named like a user
+    #[test]
+    fn a_worker_named_like_a_user_is_still_not_that_user() {
+        let worker = serde_json::json!({ "worker": "alice", "generation": 1, "iat": 1, "exp": 2 });
+        assert!(serde_json::from_value::<AuthClaims>(worker).is_err());
     }
 }
