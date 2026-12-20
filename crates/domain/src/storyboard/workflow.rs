@@ -37,7 +37,7 @@ impl WorkflowKind {
 }
 
 /// lowercase letters, digits, `_` and `-`: safe in a storage path, and there is no `.`
-fn is_plain(s: &str) -> bool {
+pub(crate) fn is_plain(s: &str) -> bool {
     !s.is_empty()
         && s.chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
@@ -50,6 +50,11 @@ fn invalid(what: &str, s: &str) -> FormatError {
 }
 
 /// A folder that groups workflows, or a user's stories.
+///
+/// **`presets` is not a theme.** A user's presets live in `<username>/presets/`, and the themes
+/// are read off the folders of `<username>/`, so a theme named `presets` would show up as a
+/// folder of stories that is not one, and a story written into it would sit among the presets.
+/// `try_from` must refuse it (see `planning/presets.md`, step 1).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Theme(pub String);
@@ -189,6 +194,13 @@ mod tests {
         );
         // another kind's folder is not this kind's
         assert_eq!(WorkflowName::from_path(WorkflowKind::T2i, &path), None);
+    }
+
+    #[test]
+    #[ignore = "presets: not implemented yet, see planning/presets.md"]
+    fn presets_is_not_a_theme() {
+        assert!(Theme::try_from("presets".to_string()).is_err());
+        assert!(Theme::try_from("presets-2".to_string()).is_ok());
     }
 
     #[test]

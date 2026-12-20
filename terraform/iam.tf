@@ -88,14 +88,6 @@ resource "aws_iam_role_policy" "api" {
         ]
       },
       {
-        # NOTE: no "presets" table exists yet (not in dynamodb.tf, no DDBTable variant, no code path).
-        # Add the aws_dynamodb_table resource before this grant does anything.
-        Sid      = "PresetsReadWrite"
-        Effect   = "Allow"
-        Action   = ["dynamodb:PutItem", "dynamodb:Query"]
-        Resource = ["arn:aws:dynamodb:${var.region}:${local.account_id}:table/${var.stage}-presets"]
-      },
-      {
         # GetListModel::run -> storage.ls() on the model bucket (list.rs).
         Sid      = "ModelBucketList"
         Effect   = "Allow"

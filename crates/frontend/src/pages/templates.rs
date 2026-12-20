@@ -8,6 +8,8 @@ mod image;
 mod library;
 mod loras;
 mod models;
+#[allow(dead_code)] // skeleton: not mounted yet (planning/presets.md)
+mod presets;
 mod preview;
 mod story_dialog;
 mod workflow;

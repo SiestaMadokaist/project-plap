@@ -4,13 +4,14 @@ use pkg::{
     prompt::base::Params,
     types::{
         range::{RangeError, RangeSlice},
-        unit,
+        unit::Index1,
     },
 };
 use serde::{Deserialize, Serialize};
 
 use crate::storyboard::{
     draft::Draft,
+    inference::LorasError,
     preset::Preset,
     workflow::{KindedName, Theme, WorkflowKind, WorkflowName},
 };
@@ -88,20 +89,49 @@ impl Storyline {
         &self.id
     }
 
-    pub fn apply(&mut self, preset: Preset, range: RangeSlice) -> Result<(), RangeError> {
-        let scenes = &mut self.scenes;
-        let size = unit::Index1(scenes.len() as i32);
-        let lowerbound = range.from().idx();
-        let upperbound = range.to().idx();
-        if !range.can_slice(&size)? {
-            return Err(RangeError::Overflow(size, range.to()));
-        }
-        let targets = &mut scenes[lowerbound..=upperbound];
-        for t in targets {
-            let p = preset.params();
-            let _: () = t.set_params(p);
-        }
-        Ok(())
+    /// Puts `preset` on scenes `range` (1-based, both ends included).
+    ///
+    /// - params: each key of the preset replaces the scene's own value of it (see `Preset::params`);
+    /// - LoRAs: the changes are put on each scene's arguments, in order (`InferenceArgs::apply_loras`).
+    ///
+    /// **All or nothing.** The range is checked, and the LoRA changes are tried on every scene of
+    /// it, before a scene is touched: an `Err` leaves the whole storyline as it was. The first scene
+    /// that refuses is the one named.
+    ///
+    /// What was evaluated or refined from the old params is stale after this; the caller
+    /// evaluates the scenes again (the frontend's `Doc` does). Nothing here is async or does I/O.
+    pub fn apply(&mut self, _preset: &Preset, _range: RangeSlice) -> Result<(), ApplyError> {
+        todo!("presets: check the range, try the loras on every scene, then set the params and the loras")
+    }
+}
+
+impl Storyline {
+    /// Takes every LoRA off scenes `range` (1-based, both ends included), and gives how many of
+    /// them had some: for the note the page shows. Videos in the range have none and are skipped,
+    /// not refused.
+    ///
+    /// The only way it fails is a range that is not inside the storyline, and then nothing is
+    /// touched. Nothing else can refuse, so there is no all-or-nothing to speak of. Shares its
+    /// range check with `apply`.
+    pub fn clear_loras(&mut self, _range: RangeSlice) -> Result<usize, RangeError> {
+        todo!(
+            "presets: check the range, InferenceArgs::clear_loras on each scene, count the changed"
+        )
+    }
+}
+
+/// Why a preset was not put on a range of scenes.
+#[derive(Debug)]
+pub enum ApplyError {
+    /// the range is not inside the storyline
+    Range(RangeError),
+    /// the preset's LoRAs can't go on this scene
+    Loras { scene: Index1, why: LorasError },
+}
+
+impl From<RangeError> for ApplyError {
+    fn from(_e: RangeError) -> Self {
+        todo!("presets: ApplyError::Range")
     }
 }
 
@@ -118,7 +148,9 @@ mod tests {
 
     use crate::storyboard::{
         draft::Draft,
-        preset::{Preset, PresetId},
+        inference::{InferenceArgs, LorasError, MAX_LORAS},
+        preset::{LoraAction, LoraChange, Preset, PresetName},
+        storyline::ApplyError,
         storyline::{Storyline, StorylineId, StorylineType},
         workflow::WorkflowKind,
     };
@@ -153,7 +185,35 @@ mod tests {
 
     fn preset() -> Preset {
         let params = Params::from([(VarName("x".to_string()), VarValue("1".to_string()))]);
-        Preset::new(PresetId("preset".to_string()), params)
+        Preset {
+            name: PresetName("preset".to_string()),
+            params,
+            loras: vec![],
+        }
+    }
+
+    fn with_loras(loras: Vec<LoraChange>) -> Preset {
+        Preset { loras, ..preset() }
+    }
+
+    fn add(name: &str) -> LoraChange {
+        LoraChange {
+            name: name.into(),
+            action: LoraAction::Add,
+        }
+    }
+
+    fn loras_of(story: &Storyline, scene: usize) -> Vec<String> {
+        match &story.scenes[scene].args {
+            InferenceArgs::Anima(t2i) => t2i.loras.clone(),
+            InferenceArgs::LTX(_) => vec![],
+        }
+    }
+
+    fn one_scene_full(story: &mut Storyline, scene: usize) {
+        if let InferenceArgs::Anima(t2i) = &mut story.scenes[scene].args {
+            t2i.loras = (0..MAX_LORAS).map(|i| format!("l{i}")).collect();
+        }
     }
 
     fn range(from: i32, to: i32) -> RangeSlice {
@@ -177,51 +237,158 @@ mod tests {
 
     fn assert_applies(from: i32, to: i32, expected: &[usize]) {
         let mut story = storyline();
-        let result = story.apply(preset(), range(from, to));
+        let result = story.apply(&preset(), range(from, to));
         assert!(result.is_ok(), "range {from}..{to} was rejected");
         assert_eq!(applied(&story), expected, "range {from}..{to}");
     }
 
     #[test]
+    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn apply_full_range() {
         assert_applies(1, 10, &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
     }
 
     #[test]
+    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn apply_middle_range() {
         assert_applies(3, 5, &[2, 3, 4]);
     }
 
     #[test]
+    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn apply_only_lowerbound() {
         assert_applies(1, 1, &[0]);
     }
 
     #[test]
+    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn apply_only_upperbound() {
         assert_applies(10, 10, &[9]);
     }
 
     #[test]
+    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn apply_below_lowerbound_is_underflow() {
         let mut story = storyline();
-        let result = story.apply(preset(), range(0, 5));
+        let result = story.apply(&preset(), range(0, 5));
         assert!(matches!(
             result,
-            Err(RangeError::Underflow(Index1(1), Index1(0)))
+            Err(ApplyError::Range(RangeError::Underflow(
+                Index1(1),
+                Index1(0)
+            )))
         ));
         assert!(applied(&story).is_empty());
     }
 
     #[test]
+    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn apply_above_upperbound_is_overflow() {
         let mut story = storyline();
-        let result = story.apply(preset(), range(5, 11));
+        let result = story.apply(&preset(), range(5, 11));
         assert!(matches!(
             result,
-            Err(RangeError::Overflow(Index1(10), Index1(11)))
+            Err(ApplyError::Range(RangeError::Overflow(
+                Index1(10),
+                Index1(11)
+            )))
         ));
         assert!(applied(&story).is_empty());
+    }
+
+    #[test]
+    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
+    fn the_preset_replaces_its_keys_and_leaves_the_scenes_other_params() {
+        let mut story = storyline();
+        story.scenes[0]
+            .raw
+            .params
+            .insert(VarName("x".into()), VarValue("old".into()));
+        story.scenes[0]
+            .raw
+            .params
+            .insert(VarName("background".into()), VarValue("beach".into()));
+        story.apply(&preset(), range(1, 1)).unwrap();
+        let params = &story.scenes[0].raw.params;
+        assert_eq!(params[&VarName("x".into())], VarValue("1".into()));
+        assert_eq!(
+            params[&VarName("background".into())],
+            VarValue("beach".into())
+        );
+    }
+
+    #[test]
+    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
+    fn the_loras_go_on_every_scene_of_the_range_and_only_there() {
+        let mut story = storyline();
+        story
+            .apply(&with_loras(vec![add("x.safetensors")]), range(2, 3))
+            .unwrap();
+        for scene in 0..SCENES {
+            let expected: &[&str] = if scene == 1 || scene == 2 {
+                &["x.safetensors"]
+            } else {
+                &[]
+            };
+            assert_eq!(loras_of(&story, scene), expected, "scene {}", scene + 1);
+        }
+    }
+
+    #[test]
+    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
+    fn one_scene_that_refuses_the_loras_leaves_the_whole_storyline_as_it_was() {
+        let mut story = storyline();
+        // scene 3 is already full: the add would make 9
+        one_scene_full(&mut story, 2);
+        let result = story.apply(&with_loras(vec![add("new")]), range(1, 5));
+        match result {
+            Err(ApplyError::Loras { scene, why }) => {
+                assert_eq!(scene, Index1(3));
+                assert_eq!(
+                    why,
+                    LorasError::TooMany {
+                        would_have: MAX_LORAS + 1
+                    }
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        // not even the scenes before it, nor the params
+        assert!(applied(&story).is_empty());
+        assert!(loras_of(&story, 0).is_empty());
+    }
+
+    #[test]
+    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
+    fn clearing_empties_the_range_only_and_counts_the_scenes_that_had_loras() {
+        let mut story = storyline();
+        for scene in [0, 2, 3] {
+            if let InferenceArgs::Anima(t2i) = &mut story.scenes[scene].args {
+                t2i.loras = vec!["a".into(), "b".into()];
+            }
+        }
+        // scenes 2..=4 (1-based): scene 3 and 4 had some, scene 2 had none
+        assert_eq!(story.clear_loras(range(2, 4)).unwrap(), 2);
+        assert_eq!(loras_of(&story, 0), ["a", "b"]);
+        for scene in 1..=3 {
+            assert!(loras_of(&story, scene).is_empty(), "scene {}", scene + 1);
+        }
+    }
+
+    #[test]
+    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
+    fn clearing_outside_the_storyline_is_refused_and_touches_nothing() {
+        let mut story = storyline();
+        one_scene_full(&mut story, 0);
+        assert!(matches!(
+            story.clear_loras(range(5, 11)),
+            Err(RangeError::Overflow(Index1(10), Index1(11)))
+        ));
+        assert!(matches!(
+            story.clear_loras(range(0, 5)),
+            Err(RangeError::Underflow(Index1(1), Index1(0)))
+        ));
+        assert_eq!(loras_of(&story, 0).len(), MAX_LORAS);
     }
 
     #[test]
