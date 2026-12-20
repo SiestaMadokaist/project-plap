@@ -25,12 +25,11 @@ impl S3PresetRepository {
     }
 
     /// `<username>/presets/<category>/<name>.json`
-    fn key(_owner: &Username, _id: &PresetId) -> StoragePath {
-        todo!("presets: <owner>/presets/<category>/<name>.json (PRESETS_FOLDER, PresetId::file)")
+    fn key(owner: &Username, id: &PresetId) -> StoragePath {
+        StoragePath(format!("{}/{PRESETS_FOLDER}/{}", owner.0, id.file()))
     }
 
     /// `<username>/presets/`, what `ls` takes to list the folder
-    #[allow(dead_code)] // skeleton: `list` and `presets_in` will use it
     fn folder(owner: &Username) -> StoragePrefix {
         StoragePrefix(format!("{}/{PRESETS_FOLDER}/", owner.0))
     }
@@ -40,14 +39,28 @@ impl S3PresetRepository {
 /// `<username>/presets/<category>/<name>.json`, sorted by category, then name. What isn't named
 /// like a preset of that owner (a file straight in `presets/`, a deeper folder, not `.json`, an
 /// invalid category or name) is not one: one level of category, no more.
-#[allow(dead_code)] // skeleton: `list` will call it
-fn presets_in(_owner: &Username, _paths: &[StoragePath]) -> Vec<PresetId> {
-    todo!("presets: keep what PresetId::from_file reads below the folder, sorted")
+fn presets_in(owner: &Username, paths: &[StoragePath]) -> Vec<PresetId> {
+    let folder = S3PresetRepository::folder(owner);
+    let mut ids: Vec<PresetId> = paths
+        .iter()
+        .filter_map(|path| PresetId::from_file(path.0.strip_prefix(&folder.0)?))
+        .collect();
+    ids.sort();
+    ids
 }
 
 impl PresetRepository for S3PresetRepository {
-    async fn list(&self, _owner: &Username) -> Result<Vec<PresetId>, DomainError> {
-        todo!("presets: storage.ls(<owner>/presets/, recursive: true) (the categories are folders), presets_in")
+    async fn list(&self, owner: &Username) -> Result<Vec<PresetId>, DomainError> {
+        // TODO(limit): `S3Storage::ls` is one `list_objects` call, with no continuation token, so
+        // this sees at most 1000 keys, that is 1000 preset files over all the categories, not
+        // 1000 categories. Past that, the keys come back alphabetically, so the last categories
+        // vanish from the list, silently. Fine while no user is near it. When it becomes a
+        // concern, list with the delimiter instead: a non-recursive `ls` of `presets/` gives the
+        // categories as `prefixes`, then one `ls` per category gives its presets, so the cap
+        // applies per category. (Or paginate `S3Storage::ls`, which helps every caller.)
+        // recursive: the categories are folders, and a non-recursive `ls` would only name them
+        let tree = self.storage.ls(&Self::folder(owner), true).await?;
+        Ok(presets_in(owner, &tree.paths))
     }
 
     async fn get(&self, owner: &Username, id: &PresetId) -> Result<Preset, DomainError> {
@@ -99,14 +112,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn a_preset_is_kept_under_its_owners_presets_folder_and_its_category() {
         let key = S3PresetRepository::key(&alice(), &id("characters", "zongli"));
         assert_eq!(key.0, "alice/presets/characters/zongli.json");
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn the_presets_are_the_json_files_one_level_down_sorted_by_category_then_name() {
         let paths: Vec<StoragePath> = [
             "alice/presets/characters/zongli.json",

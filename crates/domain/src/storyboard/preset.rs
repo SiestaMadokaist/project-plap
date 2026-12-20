@@ -64,8 +64,13 @@ pub struct PresetCategory(pub String);
 
 impl TryFrom<String> for PresetCategory {
     type Error = FormatError;
-    fn try_from(_value: String) -> Result<Self, Self::Error> {
-        todo!("presets: a plain name, by the rule of PresetName (is_plain)")
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if !is_plain(&value) {
+            return Err(FormatError::InvalidContent(format!(
+                "a preset category must be lowercase letters, digits, '_' and '-', got {value:?}"
+            )));
+        }
+        Ok(Self(value))
     }
 }
 
@@ -93,19 +98,25 @@ pub struct PresetId {
 impl PresetId {
     /// `<category>/<name>.json`: the file, below the owner's `presets/` folder
     pub fn file(&self) -> String {
-        todo!("presets: <category>/<name>.json")
+        format!("{}/{}.json", self.category, self.name)
     }
 
     /// The preset a `<category>/<name>.json` is, or `None` if it isn't named like one: exactly
     /// two parts (nothing deeper), `.json`, and both parts valid.
-    pub fn from_file(_file: &str) -> Option<Self> {
-        todo!("presets: split once, strip .json, both parts valid")
+    pub fn from_file(file: &str) -> Option<Self> {
+        let (category, rest) = file.split_once('/')?;
+        let name = rest.strip_suffix(".json")?;
+        // a second '/' stays in `name`, which is not plain: nothing deeper is accepted
+        Some(Self {
+            category: PresetCategory::try_from(category.to_string()).ok()?,
+            name: PresetName::try_from(name.to_string()).ok()?,
+        })
     }
 }
 
 impl std::fmt::Display for PresetId {
-    fn fmt(&self, _f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        todo!("presets: <category>/<name>")
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.category, self.name)
     }
 }
 
@@ -227,7 +238,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn the_wire_shape_is_the_one_in_the_module_doc() {
         let wire = json!({
             "id": { "category": "characters", "name": "zongli" },
@@ -244,7 +254,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn a_preset_with_no_params_or_loras_is_read() {
         let read: Preset =
             serde_json::from_value(json!({ "id": { "category": "c", "name": "empty" } })).unwrap();
@@ -261,7 +270,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn the_same_rule_holds_for_a_category() {
         let read = |s: &str| serde_json::from_value::<PresetCategory>(json!(s));
         assert!(read("characters").is_ok());
@@ -271,7 +279,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "presets: not implemented yet (todo!), see planning/presets.md"]
     fn an_id_is_its_file_and_reads_back() {
         let zongli = id("characters", "zongli");
         assert_eq!(zongli.file(), "characters/zongli.json");
