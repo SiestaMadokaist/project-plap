@@ -57,6 +57,9 @@ struct UserItem {
     // seconds a worker takes a proof after the api made it; absent means the default
     #[serde(default, skip_serializing_if = "Option::is_none")]
     attribution_ttl: Option<Second>,
+    // the owner of the project; kept by hand, absent means no
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    is_owner: bool,
 }
 
 impl From<&User> for UserItem {
@@ -70,6 +73,7 @@ impl From<&User> for UserItem {
             role: u.role,
             models: u.models.clone(),
             attribution_ttl: u.attribution_ttl,
+            is_owner: u.is_owner,
         }
     }
 }
@@ -85,6 +89,7 @@ impl From<UserItem> for User {
             role: item.role,
             models: item.models,
             attribution_ttl: item.attribution_ttl,
+            is_owner: item.is_owner,
         }
     }
 }

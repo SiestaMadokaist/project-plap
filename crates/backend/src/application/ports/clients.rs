@@ -1,5 +1,6 @@
 pub mod attribution;
 pub mod authorizer;
+pub mod billing;
 pub mod compute;
 pub mod container;
 pub mod dash;

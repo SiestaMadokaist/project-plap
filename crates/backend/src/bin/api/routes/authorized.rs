@@ -5,6 +5,7 @@ use backend::application::{
     ports::usecase::UsecaseAPI,
     routes::authorized::AuthorizedRoute,
     usecases::{
+        billing::bill::BillSvc,
         hq::{
             commands::{
                 call::CallInferenceSvc, cp_model::CPModelSvc, delete_command::DeleteCommand,
@@ -66,6 +67,7 @@ pub fn router() -> Router<AppState> {
         )
         .route(&R::HQUploadList.to_string(), post(upload_list))
         .route(&R::HQUploadDates.to_string(), post(upload_dates))
+        .route(&R::Billing.to_string(), post(billing))
         .route(&R::Refine.to_string(), post(refine))
 }
 
@@ -137,6 +139,22 @@ async fn compute_list(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Pa
         InstanceListSvc::new(app.repos.as_ref(), &clients, &ctx, p.try_into()?)
             .exec()
             .await,
+    )
+}
+
+/// The owner's monthly bill. No payload.
+async fn billing(State(app): State<AppState>, Ctx(ctx): Ctx) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(
+        BillSvc::new(
+            app.repos.as_ref(),
+            &clients,
+            &ctx,
+            Timestamp::now(),
+            clients.billing_tax(),
+        )
+        .exec()
+        .await,
     )
 }
 

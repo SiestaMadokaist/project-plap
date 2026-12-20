@@ -1,3 +1,4 @@
+pub mod billing;
 pub mod commands;
 pub mod ctx;
 pub mod errors;

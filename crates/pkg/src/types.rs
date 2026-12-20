@@ -1,6 +1,7 @@
 pub mod crypto;
 pub mod error;
 pub mod hex;
+pub mod money;
 pub mod peek;
 pub mod range;
 pub mod strings;
