@@ -1,0 +1,23 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      // Run the file that is open with bun. It is the default build task, so Ctrl+Shift+B runs it.
+      "label": "bun: run current file",
+      "type": "shell",
+      "command": "bun",
+      "args": ["run", "${file}"],
+      // bun reads .env from where it is run: the file's own folder (nodes/ec2 has its own).
+      // Use ${workspaceFolder} here to run from the repo root instead.
+      "options": { "cwd": "${fileDirname}" },
+      "group": { "kind": "build", "isDefault": true },
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "clear": true,
+        "focus": false
+      },
+      "problemMatcher": []
+    }
+  ]
+}
