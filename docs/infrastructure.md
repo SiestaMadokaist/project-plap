@@ -1,0 +1,50 @@
+# Infrastructure
+
+Everything is in `terraform/`. Region and stage come from `variables.tf` (`region`, `stage`, default `production`); resource names are prefixed with the stage.
+
+## What is deployed
+
+| Piece | Terraform | Deploy |
+|---|---|---|
+| `api` Lambda behind an HTTP API (custom domain) | `lambda.tf`, `api_gateway_http.tf`, `api_domain.tf` | `make api-deploy` |
+| `ws` Lambda behind a WebSocket API (custom domain) | `lambda.tf`, `api_gateway_ws.tf`, `ws_domain.tf` | `make ws-deploy` |
+| `cron` Lambda, EventBridge schedules | `lambda.tf`, `eventbridge.tf` | `make deploy` |
+| `reaper` Lambda, ends idle GPU machines | `lambda.tf`, `eventbridge.tf` | `make reaper-deploy` |
+| EC2 control plane (node + typescript Lambda) | `ec2.tf` | `make ec2-deploy` |
+| Frontend: S3, CloudFront, certificate, DNS | `frontend.tf` | `make frontend-deploy` |
+| DynamoDB tables: `translations`, `users`, `workers`, `hot_reloads`, `agent_commands`, `ws_connections` | `dynamodb.tf` | `make deploy` |
+| IAM roles and policies (each permission says which code path needs it) | `iam.tf` | |
+| Log groups (7-day retention) | `cloudwatch.tf` | |
+
+Lambda runtime is `provided.al2023` on `arm64` (Graviton). Each Lambda ships its dotenv at the zip root and reads it through `ENV_PATH` (see `lambda.tf` and the `package` target of the Makefile). Details of each service: [ec2-control-plane.md](ec2-control-plane.md), [websocket.md](websocket.md).
+
+## Nothing personal is committed
+
+The repo is public, so no domain, bucket or account name is in the tracked files. Two gitignored files supply them:
+
+- `terraform/terraform.tfvars` (from `terraform/terraform.tfvars.example`): the hosted zone, the six domains and the `model_bucket` / `output_bucket` names. None has a default, so terraform stops if one is missing.
+- `terraform/backend.hcl` (from `terraform/backend.hcl.example`): the S3 bucket and region holding the state. A backend block can't read variables, so `make tf-init` passes this file with `-backend-config`.
+
+Application config lives in the dotenv files under `envs/` (gitignored), which is where bucket names for the code go (`BILLING_BUCKET`, `OUTPUT_BUCKET`, `MODEL_BUCKET`, ...).
+
+Moving to another account, bucket or domain: change those files, then also move what they point at. Terraform won't move the state, the Route 53 zone, the certificates' DNS validation or the objects in the buckets for you.
+
+## First-time setup
+
+Prerequisites: [Rust](https://rustup.rs/), [cargo-lambda](https://www.cargo-lambda.info/) for the Lambda binaries, [Terraform](https://developer.hashicorp.com/terraform/install) >= 1.5, AWS credentials (`~/.aws/credentials` or env vars), node for `nodes/ec2`, trunk for the frontend.
+
+```bash
+cp terraform/backend.hcl.example terraform/backend.hcl             # fill in
+cp terraform/terraform.tfvars.example terraform/terraform.tfvars   # fill in
+make tf-init
+```
+
+## Deploying
+
+`make plan` and `make deploy` build and package first, so running them standalone is safe. A different stage: `make deploy STAGE=staging`.
+
+`make api-deploy` first runs `make api-sanity`: it starts the api with `SANITY_RUN=true`, which reads and checks the env that is about to be zipped and exits without serving. A wrong value stops the deploy there, not at the first request.
+
+## Cron schedules
+
+Defined in `terraform/eventbridge.tf` (`cron_schedules`, `reaper_schedules`). The cron Lambda gets the rule's `input` as its event. The reaper runs every ten minutes for the `ec2` platform.
