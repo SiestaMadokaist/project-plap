@@ -53,9 +53,8 @@ costs a second request now and then, and the file is the same either way. Accept
 To check in the API reference before relying on it: `GetCostAndUsage` gives each period an
 `Estimated` flag (the figure is not final), and nothing I know of says *when* it was calculated.
 AWS's data lags (up to a day), so the last day is partial. If there is no calculation time, `as of`
-is `fetched_at`, which is too late by the lag, and the estimate runs low. The way out, if it
-matters: project from the **complete days** only (`Estimated = false`), as of the end of the last
-one. Decide in the brainstorm. Cost Explorer's own `GetCostForecast` exists too, but it is another
+is `fetched_at`, which is too late by the lag, and the estimate runs low. **Decided: the days before the fetch day**, by date: the `Estimated` flag turned out to mark the
+whole open month, so it can't tell complete days from partial ones. Cost Explorer's own `GetCostForecast` exists too, but it is another
 paid request and not linear; the linear one was chosen.
 
 ### IDR

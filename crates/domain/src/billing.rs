@@ -77,28 +77,31 @@ impl CostSnapshot {
         self.days.iter().map(|day| day.usd).sum()
     }
 
-    /// The month's end, linearly: the average of the **complete** days (not `estimated`) times
-    /// the days in the month. A day AWS is still adding to would pull the average down, so it
-    /// is left out, and the figure is a day behind and not biased low. `None` until one day is
-    /// complete (the first of the month), or if there are no days.
+    /// The month's end, linearly: the average of the days **before the day it was fetched** (UTC)
+    /// times the days in the month. The fetch day is still being added to, so it is left out; every
+    /// day before it is taken as it is (Cost Explorer's own `estimated` flag is **not** used: it
+    /// marks the whole open month, so it would leave nothing). Fetched on the 2nd, the 1st alone
+    /// is scaled up; on the 5th, the 1st to the 4th. `None` on the 1st (no day before), or if
+    /// there are no days: the page says there is not enough yet.
     ///
-    /// There is no hourly step: the estimate moves once a day, when a day completes.
+    /// There is no hourly step: it moves once a day, when a day is added to what it averages.
     pub fn estimate(&self) -> Option<Amount<Usd>> {
         let first = self.days.first()?;
-        let complete: Vec<Amount<Usd>> = self
+        let today = self.fetched_at.utc()?.date_naive();
+        let before: Vec<Amount<Usd>> = self
             .days
             .iter()
-            .filter(|day| !day.estimated)
+            .filter(|day| day.date < today)
             .map(|day| day.usd)
             .collect();
-        if complete.is_empty() {
+        if before.is_empty() {
             return None;
         }
-        let per_day = complete
+        let per_day = before
             .iter()
             .copied()
             .sum::<Amount<Usd>>()
-            .per(complete.len() as u32);
+            .per(before.len() as u32);
         Some(per_day.scaled(Multiplier(f64::from(days_in_month(first.date)))))
     }
 }
@@ -142,7 +145,7 @@ pub struct Bill {
     pub stale: Option<String>,
     /// the month so far
     pub current: Priced,
-    /// the month's end; `None` until a day is complete (see [`CostSnapshot::estimate`])
+    /// the month's end; `None` on the 1st, when no day is before the fetch day (see [`CostSnapshot::estimate`])
     pub estimate: Option<Priced>,
     /// `estimate` plus `tax`
     pub estimate_with_tax: Option<Priced>,
@@ -232,21 +235,40 @@ mod tests {
         assert_eq!(s.current(), usd(25.0));
     }
 
+    /// 2026-12-03 12:00 UTC
+    const THIRD: Timestamp = Timestamp(1_796_299_200);
+    /// 2026-12-01 12:00 UTC
+    const FIRST: Timestamp = Timestamp(1_796_126_400);
+
     #[test]
-    fn the_estimate_is_the_average_complete_day_times_the_days_in_the_month() {
-        // december has 31 days; the average of 10 and 12 is 11; the 3 of the unfinished day
-        // is left out
+    fn the_estimate_is_the_average_day_before_the_fetch_day_times_the_days_in_the_month() {
+        // fetched on the 3rd: the 1st and 2nd average 11, the 3rd (still being added to) is left
+        // out; december has 31 days
         let s = snapshot(
-            NOON,
-            vec![day(1, 10.0, false), day(2, 12.0, false), day(3, 3.0, true)],
+            THIRD,
+            vec![day(1, 10.0, true), day(2, 12.0, true), day(3, 3.0, true)],
         );
         assert!(near(s.estimate().unwrap(), 11.0 * 31.0));
     }
 
     #[test]
-    fn there_is_no_estimate_until_a_day_is_complete() {
+    fn fetched_on_the_second_the_first_alone_is_scaled_up() {
+        let second = Timestamp(THIRD.0 - 86_400);
+        let s = snapshot(second, vec![day(1, 10.0, true), day(2, 3.0, true)]);
+        assert!(near(s.estimate().unwrap(), 10.0 * 31.0));
+    }
+
+    #[test]
+    fn the_estimated_flag_is_not_what_decides() {
+        // all flagged, as Cost Explorer does for the open month: the days before are still used
+        let s = snapshot(THIRD, vec![day(1, 10.0, true), day(2, 10.0, true)]);
+        assert!(near(s.estimate().unwrap(), 10.0 * 31.0));
+    }
+
+    #[test]
+    fn there_is_no_estimate_on_the_first_or_without_days() {
+        assert_eq!(snapshot(FIRST, vec![day(1, 3.0, true)]).estimate(), None);
         assert_eq!(snapshot(NOON, vec![]).estimate(), None);
-        assert_eq!(snapshot(NOON, vec![day(1, 3.0, true)]).estimate(), None);
     }
 
     #[test]

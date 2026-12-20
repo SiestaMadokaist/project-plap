@@ -7,9 +7,12 @@ written and what is left. Skeleton only: every body is a `todo!("billing: ...")`
 
 ## Decisions (answered by the owner)
 
-- **Estimate = complete days only.** The average of the days not flagged `Estimated` by Cost
-  Explorer, times the days in the month. A day AWS is still adding to would drag the average
-  down. It is a day behind and unbiased; it moves once a day, not hourly.
+- **Estimate = the days before the fetch day.** The average of the days dated before the day the
+  snapshot was fetched (UTC), times the days in the month: fetched on the 2nd, the 1st alone is
+  scaled up; on the 5th, the 1st to the 4th. The 1st has none: the page says "not enough days yet".
+  Cost Explorer's `Estimated` flag is **not** used: it marks the whole open month (found out when
+  the first version, which used it, showed no estimate on the 20th). Yesterday may still lag a
+  little, so the figure can run slightly low. It moves once a day, not hourly.
 - **Owner only: `User::is_owner`** (bool in the users table, kept by hand, absent = no). No RBAC.
   Not the owner is `NotAllowed`, and the page shows nothing for it.
 - **Cache: `s3://virginia-ramadoka/cost-explorers/cost-ec2.json`** (`BILLING_BUCKET=virginia-ramadoka`,
