@@ -9,6 +9,7 @@ pub mod models;
 pub mod presets;
 pub mod reaper;
 pub mod refiner;
+pub mod startup;
 pub mod templates;
 pub mod translations;
 pub mod uploads;

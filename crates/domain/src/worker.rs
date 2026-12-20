@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::user::DEFAULT_ATTRIBUTION_TTL;
 
 pub mod plan;
+pub mod startup;
 
 /// how long a worker's machine may run, counted from the slot's `spawned_at` (not from the
 /// platform's launch time), when the worker has no `maximum_lifetime`

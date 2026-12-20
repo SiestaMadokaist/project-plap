@@ -23,6 +23,10 @@ path = "src/bin/worker_trusted/main.rs"
 name = "worker-external"
 path = "src/bin/worker_external/main.rs"
 
+[[bin]]
+name = "startup"
+path = "src/bin/startup/main.rs"
+
 [features]
 datatransfer = []
 future = []

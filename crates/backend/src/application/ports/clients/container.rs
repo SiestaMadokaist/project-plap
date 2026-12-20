@@ -119,3 +119,9 @@ pub trait HasAuthValidator {
     // for authorization client
     fn authorizer(&self) -> &Self::Auth;
 }
+
+/// what a startup ticket's signer is recovered with
+pub trait HasStartupTicketVerifier {
+    type TicketVerifier: crate::application::ports::clients::startup::StartupTicketVerifier;
+    fn startup_ticket_verifier(&self) -> &Self::TicketVerifier;
+}

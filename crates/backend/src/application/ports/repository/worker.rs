@@ -27,6 +27,15 @@ pub trait WorkerRepository {
     /// `Conflict` when there is no free slot: the limit of what can run at once is reached.
     async fn claim(&self, platform: Platform, now: Timestamp) -> Result<Worker, WorkerError>;
 
+    /// Takes **this** slot, as `claim` takes one: `Terminated` becomes `Starting`, `generation`
+    /// becomes `next()`, and `status_since`, `spawned_at` and `last_activity` are `now`. For a
+    /// startup ticket, which names its slot (a spawn does not: it takes whichever is free).
+    ///
+    /// `NotFound` if there is no such worker; `Conflict` if it is not free (held already, or
+    /// `Local`), including when somebody claimed it between the read and the write (the write is
+    /// conditional on the status and the generation it read, as `claim`'s is). Not for `Local`.
+    async fn claim_slot(&self, id: &WorkerId, now: Timestamp) -> Result<Worker, WorkerError>;
+
     /// Moves a slot from `from` to `to` (`status_since` is `at`), only if it is still at
     /// `generation` and `from`. `false` when it is not: somebody else got there first, which is
     /// no error and is left alone. This is how a spawn says its launch was accepted

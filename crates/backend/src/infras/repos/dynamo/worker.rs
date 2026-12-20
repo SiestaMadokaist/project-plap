@@ -165,6 +165,10 @@ impl WorkerRepository for DDBWorkerRepository {
         }
     }
 
+    async fn claim_slot(&self, _id: &WorkerId, _now: Timestamp) -> Result<Worker, WorkerError> {
+        todo!("workers: get the row, refuse it unless is_free (Conflict), then claim's conditional UpdateItem on this id; ConditionalCheckFailed is Conflict")
+    }
+
     async fn claim(&self, platform: Platform, now: Timestamp) -> Result<Worker, WorkerError> {
         let mut free: Vec<Worker> = self
             .list_by_platform(platform)
