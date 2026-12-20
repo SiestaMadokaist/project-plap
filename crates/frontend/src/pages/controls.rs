@@ -797,6 +797,28 @@ fn AgentCommands(
 
 /// Launch/list/start/stop/reboot panel for the EC2 instances behind `hq`.
 /// Only creators may use it; anyone else gets the backend's error.
+/// The month's AWS bill, above the compute panel, for the owner only.
+///
+/// - Loads once on mount (`PlapApi::bill`); the server caches it for a day, so it is not polled
+///   and has no refresh button.
+/// - `NotAllowed` renders **nothing at all**, not an error: for anyone but the owner the panel
+///   does not exist. Any other error is shown in the panel, like the compute panel's.
+/// - Shows, in this order: `current`, `estimate`, `estimate_with_tax` (each USD, and IDR when it
+///   has it: "Rp 1.234.567"), then the daily rows as a list, the ones `estimated` marked as still
+///   being added to. The empty `estimate` (the 1st of the month, no day complete) says "not
+///   enough days yet".
+/// - **"as of <fetched_at>"** is always shown, and when `stale` is set a warning with its text
+///   sits next to it: the figures are old and could not be renewed.
+/// - When there is a `rate`, the line "1 USD = Rp N (<date>)" says which one the rupiah used.
+#[allow(dead_code)] // skeleton: mounted in Controls in step 8 of planning/billing.md
+#[component]
+fn BillPanel(api: PlapApi) -> impl IntoView {
+    let _ = api;
+    todo!("billing: the panel as the doc comment says");
+    #[allow(unreachable_code)]
+    ()
+}
+
 #[component]
 fn ComputePanel(api: PlapApi, set_session: WriteSignal<Option<JWT>>) -> impl IntoView {
     let (status, set_status) = signal(String::new());

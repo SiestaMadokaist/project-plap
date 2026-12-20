@@ -49,6 +49,9 @@ pub enum AuthorizedRoute {
     TemplateDelete,
     #[serde(rename = "/story/templates/read")]
     TemplateRead,
+    // The owner's AWS bill: declared, not routed yet (planning/todo.md, "Monthly bill").
+    #[serde(rename = "/hq/billing")]
+    Billing,
     #[serde(rename = "/refiner/refine")]
     Refine,
 }

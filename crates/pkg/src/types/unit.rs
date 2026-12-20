@@ -8,6 +8,53 @@ pub struct Px(pub i32);
 #[derive(Debug, Serialize, Deserialize, Clone, Copy)]
 pub struct Counter(pub i32);
 
+/// Hundredths of a whole: `Percent(12.0)` is 12%, the same as `Multiplier(0.12)`.
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, PartialOrd)]
+pub struct Percent(pub f64);
+
+/// A factor: `Multiplier(12.0)` is twelve times, and `Multiplier(0.12)` is 12%, the same as
+/// `Percent(12.0)`. `Multiplier(1.0)` is "as it was".
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, PartialOrd)]
+pub struct Multiplier(pub f64);
+
+impl From<Percent> for Multiplier {
+    fn from(p: Percent) -> Self {
+        Multiplier(p.0 / 100.0)
+    }
+}
+
+impl From<Multiplier> for Percent {
+    fn from(m: Multiplier) -> Self {
+        Percent(m.0 * 100.0)
+    }
+}
+
+#[cfg(test)]
+mod percent_tests {
+    use super::*;
+
+    #[test]
+    fn twelve_percent_is_point_twelve_times() {
+        assert_eq!(Multiplier::from(Percent(12.0)), Multiplier(0.12));
+        assert_eq!(Multiplier::from(Percent(100.0)), Multiplier(1.0));
+        assert_eq!(Multiplier::from(Percent(0.0)), Multiplier(0.0));
+    }
+
+    #[test]
+    fn twelve_times_is_twelve_hundred_percent() {
+        assert_eq!(Percent::from(Multiplier(12.0)), Percent(1200.0));
+        assert_eq!(Percent::from(Multiplier(1.0)), Percent(100.0));
+    }
+
+    #[test]
+    fn going_there_and_back_is_the_same_percent_give_or_take_rounding() {
+        for p in [0.0, 0.5, 12.0, 33.3, 100.0, 250.0] {
+            let back = Percent::from(Multiplier::from(Percent(p)));
+            assert!((back.0 - p).abs() < 1e-9, "{p} came back as {}", back.0);
+        }
+    }
+}
+
 /**
  * Which occupancy of a slot: it goes up by one every time the slot is claimed, so what was made
  * for one occupancy (a token) can tell it is not for the next. Only compared for equality with

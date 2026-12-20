@@ -88,6 +88,7 @@ mod tests {
                 Ok(User {
                     role: domain::user::Role::Creator,
                     attribution_ttl: None,
+                    is_owner: false,
                     username: id.clone(),
                     activated_at: None,
                     address: Eth0x::eth("0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266").unwrap(),

@@ -13,6 +13,7 @@ use domain::{
 };
 use dto::{
     resources::{
+        billing::BillResponse,
         commands,
         commands::CpModelPayload,
         computes,
@@ -317,6 +318,14 @@ impl PlapApi {
             .json(&payload)
             .map_err(|x| DomainError::Serialize(x.to_string()))?;
         self.send::<computes::ComputeDTO>(builder).await?.get()
+    }
+
+    /// The month's AWS bill. **Owner only** (`User::is_owner`): anyone else gets `NotAllowed`, which
+    /// the page takes as "not for you" and shows nothing. Answers from the server's cache of up to
+    /// a day, so calling it on every open of the page is the intended use and costs nothing.
+    #[allow(dead_code)] // skeleton: BillPanel calls it
+    pub async fn bill(&self) -> Result<BillResponse, DomainError> {
+        todo!("billing: POST /hq/billing with no payload, as list_compute does")
     }
 
     /// List the compute instances.

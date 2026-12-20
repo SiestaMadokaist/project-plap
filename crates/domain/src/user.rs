@@ -53,6 +53,11 @@ pub struct User {
     /// that may sit on a file for long (a queue, a slow upload) is trusted with more.
     #[serde(default)]
     pub attribution_ttl: Option<Second>,
+    /// The one who owns the project, not a role: the few things that are the owner's alone (the
+    /// whole account's AWS bill, `usecases::billing`) ask for this. Kept by hand, in the users
+    /// table; absent means no. Anything finer than this is RBAC, which is not wanted yet.
+    #[serde(default)]
+    pub is_owner: bool,
 }
 
 impl User {
@@ -91,6 +96,7 @@ mod tests {
             role: Role::default(),
             models,
             attribution_ttl: None,
+            is_owner: false,
         }
     }
 

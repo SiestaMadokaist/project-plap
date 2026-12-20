@@ -1,10 +1,19 @@
 use domain::{commands::compute::GpuPreset, storyboard::workflow::WorkflowKind};
 
 use crate::application::ports::clients::{
-    attribution::AttributionSigner, authorizer::Authorizer, compute::ComputeClient,
-    diffusions::DiffusionClient, inference_model_provider::InferenceModelProvider,
-    notification::NotificationClient, push::PushClient, raws::RawsClient, refiner::RefinerClient,
-    storage::StorageClient, token::TokenValidator, translator::TranslatorClient,
+    attribution::AttributionSigner,
+    authorizer::Authorizer,
+    billing::{CostClient, RateClient},
+    compute::ComputeClient,
+    diffusions::DiffusionClient,
+    inference_model_provider::InferenceModelProvider,
+    notification::NotificationClient,
+    push::PushClient,
+    raws::RawsClient,
+    refiner::RefinerClient,
+    storage::StorageClient,
+    token::TokenValidator,
+    translator::TranslatorClient,
     uploads::UploadClient,
 };
 
@@ -36,6 +45,16 @@ pub trait HasAttributionSigner {
 pub trait HasUploadClient {
     type Upload: UploadClient;
     fn upload_client(&self) -> &Self::Upload;
+}
+
+pub trait HasCostClient {
+    type Cost: CostClient;
+    fn cost_client(&self) -> &Self::Cost;
+}
+
+pub trait HasRateClient {
+    type Rate: RateClient;
+    fn rate_client(&self) -> &Self::Rate;
 }
 
 pub trait HasCompute {

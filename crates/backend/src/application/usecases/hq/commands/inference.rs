@@ -300,6 +300,7 @@ pub mod fixtures {
                 allowed("motion.safetensors", Loader::Lora, "ltx"),
             ],
             attribution_ttl: None,
+            is_owner: false,
         }
     }
 

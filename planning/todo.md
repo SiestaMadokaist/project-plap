@@ -41,7 +41,8 @@ costs a second request now and then, and the file is the same either way. Accept
 - The file is **`cost-ec2.json`** (not `cost.json`): dash may be added someday, as `cost-dash.json`,
   each with its own source.
 - Config, in the api's dotenv: **`BILLING_REGION`**, **`BILLING_BUCKET`**, **`BILLING_ROOTDIR`**
-  (the cache's own bucket and folder, like `TEMPLATE_*`), and `BILLING_TAX_PERCENT`.
+  (the cache's own bucket and folder, like `TEMPLATE_*`), `BILLING_TAX_PERCENT`, and `BILLING_RATE_PAIR` (the Indodax market id, default `usdtidr`:
+  they have renamed pairs before).
 - **`BILLING_REGION` must be `us-east-1`**: Cost Explorer's endpoint is only there, and the one
   variable is the client's and the bucket's, so the bucket lives there too. Checked when the env is
   read, so a wrong one stops the api at startup and not at the first dashboard open.
