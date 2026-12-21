@@ -1,15 +1,30 @@
-use domain::{ctx::Context, errors::DomainError};
+use domain::{
+    commands::{
+        command::CommandStage,
+        transfer::{box_filename, pick_download, TransferJob},
+    },
+    ctx::Context,
+    errors::DomainError,
+};
 use dto::resources::work::NextWorkResponse;
 use pkg::{
     macros::{trait_clients, trait_repos},
-    types::time::TimestampMS,
+    types::time::{Timestamp, TimestampMS},
 };
 
 use crate::application::ports::{
-    clients::container::HasModelResolver,
-    repository::container::{HasAgentCommand, HasWorker},
+    clients::{container::HasModelResolver, model_resolver::ModelResolver},
+    repository::{
+        agent_command::AgentCommandRepository,
+        container::{HasAgentCommand, HasWorker},
+        error::RepositoryError,
+        worker::WorkerRepository,
+    },
     usecase::UsecaseAPI,
 };
+
+/// how many commands in progress are looked through
+const QUEUE_DEPTH: i32 = 100;
 
 trait_repos!(NextWorkRepos, HasWorker, HasAgentCommand);
 trait_clients!(NextWorkClients, HasModelResolver);
@@ -32,7 +47,6 @@ trait_clients!(NextWorkClients, HasModelResolver);
 ///
 /// PARKED(single-worker): no lease. And `worker-trusted` reads the same queue directly: while it
 /// runs it takes these downloads first.
-#[allow(dead_code)] // skeleton: nothing reads the fields yet
 pub struct NextWorkSvc<'a, R: NextWorkRepos, C: NextWorkClients> {
     repos: &'a R,
     clients: &'a C,
@@ -53,6 +67,200 @@ impl<'a, R: NextWorkRepos, C: NextWorkClients> NextWorkSvc<'a, R, C> {
 
 impl<R: NextWorkRepos, C: NextWorkClients> UsecaseAPI<NextWorkResponse> for NextWorkSvc<'_, R, C> {
     async fn exec(&self) -> Result<NextWorkResponse, DomainError> {
-        todo!("work: pick_download, re-read, resolve, TransferJob with box_filename")
+        let worker = self.ctx.worker().ok_or(DomainError::NotAllowed(
+            "only a worker can ask for work".into(),
+        ))?;
+        let commands = self.repos.agent_command();
+        let mut listed = commands
+            .by_stage(CommandStage::InProgress, QUEUE_DEPTH)
+            .await?;
+        while let Some((candidate, _)) = pick_download(&listed) {
+            let id = candidate.action_id.clone();
+            listed.retain(|command| command.action_id != id);
+            let mut command = match commands.get(&id).await {
+                Ok(command) => command,
+                Err(RepositoryError::NotFound(_)) => continue,
+                Err(e) => return Err(e.into()),
+            };
+            let Some((_, version)) = pick_download(std::slice::from_ref(&command)) else {
+                continue;
+            };
+            let version = *version;
+            let model = match self.clients.model_resolver().resolve(&version).await {
+                Ok(model) => model,
+                Err(DomainError::NotFound) => {
+                    command.progress.fail(&DomainError::NotFound);
+                    commands.set_progress(&id, &command.progress).await?;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            let at = Timestamp(self.now.0 / 1_000);
+            if let Err(e) = self.repos.worker().touch_activity(worker, at).await {
+                tracing::warn!("worker {}: its activity was not recorded: {e}", worker.0);
+            }
+            return Ok(NextWorkResponse {
+                job: Some(TransferJob {
+                    action_id: id,
+                    filename: box_filename(&version, &model.name),
+                    folder: model.folder,
+                    url: model.url,
+                    sha256: model.sha256,
+                    size: model.size,
+                }),
+            });
+        }
+        Ok(NextWorkResponse { job: None })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use domain::commands::{
+        command::{ActionId, CommandDomain},
+        network::{ModelDst, ModelSrc, NetworkArgs},
+        transfer::ResolvedModel,
+    };
+    use pkg::{
+        auth::claims::{WorkerClaims, WorkerId},
+        civitai::typing::ModelCategory,
+        id::{InferenceModelId, TraceFlag, TraceId},
+        types::{strings::URL, unit::Generation},
+    };
+
+    use super::*;
+    use crate::application::ports::{
+        clients::model_resolver::MockModelResolver,
+        repository::{agent_command::MockAgentCommandRepository, worker::MockWorkerRepository},
+    };
+
+    struct Repos(MockWorkerRepository, MockAgentCommandRepository);
+
+    impl HasWorker for Repos {
+        type Worker = MockWorkerRepository;
+        fn worker(&self) -> &Self::Worker {
+            &self.0
+        }
+    }
+
+    impl HasAgentCommand for Repos {
+        type AgentCommand = MockAgentCommandRepository;
+        fn agent_command(&self) -> &Self::AgentCommand {
+            &self.1
+        }
+    }
+
+    struct Clients(MockModelResolver);
+
+    impl HasModelResolver for Clients {
+        type Resolver = MockModelResolver;
+        fn model_resolver(&self) -> &Self::Resolver {
+            &self.0
+        }
+    }
+
+    fn worker() -> Context {
+        let claims = WorkerClaims {
+            worker: WorkerId("dash1".into()),
+            generation: Generation(1),
+            iat: Timestamp(0),
+            exp: Timestamp(0),
+        };
+        Context::for_worker(
+            claims,
+            TraceId::new(TraceFlag::ServerGenerated, uuid::Uuid::new_v4()),
+        )
+    }
+
+    fn download(id: &str, priority: u64) -> CommandDomain {
+        let dst = serde_json::from_value(serde_json::json!({"forward": false, "path": "m/"}));
+        let args = NetworkArgs::new(
+            ModelSrc::Civitai(InferenceModelId(priority as u32)),
+            ModelDst::Local(dst.unwrap()),
+        );
+        CommandDomain::network(ActionId(id.into()), args, priority)
+    }
+
+    /// lists `commands`, and reads each back as it is
+    fn queue(commands: Vec<CommandDomain>) -> MockAgentCommandRepository {
+        let mut repo = MockAgentCommandRepository::new();
+        let listed = commands.clone();
+        repo.expect_by_stage()
+            .returning(move |_, _| Ok(listed.clone()));
+        repo.expect_get().returning(move |id| {
+            Ok(commands
+                .iter()
+                .find(|c| c.action_id == *id)
+                .unwrap()
+                .clone())
+        });
+        repo
+    }
+
+    fn model() -> ResolvedModel {
+        ResolvedModel {
+            version: InferenceModelId(2),
+            name: "a-b".into(),
+            folder: ModelCategory::Loras,
+            url: URL("https://cdn/x".into()),
+            sha256: None,
+            size: Some(3),
+        }
+    }
+
+    fn touched(times: usize) -> MockWorkerRepository {
+        let mut repo = MockWorkerRepository::new();
+        repo.expect_touch_activity()
+            .times(times)
+            .returning(|_, _| Ok(()));
+        repo
+    }
+
+    async fn exec(repos: Repos, resolver: MockModelResolver) -> Option<TransferJob> {
+        NextWorkSvc::new(&repos, &Clients(resolver), &worker(), TimestampMS(1_000))
+            .exec()
+            .await
+            .unwrap()
+            .job
+    }
+
+    #[tokio::test]
+    async fn an_empty_queue_is_no_job_and_no_activity() {
+        let repos = Repos(touched(0), queue(vec![]));
+        assert!(exec(repos, MockModelResolver::new()).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_version_civitai_lacks_is_failed_and_the_next_one_is_given() {
+        let mut commands = queue(vec![download("gone", 1), download("here", 2)]);
+        commands
+            .expect_set_progress()
+            .withf(|id, progress| id.0 == "gone" && progress.is_failed())
+            .once()
+            .returning(|_, _| Ok(download("gone", 1)));
+        let mut resolver = MockModelResolver::new();
+        resolver.expect_resolve().returning(|version| {
+            if version.0 == 1 {
+                Err(DomainError::NotFound)
+            } else {
+                Ok(model())
+            }
+        });
+        let job = exec(Repos(touched(1), commands), resolver).await.unwrap();
+        assert_eq!(job.action_id.0, "here");
+        assert_eq!(job.filename, "2_a-b.safetensors");
+    }
+
+    #[tokio::test]
+    async fn any_other_error_is_returned_and_changes_nothing() {
+        let mut resolver = MockModelResolver::new();
+        resolver
+            .expect_resolve()
+            .returning(|_| Err(DomainError::RateLimited));
+        let repos = Repos(touched(0), queue(vec![download("a", 1)]));
+        let result = NextWorkSvc::new(&repos, &Clients(resolver), &worker(), TimestampMS(0))
+            .exec()
+            .await;
+        assert!(matches!(result, Err(DomainError::RateLimited)));
     }
 }

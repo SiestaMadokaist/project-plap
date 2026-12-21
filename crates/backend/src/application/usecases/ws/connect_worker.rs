@@ -1,4 +1,7 @@
-use domain::{errors::DomainError, ws::ConnectionId};
+use domain::{
+    errors::DomainError,
+    ws::{ConnectionId, WorkerConnection},
+};
 use pkg::{
     auth::claims::JWT,
     macros::{trait_clients, trait_repos},
@@ -6,8 +9,12 @@ use pkg::{
 };
 
 use crate::application::ports::{
-    clients::container::HasWorkerTokenValidator, repository::container::HasWorkerRoom,
+    clients::{container::HasWorkerTokenValidator, worker_token::WorkerTokenValidator},
+    repository::{container::HasWorkerRoom, worker_room::WorkerRoomRepository},
 };
+
+/// as `ConnectSvc`: API Gateway closes a websocket after 2 hours at most
+const MAX_CONNECTION_SECONDS: i64 = 2 * 60 * 60;
 
 trait_clients!(ConnectWorkerClients, HasWorkerTokenValidator);
 trait_repos!(ConnectWorkerRepos, HasWorkerRoom);
@@ -21,7 +28,6 @@ trait_repos!(ConnectWorkerRepos, HasWorkerRoom);
 ///
 /// `NotAllowed` for a token that is not a valid worker token. `expire_at` is the token's `exp`,
 /// capped as `ConnectSvc` caps a user's.
-#[allow(dead_code)] // skeleton: nothing reads the fields yet
 pub struct ConnectWorkerSvc<'a, R: ConnectWorkerRepos, C: ConnectWorkerClients> {
     repos: &'a R,
     clients: &'a C,
@@ -48,6 +54,16 @@ impl<'a, R: ConnectWorkerRepos, C: ConnectWorkerClients> ConnectWorkerSvc<'a, R,
     }
 
     pub async fn exec(&self) -> Result<(), DomainError> {
-        todo!("ws: validate the worker token, join the worker room")
+        let claims = self
+            .clients
+            .worker_token_validator()
+            .validate(&self.token)?;
+        let expire_at = claims.exp.0.min(self.now.0 + MAX_CONNECTION_SECONDS);
+        let connection = WorkerConnection {
+            connection_id: self.connection_id.clone(),
+            expire_at: Timestamp(expire_at),
+        };
+        self.repos.worker_room().join(&connection).await?;
+        Ok(())
     }
 }

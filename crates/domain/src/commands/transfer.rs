@@ -4,7 +4,10 @@
 use pkg::{civitai::typing::ModelCategory, id::InferenceModelId, types::strings::URL};
 use serde::{Deserialize, Serialize};
 
-use crate::commands::command::{ActionId, CommandDomain};
+use crate::commands::{
+    command::{Action, ActionId, CommandDomain, CommandStage},
+    network::{ModelDst, ModelSrc},
+};
 
 /// What civitai says about one version, and where its file can be fetched from without the key.
 ///
@@ -48,14 +51,95 @@ pub struct TransferJob {
 /// `dst.path` and `dst.forward` are **ignored**: the box decides where files go, and it can't store
 /// to model storage (no multipart upload for a worker yet). So a command queued with `forward` is
 /// completed by a box without the model reaching storage.
-pub fn pick_download(_commands: &[CommandDomain]) -> Option<(&CommandDomain, &InferenceModelId)> {
-    todo!("work: the lowest priority in-progress civitai-to-local network command, if any")
+pub fn pick_download(commands: &[CommandDomain]) -> Option<(&CommandDomain, &InferenceModelId)> {
+    commands
+        .iter()
+        .filter(|command| command.stage == CommandStage::InProgress)
+        .filter_map(|command| match &command.action {
+            Action::Network(args) => match (&args.src, &args.dst) {
+                (ModelSrc::Civitai(version), ModelDst::Local(_)) => Some((command, version)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .min_by_key(|(command, _)| command.priority)
 }
 
 /// `<version id>_<name>.safetensors`: the name the trusted worker gives the same file
 /// (`CivitaiAPI::abs_path`), so a workflow finds it on both machines.
 ///
 /// `name` is civitai's text: no `/`, `\\`, or control character may come through.
-pub fn box_filename(_version: &InferenceModelId, _name: &str) -> String {
-    todo!("work: <version>_<name>.safetensors, with nothing in it that leaves the folder")
+pub fn box_filename(version: &InferenceModelId, name: &str) -> String {
+    let name: String = name
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    format!("{version}_{name}.safetensors")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::network::{LocalArgs, NetworkArgs, S3Args};
+
+    fn command(id: &str, priority: u64, src: ModelSrc, dst: ModelDst) -> CommandDomain {
+        CommandDomain::network(ActionId(id.into()), NetworkArgs::new(src, dst), priority)
+    }
+
+    fn local() -> ModelDst {
+        ModelDst::Local(
+            serde_json::from_value::<LocalArgs>(serde_json::json!({
+                "forward": false, "path": "models/"
+            }))
+            .unwrap(),
+        )
+    }
+
+    fn s3() -> S3Args {
+        serde_json::from_value(serde_json::json!({"bucket": "b", "path": "p"})).unwrap()
+    }
+
+    fn civitai(id: &str, priority: u64) -> CommandDomain {
+        command(
+            id,
+            priority,
+            ModelSrc::Civitai(InferenceModelId(priority as u32)),
+            local(),
+        )
+    }
+
+    #[test]
+    fn the_lowest_priority_civitai_download_is_picked() {
+        let commands = [civitai("late", 9), civitai("soon", 2)];
+        let (command, version) = pick_download(&commands).unwrap();
+        assert_eq!(command.action_id.0, "soon");
+        assert_eq!(version.0, 2);
+    }
+
+    #[test]
+    fn everything_else_is_left_alone() {
+        let mut done = civitai("done", 1);
+        done.stage = CommandStage::Completed;
+        let commands = [
+            done,
+            command("from-s3", 1, ModelSrc::S3(s3()), local()),
+            command(
+                "to-s3",
+                1,
+                ModelSrc::Civitai(InferenceModelId(1)),
+                ModelDst::S3(s3()),
+            ),
+        ];
+        assert!(pick_download(&commands).is_none());
+    }
+
+    #[test]
+    fn a_name_cannot_leave_the_folder() {
+        let name = box_filename(&InferenceModelId(7), "../a/b\\c\n-v1");
+        assert_eq!(name, "7_.._a_b_c_-v1.safetensors");
+    }
 }

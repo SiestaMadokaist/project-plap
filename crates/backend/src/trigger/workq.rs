@@ -2,15 +2,25 @@
 
 use std::{path::PathBuf, time::Duration};
 
+use domain::{commands::transfer::TransferJob, errors::DomainError};
+use dto::resources::work::FinishWorkPayload;
 use pkg::macros::trait_clients;
 
 use crate::{
     application::ports::clients::{
         container::{HasDownloader, HasWorkClient},
         doorbell::Doorbell,
+        downloader::Downloader,
+        work::WorkClient,
     },
     trigger::output_listener::Stopped,
 };
+
+/// how often `next` is called during a download, to say the box is busy
+const BUSY_EVERY: Duration = Duration::from_secs(3 * 60);
+/// how many times a download is tried before it is reported failed
+const ATTEMPTS: u32 = 3;
+const RETRY_AFTER: Duration = Duration::from_secs(5);
 
 trait_clients!(WorkQClients, HasWorkClient, HasDownloader);
 
@@ -25,7 +35,6 @@ trait_clients!(WorkQClients, HasWorkClient, HasDownloader);
 /// in place, and `finish` is sent again.
 ///
 /// It comes back only when the token is refused. An api or network error is logged and waited out.
-#[allow(dead_code)] // skeleton: nothing reads the fields yet
 pub struct WorkQ<'a, C: WorkQClients, D: Doorbell> {
     clients: &'a C,
     doorbell: D,
@@ -45,6 +54,82 @@ impl<'a, C: WorkQClients, D: Doorbell> WorkQ<'a, C, D> {
     }
 
     pub async fn run(&mut self) -> Stopped {
-        todo!("workq: wait for ring or poll, then drain: next, download, finish")
+        loop {
+            if let Some(stopped) = self.drain().await {
+                return stopped;
+            }
+            tokio::select! {
+                _ = self.doorbell.ring() => {}
+                () = tokio::time::sleep(self.poll) => {}
+            }
+        }
+    }
+
+    /// does jobs until there is none, or something has to be waited out
+    async fn drain(&self) -> Option<Stopped> {
+        loop {
+            let job = match self.clients.work_client().next().await {
+                Ok(Some(job)) => job,
+                Ok(None) => return None,
+                Err(e) => return refused_or_wait(e),
+            };
+            let error = match self.fetch(&job).await {
+                Ok(downloaded) => downloaded.err().map(|e| e.to_string()),
+                Err(stopped) => return Some(stopped),
+            };
+            let payload = FinishWorkPayload {
+                action_id: job.action_id,
+                error,
+            };
+            if let Err(e) = self.clients.work_client().finish(&payload).await {
+                return refused_or_wait(e);
+            }
+        }
+    }
+
+    /// the download, tried a few times. `Err`: the token was refused while it went on
+    async fn fetch(&self, job: &TransferJob) -> Result<Result<u64, DomainError>, Stopped> {
+        let download = async {
+            let mut attempt = 1;
+            loop {
+                let result = self
+                    .clients
+                    .downloader()
+                    .download(job, &self.models_dir)
+                    .await;
+                match result {
+                    Err(e) if attempt < ATTEMPTS => {
+                        tracing::warn!("{}: {e}, trying again", job.filename);
+                        attempt += 1;
+                        tokio::time::sleep(RETRY_AFTER).await;
+                    }
+                    other => return other,
+                }
+            }
+        };
+        tokio::pin!(download);
+        loop {
+            tokio::select! {
+                result = &mut download => return Ok(result),
+                () = tokio::time::sleep(BUSY_EVERY) => {
+                    if let Err(e) = self.clients.work_client().next().await {
+                        if let Some(stopped) = refused_or_wait(e) {
+                            return Err(stopped);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// only a refused token ends the queue: anything else is waited out
+fn refused_or_wait(e: DomainError) -> Option<Stopped> {
+    match e {
+        DomainError::NotAllowed(_) => Some(Stopped::TokenRefused),
+        e => {
+            tracing::warn!("work: {e}, will ask again");
+            None
+        }
     }
 }

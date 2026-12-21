@@ -2,6 +2,8 @@
 use std::path::Path;
 use std::path::PathBuf;
 
+use crate::infras::http_error::reqwest_error;
+
 use crate::application::ports::clients::{
     inference_model_provider::InferenceModelProvider, model_resolver::ModelResolver,
 };
@@ -11,6 +13,30 @@ use pkg::{
     id::InferenceModelId,
     types::strings::URL,
 };
+
+/// `NotFound` for a 404, which asking again will not change
+fn found(response: reqwest::Response) -> Result<reqwest::Response, DomainError> {
+    match response.status() {
+        reqwest::StatusCode::NOT_FOUND => Err(DomainError::NotFound),
+        status if !status.is_success() => Err(DomainError::ApiError(format!("civitai: {status}"))),
+        _ => Ok(response),
+    }
+}
+
+/// the sha256 and size in bytes of the file the download link serves
+fn primary_file(detail: &serde_json::Value) -> (Option<String>, Option<u64>) {
+    let file = detail["files"]
+        .as_array()
+        .and_then(|files| files.iter().find(|f| f["primary"].as_bool() == Some(true)));
+    let Some(file) = file else {
+        return (None, None);
+    };
+    let sha256 = file["hashes"]["SHA256"].as_str().map(str::to_lowercase);
+    let size = file["sizeKB"]
+        .as_f64()
+        .map(|kb| (kb * 1024.0).round() as u64);
+    (sha256, size)
+}
 
 pub struct CivitaiAPI {
     host: URL,
@@ -84,7 +110,53 @@ impl InferenceModelProvider for CivitaiAPI {
 }
 
 impl ModelResolver for CivitaiAPI {
-    async fn resolve(&self, _version: &InferenceModelId) -> Result<ResolvedModel, DomainError> {
-        todo!("civitai: get_detail, the redirect url, sha256 and size from its files")
+    async fn resolve(&self, version: &InferenceModelId) -> Result<ResolvedModel, DomainError> {
+        let url = self
+            .host
+            .e("/api/v1/model-versions/")
+            .e(&version.to_string());
+        let response = self
+            .client
+            .get(url.to_string())
+            .send()
+            .await
+            .map_err(reqwest_error)?;
+        let detail: serde_json::Value = found(response)?.json().await.map_err(reqwest_error)?;
+        // the files are not in `ModelVersionDTO`
+        let (sha256, size) = primary_file(&detail);
+        let dto: ModelVersionDTO = serde_json::from_value(detail)?;
+
+        let url = self
+            .host
+            .e("/api/download/models/")
+            .e(&version.to_string())
+            .to_string();
+        // only for where it redirects to, which needs no key: one byte, not the file
+        let response = self
+            .client
+            .get(&url)
+            .header(reqwest::header::RANGE, "bytes=0-0")
+            .send()
+            .await
+            .map_err(reqwest_error)?;
+        let response = found(response)?;
+        let page = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("text/html"));
+        if page || response.url().as_str() == url {
+            return Err(DomainError::ApiError(
+                "civitai gave no download link for it".into(),
+            ));
+        }
+        Ok(ResolvedModel {
+            version: *version,
+            name: dto.name(),
+            folder: dto.category(),
+            url: URL(response.url().to_string()),
+            sha256,
+            size,
+        })
     }
 }
