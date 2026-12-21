@@ -67,6 +67,10 @@ axum = { version = "0.8", features = ["macros"] }
 tower-http = { version = "0.6", features = ["cors"] }
 uuid = { version = "1", features = ["v4", "v5", "rng-getrandom"] }
 aws-sdk-costexplorer = "1"
+# the worker's websocket. `rustls` is named to choose its crypto provider (see infras/plap/doorbell.rs)
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 russh = { version = "0.66", default-features = false, features = ["ring", "key-ecdsa", "key-rsa", "kex-ecdh", "cipher-aes-gcm", "cipher-aes-ctr"] }
 
 [dev-dependencies]

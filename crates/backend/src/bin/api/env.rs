@@ -79,6 +79,9 @@ pub struct ApiEnv {
     /// Unset: dash calls are refused.
     pub dash: Option<DashEnv>,
 
+    /// Unset: a worker asking for a download gets an error.
+    pub civitai: Option<CivitaiEnv>,
+
     /// API Gateway's connection management url for the websocket; unset = nothing is pushed.
     pub ws_management_endpoint: Option<URL>,
 
@@ -90,6 +93,34 @@ pub struct ApiEnv {
     /// `BILLING_TAX_PERCENT`, and optionally `BILLING_RATE_PAIR`. Read (and so checked) here, which
     /// runs in `SANITY_RUN`: a wrong one stops the deploy and not the first dashboard open.
     pub billing: BillingEnv,
+}
+
+/// What the api asks civitai with: `CIVITAI_HOST` and `CIVITAI_APIKEY`. No `Debug` derive: the key
+/// stays out of a print.
+pub struct CivitaiEnv {
+    pub host: URL,
+    pub api_key: String,
+}
+
+impl std::fmt::Debug for CivitaiEnv {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CivitaiEnv")
+            .field("host", &self.host)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Both or neither.
+fn civitai_from_env() -> Option<CivitaiEnv> {
+    let get = |name: &str| env::var(name).ok().filter(|s| !s.is_empty());
+    match (get("CIVITAI_HOST"), get("CIVITAI_APIKEY")) {
+        (None, None) => None,
+        (Some(host), Some(api_key)) => Some(CivitaiEnv {
+            host: URL(host),
+            api_key,
+        }),
+        _ => panic!("CIVITAI_HOST and CIVITAI_APIKEY must be set together"),
+    }
 }
 
 /// What setting up a dash machine needs.
@@ -125,6 +156,8 @@ fn dash_from_env() -> Option<DashEnv> {
         bootstrap: DashBootstrap {
             start_sh_url: url("START_SH_URL", start),
             api_base: url("PLAP_API_BASE", api),
+            // not read yet: `start_command` can't pass it on until its `todo!` is done
+            ws_url: None,
         },
     })
 }
@@ -227,6 +260,7 @@ impl ApiEnv {
             gpu: gpu_from_env(),
             ec2: ec2_from_env(),
             dash: dash_from_env(),
+            civitai: civitai_from_env(),
 
             ws_management_endpoint: env::var("WS_MANAGEMENT_ENDPOINT")
                 .ok()

@@ -8,9 +8,9 @@ use backend::{
         ports::clients::{
             container::{
                 HasAttributionSigner, HasAuthValidator, HasCompute, HasCostClient, HasDash,
-                HasDashBootstrap, HasDiffusion, HasGpuPreset, HasModelStorage, HasNotification,
-                HasOutputStorage, HasPush, HasRateClient, HasRefiner, HasRemoteShell,
-                HasWorkerTokenIssuer, HasWorkerTokenValidator,
+                HasDashBootstrap, HasDiffusion, HasGpuPreset, HasModelResolver, HasModelStorage,
+                HasNotification, HasOutputStorage, HasPush, HasRateClient, HasRefiner,
+                HasRemoteShell, HasWorkerTokenIssuer, HasWorkerTokenValidator,
             },
             diffusions::DiffusionClient,
         },
@@ -22,6 +22,7 @@ use backend::{
     infras::{
         attribution::HmacAttribution,
         authorizer::{client::EthAuth, worker_token::WorkerJwt},
+        civitai::client::CivitaiAPI,
         cost_explorer::AwsCostExplorer,
         dash::DashHttp,
         diffusions::comfyui::ComfyUI,
@@ -34,9 +35,9 @@ use backend::{
     },
 };
 use domain::storyboard::workflow::WorkflowKind;
-use domain::{ctx, worker::startup::DashBootstrap};
+use domain::{ctx, storage::StoragePrefix, worker::startup::DashBootstrap};
 use pkg::types::{strings::URL, unit::Percent};
-use reqwest::header::HeaderMap;
+use reqwest::header::{HeaderMap, HeaderValue};
 
 #[derive(Debug)]
 struct StaticClients {
@@ -52,6 +53,7 @@ struct StaticClients {
     dash: DashHttp,
     shell: RusshShell,
     dash_bootstrap: DashBootstrap,
+    civitai: CivitaiAPI,
     cost: AwsCostExplorer,
     rate: IndodaxRates,
 }
@@ -64,6 +66,8 @@ pub struct ApiClients<'a, C: ClientCtx> {
 }
 
 const DASH_TIMEOUT: Duration = Duration::from_secs(5);
+/// a resolve is two calls, and both must fit under the api lambda's 29 s
+const CIVITAI_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_SIZE: i64 = 100 * 1024 * 1024;
 /// sending an i2v prompt includes moving its input image
 const I2V_TIMEOUT: Duration = Duration::from_secs(60);
@@ -95,6 +99,7 @@ impl StaticClients {
                 ),
                 None => DashHttp::disabled(),
             },
+            civitai: civitai_api(env),
             shell: RusshShell::default(),
             dash_bootstrap: match &env.dash {
                 Some(dash) => dash.bootstrap.clone(),
@@ -102,6 +107,7 @@ impl StaticClients {
                 None => DashBootstrap {
                     start_sh_url: URL(String::new()),
                     api_base: URL(String::new()),
+                    ws_url: None,
                 },
             },
             output_storage: S3Storage::new(
@@ -179,6 +185,36 @@ impl StaticClients {
                 env.billing.rate_pair.clone(),
             ),
         }
+    }
+}
+
+/// With no civitai set up the host is empty, so every call fails. The api never downloads: the
+/// workdir is unused.
+fn civitai_api(env: &ApiEnv) -> CivitaiAPI {
+    let mut headers = HeaderMap::new();
+    if let Some(civitai) = &env.civitai {
+        let mut bearer = HeaderValue::from_str(&format!("Bearer {}", civitai.api_key))
+            .expect("CIVITAI_APIKEY must be a valid header value");
+        bearer.set_sensitive(true);
+        headers.insert(reqwest::header::AUTHORIZATION, bearer);
+    }
+    let client = reqwest::Client::builder()
+        .timeout(CIVITAI_TIMEOUT)
+        .default_headers(headers)
+        .build()
+        .expect("build civitai http client cannot fail");
+    let host = env.civitai.as_ref().map(|civitai| civitai.host.clone());
+    CivitaiAPI::new(
+        client,
+        host.unwrap_or_else(|| URL(String::new())),
+        StoragePrefix(String::new()),
+    )
+}
+
+impl<A: ClientCtx> HasModelResolver for ApiClients<'_, A> {
+    type Resolver = CivitaiAPI;
+    fn model_resolver(&self) -> &Self::Resolver {
+        &self.statics.civitai
     }
 }
 

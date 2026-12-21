@@ -359,6 +359,7 @@ mod tests {
             bootstrap: DashBootstrap {
                 start_sh_url: URL("https://files.test/start.sh".into()),
                 api_base: URL("https://api.test".into()),
+                ws_url: None,
             },
         }
     }

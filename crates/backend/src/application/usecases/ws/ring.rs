@@ -10,11 +10,15 @@ use crate::application::ports::{
         container::HasPush,
         push::{Delivery, PushClient},
     },
-    repository::{container::HasWorkerRoom, worker_room::WorkerRoomRepository},
+    repository::{
+        container::{HasWorkerRoom, HasWsConnection},
+        worker_room::WorkerRoomRepository,
+    },
 };
 
 trait_clients!(RingClients, HasPush);
-trait_repos!(RingRepos, HasWorkerRoom);
+// `HasWsConnection` only for `delete`, which goes by connection id and so works for a worker's too
+trait_repos!(RingRepos, HasWorkerRoom, HasWsConnection);
 
 /// Sends `WorkerMessage::Work` to every worker listening. Best effort, as `NotifyNewFile`: the
 /// caller only logs an error, because the command is queued already and the workers poll. Nothing
@@ -44,11 +48,11 @@ impl<'a, R: RingRepos, C: RingClients> RingWorkers<'a, R, C> {
         for connection in self.repos.worker_room().members().await? {
             // its token has run out: the TTL only removes it some time later
             if connection.expire_at.0 <= self.now.0 {
-                continue;
+                todo!("ws: delete the expired connection, and go on to the next")
             }
-            // a gone one is left to the TTL: this usecase has no way to delete it
             match push.post(&connection.connection_id, &message).await {
-                Ok(Delivery::Sent | Delivery::Gone) => {}
+                Ok(Delivery::Sent) => {}
+                Ok(Delivery::Gone) => todo!("ws: delete the gone connection"),
                 Err(e) => tracing::warn!("ring to {} failed: {e}", connection.connection_id),
             }
         }

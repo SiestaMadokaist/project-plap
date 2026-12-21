@@ -38,6 +38,7 @@ fn primary_file(detail: &serde_json::Value) -> (Option<String>, Option<u64>) {
     (sha256, size)
 }
 
+#[derive(Debug)]
 pub struct CivitaiAPI {
     host: URL,
     client: reqwest::Client,

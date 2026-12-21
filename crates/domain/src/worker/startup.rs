@@ -82,10 +82,13 @@ pub struct DashBootstrap {
     pub start_sh_url: URL,
     /// the api the machine's worker calls
     pub api_base: URL,
+    /// `PLAP_WS`, the websocket the worker is rung on. `None`: it only polls
+    pub ws_url: Option<URL>,
 }
 
 /// The one command run on the machine. It must:
-/// - download `start.sh`, then run it with `PLAP_API_BASE` and the profile's name;
+/// - download `start.sh`, then run it with `PLAP_API_BASE`, `PLAP_WS` (if there is one, quoted as
+///   the rest) and the profile's name;
 /// - hand it this command's **stdin** (a `MachineStart` as JSON): a background job of a
 ///   non-interactive shell gets `/dev/null` unless it is redirected;
 /// - run it under `nohup` with its output in a log, and **return at once**: the request that runs
@@ -99,6 +102,9 @@ pub fn start_command(bootstrap: &DashBootstrap, profile: DashProfile) -> String 
     let url = shell_quoted(&bootstrap.start_sh_url.0);
     let api = shell_quoted(&bootstrap.api_base.0);
     let profile = shell_quoted(profile.name());
+    if bootstrap.ws_url.is_some() {
+        todo!("doorbell: put PLAP_WS beside PLAP_API_BASE in the command")
+    }
     [
         "set -e".to_string(),
         "umask 077".to_string(),
@@ -357,6 +363,7 @@ mod tests {
         let bootstrap = DashBootstrap {
             start_sh_url: URL("https://files.test/it's/start.sh".into()),
             api_base: URL("https://api.test".into()),
+            ws_url: None,
         };
         let command = start_command(&bootstrap, DashProfile::H3H200);
         assert!(command.contains(r"'https://files.test/it'\''s/start.sh'"));

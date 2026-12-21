@@ -4,7 +4,7 @@ use aws_config::SdkConfig;
 use backend::{
     application::ports::repository::container::{
         HasAgentCommand, HasBillingCache, HasHotReload, HasPreset, HasStoryTemplate, HasUser,
-        HasWorker, HasWsConnection,
+        HasWorker, HasWorkerRoom, HasWsConnection,
     },
     constant::ddb::DDBTable,
     infras::{
@@ -143,5 +143,13 @@ impl HasWorker for ApiRepos {
     type Worker = DDBWorkerRepository;
     fn worker(&self) -> &Self::Worker {
         &self.worker
+    }
+}
+
+/// the same table as the users' rooms
+impl HasWorkerRoom for ApiRepos {
+    type WorkerRoom = DDBWsConnectionRepository;
+    fn worker_room(&self) -> &Self::WorkerRoom {
+        &self.ws_connection
     }
 }
