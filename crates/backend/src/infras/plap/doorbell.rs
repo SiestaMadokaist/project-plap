@@ -1,12 +1,32 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
+use dto::resources::ws::{WorkerMessage, WS_PROTOCOL};
+use futures_util::{SinkExt, StreamExt};
 use pkg::{auth::claims::JWT, types::strings::URL};
-use tokio::{net::TcpStream, time::Instant};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+use tokio::{
+    net::TcpStream,
+    time::{sleep_until, timeout, Instant},
+};
+use tokio_tungstenite::{
+    connect_async_tls_with_config,
+    tungstenite::{
+        client::IntoClientRequest,
+        http::{header::SEC_WEBSOCKET_PROTOCOL, HeaderValue},
+        Message,
+    },
+    Connector, MaybeTlsStream, WebSocketStream,
+};
 
 use crate::application::ports::clients::doorbell::{Doorbell, Ring};
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+/// API Gateway closes a socket idle for 10 minutes
+const PING_EVERY: Duration = Duration::from_secs(60);
+/// two pings went unanswered
+const SILENT_FOR: Duration = Duration::from_secs(150);
+/// shorter than the worker's poll, which drops the attempt
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// API Gateway's websocket, opened with the subprotocols `[WS_PROTOCOL, token]`. It closes an idle
 /// socket after 10 minutes and any socket after 2 hours: ping well inside the first, and take the
@@ -20,7 +40,6 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 /// second provider into this build, and rustls panics when it has to pick one by itself.
 ///
 /// No `Debug`: it holds the token.
-#[allow(dead_code)] // skeleton: nothing reads the fields yet
 pub struct WsDoorbell {
     /// `None`: no server. `ring` never comes back, and the worker only polls
     url: Option<URL>,
@@ -53,20 +72,107 @@ impl WsDoorbell {
 
 /// How long to wait before the next attempt to connect: none for the first, then doubling from a
 /// second, never more than a minute.
-#[allow(dead_code)] // skeleton: `ring` is to call it
-fn reconnect_delay(_failures: u32) -> Duration {
-    todo!("doorbell: 0, then 1 s doubling, capped at 60 s")
+fn reconnect_delay(failures: u32) -> Duration {
+    match failures {
+        0 => Duration::ZERO,
+        n => Duration::from_secs((1 << (n - 1).min(6)).min(60)),
+    }
 }
 
 /// What a text message means. Anything that is not a `WorkerMessage` is `None` and ignored (API
 /// Gateway sends its own error messages down the socket).
-#[allow(dead_code)] // skeleton: `ring` is to call it
-fn read_ring(_text: &str) -> Option<Ring> {
-    todo!("doorbell: parse WorkerMessage")
+fn read_ring(text: &str) -> Option<Ring> {
+    match serde_json::from_str(text).ok()? {
+        WorkerMessage::Work => Some(Ring::Work),
+    }
+}
+
+/// The error never quotes the request, which holds the token.
+async fn connect(url: &URL, token: &JWT) -> Result<Socket, String> {
+    let mut request = url
+        .0
+        .as_str()
+        .into_client_request()
+        .map_err(|e| e.to_string())?;
+    let mut offered = HeaderValue::from_str(&format!("{WS_PROTOCOL}, {}", token.0))
+        .map_err(|_| "the token cannot go in a header".to_string())?;
+    offered.set_sensitive(true);
+    request
+        .headers_mut()
+        .insert(SEC_WEBSOCKET_PROTOCOL, offered);
+    let roots = rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let connector = Connector::Rustls(Arc::new(tls));
+    let connecting = connect_async_tls_with_config(request, None, false, Some(connector));
+    match timeout(CONNECT_TIMEOUT, connecting).await {
+        Ok(Ok((socket, _))) => Ok(socket),
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(_) => Err("timed out".into()),
+    }
 }
 
 impl Doorbell for WsDoorbell {
     async fn ring(&mut self) -> Ring {
-        todo!("doorbell: connect, ping, reconnect with backoff, wait for a ring")
+        let Some(url) = &self.url else {
+            return std::future::pending().await;
+        };
+        loop {
+            let Some(socket) = &mut self.socket else {
+                sleep_until(self.retry_at).await;
+                match connect(url, &self.token).await {
+                    Ok(socket) => {
+                        let now = Instant::now();
+                        self.socket = Some(socket);
+                        self.failures = 0;
+                        // so that a server closing at once is not asked again at once
+                        self.retry_at = now + reconnect_delay(1);
+                        self.next_ping = now + PING_EVERY;
+                        self.last_heard = now;
+                        return Ring::Connected;
+                    }
+                    Err(e) => {
+                        self.failures = self.failures.saturating_add(1);
+                        self.retry_at = Instant::now() + reconnect_delay(self.failures);
+                        tracing::warn!("doorbell: could not connect: {e}");
+                    }
+                }
+                continue;
+            };
+            tokio::select! {
+                // what has arrived is read before the silence is judged
+                biased;
+                message = socket.next() => match message {
+                    Some(Ok(message)) if !message.is_close() => {
+                        self.last_heard = Instant::now();
+                        if let Message::Text(text) = message {
+                            if let Some(ring) = read_ring(&text) {
+                                return ring;
+                            }
+                        }
+                    }
+                    _ => {
+                        tracing::info!("doorbell: the connection closed");
+                        self.socket = None;
+                    }
+                },
+                () = sleep_until(self.next_ping) => {
+                    self.next_ping = Instant::now() + PING_EVERY;
+                    let ping = socket.send(Message::Ping(Default::default()));
+                    let dead = self.last_heard.elapsed() > SILENT_FOR
+                        || !matches!(timeout(CONNECT_TIMEOUT, ping).await, Ok(Ok(())));
+                    if dead {
+                        tracing::info!("doorbell: the connection is silent");
+                        self.socket = None;
+                    }
+                }
+            }
+        }
     }
 }

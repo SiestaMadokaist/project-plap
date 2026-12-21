@@ -71,6 +71,8 @@ aws-sdk-costexplorer = "1"
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# the roots for that socket's tls, the same set reqwest trusts
+webpki-roots = "1"
 russh = { version = "0.66", default-features = false, features = ["ring", "key-ecdsa", "key-rsa", "kex-ecdh", "cipher-aes-gcm", "cipher-aes-ctr"] }
 
 [dev-dependencies]

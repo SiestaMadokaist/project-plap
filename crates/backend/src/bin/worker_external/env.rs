@@ -20,10 +20,8 @@ pub struct ExternalEnv {
     /// folder inside the user's storage the files go to
     pub upload_prefix: StoragePrefix,
     /// `PLAP_WS`: the websocket to be rung on. Unset: only the poll
-    #[allow(dead_code)] // skeleton: `main` is to give it to `WsDoorbell`
     pub ws_url: Option<URL>,
     /// `MODELS_DIR`: ComfyUI's `models`. Unset: no downloads are asked for, only uploads
-    #[allow(dead_code)] // skeleton: `main` is to give it to `WorkQ`
     pub models_dir: Option<PathBuf>,
 }
 

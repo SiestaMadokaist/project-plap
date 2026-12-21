@@ -1,4 +1,4 @@
-use domain::errors::DomainError;
+use domain::{errors::DomainError, ws::ConnectionId};
 use dto::resources::ws::WorkerMessage;
 use pkg::{
     macros::{trait_clients, trait_repos},
@@ -13,6 +13,7 @@ use crate::application::ports::{
     repository::{
         container::{HasWorkerRoom, HasWsConnection},
         worker_room::WorkerRoomRepository,
+        ws_connection::WsConnectionRepository,
     },
 };
 
@@ -48,14 +49,22 @@ impl<'a, R: RingRepos, C: RingClients> RingWorkers<'a, R, C> {
         for connection in self.repos.worker_room().members().await? {
             // its token has run out: the TTL only removes it some time later
             if connection.expire_at.0 <= self.now.0 {
-                todo!("ws: delete the expired connection, and go on to the next")
+                self.remove(&connection.connection_id).await;
+                continue;
             }
             match push.post(&connection.connection_id, &message).await {
                 Ok(Delivery::Sent) => {}
-                Ok(Delivery::Gone) => todo!("ws: delete the gone connection"),
+                Ok(Delivery::Gone) => self.remove(&connection.connection_id).await,
                 Err(e) => tracing::warn!("ring to {} failed: {e}", connection.connection_id),
             }
         }
         Ok(())
+    }
+
+    /// failing to remove one never stops the ringing of the rest
+    async fn remove(&self, id: &ConnectionId) {
+        if let Err(e) = self.repos.ws_connection().delete(id).await {
+            tracing::warn!("could not remove the connection {id}: {e}");
+        }
     }
 }

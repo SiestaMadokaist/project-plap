@@ -5,6 +5,7 @@ use backend::application::{
     ports::usecase::UsecaseAPI,
     routes::authorized::AuthorizedRoute,
     usecases::{
+        agent::{finish_work::FinishWorkSvc, next_work::NextWorkSvc},
         billing::bill::BillSvc,
         hq::{
             commands::{
@@ -33,7 +34,7 @@ use backend::application::{
             delete::TemplateDeleteSvc, list::TemplateListSvc, read::TemplateReadSvc,
             themes::TemplateThemesSvc, write::TemplateWriteSvc,
         },
-        ws::notify::NotifyNewFile,
+        ws::{notify::NotifyNewFile, ring::RingWorkers},
     },
 };
 use domain::{ctx::Context, errors::DomainError, storyboard::draft::DraftID};
@@ -59,6 +60,8 @@ pub fn worker_router() -> Router<AppState> {
             &R::HQUploadPresignWorker.to_string(),
             post(upload_presign_worker),
         )
+        .route(&R::HQWorkNext.to_string(), post(work_next))
+        .route(&R::HQWorkFinish.to_string(), post(work_finish))
 }
 
 pub fn router() -> Router<AppState> {
@@ -119,9 +122,39 @@ async fn model_preview(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): P
     reply(PreviewSvc::new(&clients, p.try_into()?).exec().await)
 }
 
-async fn agent_model_cp(State(app): State<AppState>, Payload(p): Payload) -> Reply {
+async fn agent_model_cp(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    let queued = CPModelSvc::new(app.repos.as_ref(), p.try_into()?)
+        .exec()
+        .await;
+    if queued.is_ok() {
+        ring_workers(&app, &ctx).await;
+    }
+    reply(queued)
+}
+
+/// Best effort: the command is queued already, and the workers poll.
+async fn ring_workers(app: &AppState, ctx: &Context) {
+    let clients = app.clients.start(ctx);
+    let ring = RingWorkers::new(app.repos.as_ref(), &clients, Timestamp::now());
+    match tokio::time::timeout(NOTIFY_TIMEOUT, ring.exec()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!("could not ring the workers: {e}"),
+        Err(_) => tracing::warn!("ringing the workers took too long"),
+    }
+}
+
+async fn work_next(State(app): State<AppState>, Ctx(ctx): Ctx) -> Reply {
+    let clients = app.clients.start(&ctx);
     reply(
-        CPModelSvc::new(app.repos.as_ref(), p.try_into()?)
+        NextWorkSvc::new(app.repos.as_ref(), &clients, &ctx, TimestampMS::now())
+            .exec()
+            .await,
+    )
+}
+
+async fn work_finish(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    reply(
+        FinishWorkSvc::new(app.repos.as_ref(), &ctx, p.try_into()?, TimestampMS::now())
             .exec()
             .await,
     )

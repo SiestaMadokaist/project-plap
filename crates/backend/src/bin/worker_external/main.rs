@@ -1,9 +1,15 @@
 //! Runs on the GPU machine, which isn't fully trusted: it wires no AWS client and reads no
-//! AWS credentials. All it can do is upload, with its worker token, to the urls the api signs.
+//! AWS credentials. All it can do, with its worker token, is upload to the urls the api signs and
+//! download the models the api hands it.
+
+use std::time::Duration;
 
 use backend::{
-    infras::plap::worker_uploads::TOKEN_REFUSED_EXIT,
-    trigger::output_listener::{NewOutputListener, Stopped},
+    infras::plap::{doorbell::WsDoorbell, worker_uploads::TOKEN_REFUSED_EXIT},
+    trigger::{
+        output_listener::{NewOutputListener, Stopped},
+        workq::WorkQ,
+    },
 };
 
 mod bootstrap;
@@ -11,6 +17,9 @@ mod env;
 
 use bootstrap::client::ExternalClients;
 use env::ExternalEnv;
+
+/// how often work is asked for without being rung
+const WORK_POLL: Duration = Duration::from_secs(10);
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
@@ -34,7 +43,19 @@ async fn main() -> anyhow::Result<()> {
         env.upload_prefix.clone(),
         env.stable(),
     );
-    match output_listener.run().await? {
+    let stopped = match &env.models_dir {
+        Some(models_dir) => {
+            let doorbell = WsDoorbell::new(env.ws_url.clone(), env.token.clone());
+            let mut work = WorkQ::new(&clients, doorbell, models_dir.clone(), WORK_POLL);
+            // the token is one and the same: refused to either, it is refused
+            tokio::select! {
+                stopped = output_listener.run() => stopped?,
+                stopped = work.run() => stopped,
+            }
+        }
+        None => output_listener.run().await?,
+    };
+    match stopped {
         Stopped::TokenRefused => {
             // `exit` runs no destructors, and this one sends what sentry still holds
             drop(sentry);

@@ -102,9 +102,10 @@ pub fn start_command(bootstrap: &DashBootstrap, profile: DashProfile) -> String 
     let url = shell_quoted(&bootstrap.start_sh_url.0);
     let api = shell_quoted(&bootstrap.api_base.0);
     let profile = shell_quoted(profile.name());
-    if bootstrap.ws_url.is_some() {
-        todo!("doorbell: put PLAP_WS beside PLAP_API_BASE in the command")
-    }
+    let ws = match &bootstrap.ws_url {
+        Some(ws) => format!(" PLAP_WS={}", shell_quoted(&ws.0)),
+        None => String::new(),
+    };
     [
         "set -e".to_string(),
         "umask 077".to_string(),
@@ -114,7 +115,7 @@ pub fn start_command(bootstrap: &DashBootstrap, profile: DashProfile) -> String 
         // only for that file: what start.sh installs is for the usual readers
         "umask 022".to_string(),
         format!("curl -fsSL --max-time 10 {url} -o start.sh"),
-        format!("PLAP_API_BASE={api} nohup bash start.sh {profile} <&3 > start.log 2>&1 &"),
+        format!("PLAP_API_BASE={api}{ws} nohup bash start.sh {profile} <&3 > start.log 2>&1 &"),
     ]
     .join("\n")
 }

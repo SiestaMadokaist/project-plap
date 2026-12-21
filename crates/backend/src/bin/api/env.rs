@@ -156,8 +156,10 @@ fn dash_from_env() -> Option<DashEnv> {
         bootstrap: DashBootstrap {
             start_sh_url: url("START_SH_URL", start),
             api_base: url("PLAP_API_BASE", api),
-            // not read yet: `start_command` can't pass it on until its `todo!` is done
-            ws_url: None,
+            ws_url: get("PLAP_WS").map(|value| {
+                assert!(value.starts_with("wss://"), "PLAP_WS must be wss");
+                URL(value.trim_end_matches('/').into())
+            }),
         },
     })
 }
