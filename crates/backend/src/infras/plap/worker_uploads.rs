@@ -2,11 +2,13 @@
 //! signed upload urls. No wallet and no login (`PlapUploads` is the one that logs in).
 
 use domain::errors::DomainError;
-use dto::resources::uploads::{
-    PresignAttributedPayload, PresignUploadPayload, PresignUploadResponse,
+use dto::{
+    resources::uploads::{PresignAttributedPayload, PresignUploadPayload, PresignUploadResponse},
+    response::Response,
 };
 use pkg::{auth::claims::JWT, types::strings::URL};
 
+use super::uploads::{put_signed, snippet, unreachable};
 use crate::application::ports::clients::uploads::UploadClient;
 
 /// The exit code of an uploader whose token was refused (expired, the slot ended, the slot taken
@@ -21,19 +23,19 @@ pub const TOKEN_REFUSED_EXIT: i32 = 77;
 ///
 /// No `Debug`: it holds the token.
 pub struct PlapWorkerUploads {
-    // skeleton: nothing reads them until the methods are written
-    #[allow(dead_code)]
     client: reqwest::Client,
-    #[allow(dead_code)]
     base: URL,
-    #[allow(dead_code)]
     token: JWT,
 }
 
 impl PlapWorkerUploads {
     /// `client` is used for the uploads too, so it must carry no credentials of its own.
-    pub fn new(_client: reqwest::Client, _base: URL, _token: JWT) -> Self {
-        todo!("worker uploads: keep the three, nothing else")
+    pub fn new(client: reqwest::Client, base: URL, token: JWT) -> Self {
+        Self {
+            client,
+            base,
+            token,
+        }
     }
 }
 
@@ -43,7 +45,7 @@ impl UploadClient for PlapWorkerUploads {
     /// narrower port with no `login` and no unattributed `presign`, since a worker may call
     /// `presign_attributed` only.
     async fn login(&self) -> Result<(), DomainError> {
-        todo!("worker uploads: not a thing for a token; drop it from the port (see the doc)")
+        Err(DomainError::NotImplemented)
     }
 
     /// Refused: a worker has no folder of its own, and the api does not route it for a worker.
@@ -51,21 +53,32 @@ impl UploadClient for PlapWorkerUploads {
         &self,
         _payload: &PresignUploadPayload,
     ) -> Result<PresignUploadResponse, DomainError> {
-        todo!("worker uploads: not a thing for a worker; drop it from the port (see the doc)")
+        Err(DomainError::NotImplemented)
     }
 
     async fn presign_attributed(
         &self,
-        _payload: &PresignAttributedPayload,
+        payload: &PresignAttributedPayload,
     ) -> Result<PresignUploadResponse, DomainError> {
-        todo!("worker uploads: POST /hq/upload/presign/attributed with the token as the Authorization header; 403 is NotAllowed and final")
+        let response = self
+            .client
+            .post(self.base.e("/hq/upload/presign/attributed").0)
+            .header(reqwest::header::AUTHORIZATION, &self.token.0)
+            .json(payload)
+            .send()
+            .await
+            .map_err(unreachable)?;
+        let status = response.status();
+        let text = response.text().await.map_err(unreachable)?;
+        // the api answers failures in the same envelope. Only its own `NotAllowed` is final: a
+        // 403 from something in between is not the api refusing the token
+        let reply: Response<PresignUploadResponse> = serde_json::from_str(&text).map_err(|_| {
+            DomainError::HttpError(format!("unexpected answer ({status}): {}", snippet(&text)))
+        })?;
+        reply.get()
     }
 
-    async fn put(
-        &self,
-        _signed: &PresignUploadResponse,
-        _bytes: Vec<u8>,
-    ) -> Result<(), DomainError> {
-        todo!("worker uploads: the same PUT as PlapUploads::put (no api credentials on it)")
+    async fn put(&self, signed: &PresignUploadResponse, bytes: Vec<u8>) -> Result<(), DomainError> {
+        put_signed(&self.client, signed, bytes).await
     }
 }

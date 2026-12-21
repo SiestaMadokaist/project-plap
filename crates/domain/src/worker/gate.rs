@@ -26,11 +26,19 @@ pub enum WorkerRefusal {
 /// It must agree with `Worker::accepts` on everything but `exp`: a token is let in exactly when
 /// this says `None` and `exp` is in the future.
 pub fn worker_refusal(
-    _claims: &WorkerClaims,
-    _slot: &Worker,
-    _now: Timestamp,
+    claims: &WorkerClaims,
+    slot: &Worker,
+    now: Timestamp,
 ) -> Option<WorkerRefusal> {
-    todo!("worker gate: exp, then generation, then status, as in the doc")
+    if claims.exp.0 <= now.0 {
+        Some(WorkerRefusal::Expired)
+    } else if claims.generation != slot.generation {
+        Some(WorkerRefusal::Replaced)
+    } else if !slot.accepts(claims) {
+        Some(WorkerRefusal::SlotEnded)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]

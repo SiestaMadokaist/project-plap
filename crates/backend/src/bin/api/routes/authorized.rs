@@ -43,6 +43,15 @@ use pkg::{
 
 use crate::http::app::{reply, AppState, ClientIp, Ctx, Payload, Reply};
 
+/// The routes a worker's token is let in on. Apart from `router`, so they get their own gate.
+pub fn worker_router() -> Router<AppState> {
+    use AuthorizedRoute as R;
+    Router::new().route(
+        &R::HQUploadPresignAttributed.to_string(),
+        post(upload_presign_attributed),
+    )
+}
+
 pub fn router() -> Router<AppState> {
     use AuthorizedRoute as R;
     Router::new()
@@ -69,10 +78,6 @@ pub fn router() -> Router<AppState> {
         .route(&R::PresetWrite.to_string(), post(preset_write))
         .route(&R::PresetDelete.to_string(), post(preset_delete))
         .route(&R::HQUploadPresign.to_string(), post(upload_presign))
-        .route(
-            &R::HQUploadPresignAttributed.to_string(),
-            post(upload_presign_attributed),
-        )
         .route(&R::HQUploadList.to_string(), post(upload_list))
         .route(&R::HQUploadDates.to_string(), post(upload_dates))
         .route(&R::Billing.to_string(), post(billing))

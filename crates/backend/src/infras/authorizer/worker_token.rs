@@ -27,6 +27,22 @@ impl WorkerJwt {
     pub fn new(secret: String) -> Self {
         Self { secret }
     }
+
+    fn validation(&self) -> Validation {
+        let mut validation = Validation::new(Algorithm::HS256);
+        // no `aud` claim is issued, so don't require/validate one
+        validation.validate_aud = false;
+        validation
+    }
+
+    fn decode(
+        &self,
+        jwt: &JWT,
+        validation: &Validation,
+    ) -> Result<WorkerClaims, jsonwebtoken::errors::Error> {
+        let key = DecodingKey::from_secret(self.secret.as_bytes());
+        decode::<WorkerClaims>(&jwt.0, &key, validation).map(|data| data.claims)
+    }
 }
 
 impl WorkerTokenIssuer for WorkerJwt {
@@ -54,21 +70,15 @@ impl WorkerTokenIssuer for WorkerJwt {
 }
 
 impl WorkerTokenValidator for WorkerJwt {
-    fn read_expired(&self, _jwt: &JWT) -> Option<WorkerClaims> {
-        todo!("worker gate: decode with validate_exp = false and no leeway concerns; None if the signature or the claims type is wrong")
+    fn read_expired(&self, jwt: &JWT) -> Option<WorkerClaims> {
+        let mut validation = self.validation();
+        validation.validate_exp = false;
+        self.decode(jwt, &validation).ok()
     }
 
     fn validate(&self, jwt: &JWT) -> Result<WorkerClaims, DomainError> {
-        let mut validation = Validation::new(Algorithm::HS256);
-        // no `aud` claim is issued, so don't require/validate one
-        validation.validate_aud = false;
-        decode::<WorkerClaims>(
-            &jwt.0,
-            &DecodingKey::from_secret(self.secret.as_bytes()),
-            &validation,
-        )
-        .map(|data| data.claims)
-        .map_err(|e| DomainError::NotAllowed(format!("worker token: {e}")))
+        self.decode(jwt, &self.validation())
+            .map_err(|e| DomainError::NotAllowed(format!("worker token: {e}")))
     }
 }
 

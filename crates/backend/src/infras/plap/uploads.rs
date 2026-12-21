@@ -37,11 +37,11 @@ pub struct PlapUploads {
     token: Mutex<Option<JWT>>,
 }
 
-fn snippet(text: &str) -> String {
+pub(super) fn snippet(text: &str) -> String {
     text.chars().take(200).collect()
 }
 
-fn unreachable(e: reqwest::Error) -> DomainError {
+pub(super) fn unreachable(e: reqwest::Error) -> DomainError {
     // the url of an upload holds its signature
     DomainError::HttpConnectionFailed(e.without_url().to_string())
 }
@@ -136,22 +136,31 @@ impl UploadClient for PlapUploads {
             .await
     }
 
-    /// sends the headers that were signed with the url, which also makes the object public
     async fn put(&self, signed: &PresignUploadResponse, bytes: Vec<u8>) -> Result<(), DomainError> {
-        let mut request = self.client.put(&signed.url);
-        for (name, value) in &signed.headers {
-            request = request.header(name, value);
-        }
-        let response = request.body(bytes).send().await.map_err(unreachable)?;
-        let status = response.status();
-        if !status.is_success() {
-            let text = response.text().await.unwrap_or_default();
-            return Err(DomainError::ApiError(format!(
-                "storage refused {}: {status} {}",
-                signed.path,
-                snippet(&text)
-            )));
-        }
-        Ok(())
+        put_signed(&self.client, signed, bytes).await
     }
+}
+
+/// Sends the headers that were signed with the url, which also makes the object public.
+/// `client` must carry no credentials of its own.
+pub(super) async fn put_signed(
+    client: &reqwest::Client,
+    signed: &PresignUploadResponse,
+    bytes: Vec<u8>,
+) -> Result<(), DomainError> {
+    let mut request = client.put(&signed.url);
+    for (name, value) in &signed.headers {
+        request = request.header(name, value);
+    }
+    let response = request.body(bytes).send().await.map_err(unreachable)?;
+    let status = response.status();
+    if !status.is_success() {
+        let text = response.text().await.unwrap_or_default();
+        return Err(DomainError::ApiError(format!(
+            "storage refused {}: {status} {}",
+            signed.path,
+            snippet(&text)
+        )));
+    }
+    Ok(())
 }

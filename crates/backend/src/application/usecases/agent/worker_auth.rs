@@ -1,4 +1,9 @@
-use domain::errors::DomainError;
+use std::time::Duration;
+
+use domain::{
+    errors::DomainError,
+    worker::gate::{worker_refusal, WorkerRefusal},
+};
 use pkg::{
     auth::claims::{WorkerClaims, JWT},
     macros::{trait_clients, trait_repos},
@@ -6,9 +11,16 @@ use pkg::{
 };
 
 use crate::application::ports::{
-    clients::container::{HasNotification, HasWorkerTokenValidator},
-    repository::container::HasWorker,
+    clients::{
+        container::{HasNotification, HasWorkerTokenValidator},
+        notification::NotificationClient,
+        worker_token::WorkerTokenValidator,
+    },
+    repository::{container::HasWorker, worker::WorkerRepository},
 };
+
+/// how long a refused request waits for the owner to be told: well under the api's own timeout
+const NOTIFY_TIMEOUT: Duration = Duration::from_secs(2);
 
 trait_repos!(WorkerAuthRepos, HasWorker);
 trait_clients!(WorkerAuthClients, HasWorkerTokenValidator, HasNotification);
@@ -44,15 +56,10 @@ trait_clients!(WorkerAuthClients, HasWorkerTokenValidator, HasNotification);
 ///
 /// The token is a secret: never logged, never in the report, never in an error.
 pub struct WorkerAuth<'a, R: WorkerAuthRepos, C: WorkerAuthClients> {
-    // skeleton: nothing reads them until `authorize` is written
-    #[allow(dead_code)]
     repos: &'a R,
-    #[allow(dead_code)]
     clients: &'a C,
-    #[allow(dead_code)]
     token: JWT,
     /// the clock, from the caller: the usecase reads none, so a test can set it
-    #[allow(dead_code)]
     now: Timestamp,
 }
 
@@ -68,6 +75,57 @@ impl<'a, R: WorkerAuthRepos, C: WorkerAuthClients> WorkerAuth<'a, R, C> {
 
     /// The claims of a token that opens its slot right now.
     pub async fn authorize(&self) -> Result<WorkerClaims, DomainError> {
-        todo!("worker gate: the four steps in the struct's doc, in that order")
+        let validator = self.clients.worker_token_validator();
+        let claims = match validator.validate(&self.token) {
+            Ok(claims) => claims,
+            Err(_) => {
+                return match validator.read_expired(&self.token) {
+                    Some(claims) => self.refuse(&claims, WorkerRefusal::Expired).await,
+                    // not one of ours: nobody is told, the internet can send it
+                    None => Err(refusal()),
+                };
+            }
+        };
+        let slot = self
+            .repos
+            .worker()
+            .get(&claims.worker)
+            .await
+            .map_err(DomainError::from)?;
+        match worker_refusal(&claims, &slot, self.now) {
+            None => Ok(claims),
+            Some(reason) => self.refuse(&claims, reason).await,
+        }
     }
+
+    /// Tells the owner, best effort, then refuses.
+    async fn refuse(
+        &self,
+        claims: &WorkerClaims,
+        reason: WorkerRefusal,
+    ) -> Result<WorkerClaims, DomainError> {
+        let age = self.now.0 - claims.exp.0;
+        let exp = if age >= 0 {
+            format!("expired {age}s ago")
+        } else {
+            format!("expires in {}s", -age)
+        };
+        let message = format!(
+            "worker gate: refused a token of worker {} (generation {}): {reason:?}, {exp}",
+            claims.worker.0, claims.generation.0
+        );
+        tracing::warn!("{message}");
+        let notification = self.clients.notification();
+        match tokio::time::timeout(NOTIFY_TIMEOUT, notification.notify(&message)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => tracing::warn!("worker gate: the owner was not told: {e}"),
+            Err(_) => tracing::warn!("worker gate: the owner was not told: timed out"),
+        }
+        Err(refusal())
+    }
+}
+
+/// the one answer to every refused token: the caller learns nothing about why
+fn refusal() -> DomainError {
+    DomainError::NotAllowed("worker token".into())
 }
