@@ -18,7 +18,7 @@ use pkg::{
 };
 
 use super::Doc;
-use crate::{api::plap::PlapApi, components::range_slider::RangeSlider, i2v_host::I2vHost};
+use crate::{api::plap::PlapApi, api_host::ApiHost, components::range_slider::RangeSlider};
 
 /// How scenes reach the GPU: queued for the worker, or sent straight to it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -34,15 +34,15 @@ enum Delivery {
 pub(super) struct Senders {
     pub t2i: PlapApi,
     pub i2v: PlapApi,
-    pub i2v_host: I2vHost,
+    pub i2v_host: ApiHost,
 }
 
 impl Senders {
     fn route(&self, tipe: StorylineType) -> (&PlapApi, Delivery) {
         match (tipe, self.i2v_host) {
             (StorylineType::T2I, _) => (&self.t2i, Delivery::Queue),
-            (StorylineType::I2V, I2vHost::Remote) => (&self.i2v, Delivery::Queue),
-            (StorylineType::I2V, I2vHost::Local) => (&self.i2v, Delivery::Call),
+            (StorylineType::I2V, ApiHost::Remote) => (&self.i2v, Delivery::Queue),
+            (StorylineType::I2V, ApiHost::Local) => (&self.i2v, Delivery::Call),
         }
     }
 }

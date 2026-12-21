@@ -72,12 +72,12 @@ use crate::{
         plap::PlapApi, preset::PresetApi, template::TemplateApi, upload::UploadApi,
         worker::WorkerApi,
     },
+    api_host::Work,
     cancel::Cancel,
     clipboard,
     components::{dash_bar::DashBar, live_preview::LivePreview, page_title::use_page_title},
     debounce::debounced,
     env::ENV,
-    i2v_host::I2vHost,
     session,
 };
 
@@ -1395,11 +1395,13 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
     let account = jwt.clone();
     let preview = jwt.clone();
     let host = URL(ENV.api_local.into());
-    let api = StoredValue::new(WorkerApi::new(jwt.clone(), host.clone()));
+    let refine_host = URL(Work::Refine.load().url().into());
+    let api = StoredValue::new(WorkerApi::new(jwt.clone(), refine_host));
     let uploads = StoredValue::new(UploadApi::new(jwt.clone(), host.clone()));
-    // one instance per API: everything goes to the local one, except an i2v scene,
-    // which goes to the one the controls page picked: queued on the remote one,
-    // sent straight to the GPU server (a call) from the local one
+    // one instance per API: everything goes to the local one, except refine and the
+    // scenes, which go where the controls page picked. A t2i scene is queued there; an
+    // i2v scene is queued on the remote one, and sent straight to the GPU server (a
+    // call) from the local one
     let api_at = |base: &str| {
         PlapApi::new(
             jwt.clone(),
@@ -1409,9 +1411,9 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
         )
     };
     let plap = StoredValue::new(api_at(ENV.api_local));
-    let i2v_host = I2vHost::load();
+    let i2v_host = Work::I2v.load();
     let senders = StoredValue::new(Senders {
-        t2i: api_at(ENV.api_local),
+        t2i: api_at(Work::T2i.load().url()),
         i2v: api_at(i2v_host.url()),
         i2v_host,
     });

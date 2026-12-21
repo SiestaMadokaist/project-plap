@@ -22,9 +22,9 @@ use wasm_bindgen_futures::spawn_local;
 
 use crate::{
     api::plap::{PlapApi, BOOTSTRAP_PREFIX},
+    api_host::{ApiHost, Work},
     components::{dash_bar::DashBar, page_title::use_page_title},
     env::ENV,
-    i2v_host::I2vHost,
     session,
 };
 
@@ -557,42 +557,58 @@ fn SyncBootstraps(api: PlapApi, bump_queue: WriteSignal<u32>) -> impl IntoView {
     }
 }
 
-/// Picks the API image-to-video scenes are queued on, and keeps it in the browser.
-/// The Storyboard reads it when it opens.
+/// Picks the API each kind of work is sent to, and keeps it in the browser. The
+/// Storyboard reads it when it opens. `i2v` is also a signal: this page lists its queue.
 #[component]
-fn I2vHostPanel(host: RwSignal<I2vHost>) -> impl IntoView {
+fn HostsPanel(i2v: RwSignal<ApiHost>) -> impl IntoView {
+    let pickers = Work::ALL
+        .into_iter()
+        .map(|work| {
+            let host = match work {
+                Work::I2v => i2v,
+                _ => RwSignal::new(work.load()),
+            };
+            view! { <HostPicker work host /> }
+        })
+        .collect_view();
+
+    view! {
+        <section class="panel">
+            <header class="panel-head">
+                <h2 class="panel-title">"Hosts"</h2>
+            </header>
+            {pickers}
+            <p class="muted panel-note">
+                "Where the Storyboard sends its work. Text to image is queued. Image to video is queued on Remote, and sent straight to the GPU server on Local. \"In progress\" shows the image-to-video host's queue."
+            </p>
+        </section>
+    }
+}
+
+#[component]
+fn HostPicker(work: Work, host: RwSignal<ApiHost>) -> impl IntoView {
     let on_pick = move |ev: leptos::ev::Event| {
         let value = event_target_value(&ev);
-        if let Some(picked) = I2vHost::ALL.into_iter().find(|h| h.label() == value) {
-            picked.save();
+        if let Some(picked) = ApiHost::ALL.into_iter().find(|h| h.label() == value) {
+            work.save(picked);
             host.set(picked);
         }
     };
 
     view! {
-        <section class="panel">
-            <header class="panel-head">
-                <h2 class="panel-title">"Image-to-video host"</h2>
-            </header>
-            <select class="panel-input" on:change=on_pick>
-                {I2vHost::ALL
-                    .into_iter()
-                    .map(|option| {
-                        view! {
-                            <option
-                                value=option.label()
-                                prop:selected=move || host.get() == option
-                            >
-                                {format!("{} · {}", option.label(), option.url())}
-                            </option>
-                        }
-                    })
-                    .collect_view()}
-            </select>
-            <p class="muted panel-note">
-                "Where the Storyboard sends i2v scenes, and whose queue \"In progress\" shows. Remote queues them; Local sends them straight to the GPU server, with no queue."
-            </p>
-        </section>
+        <label class="field-label">{work.label()}</label>
+        <select class="panel-input" on:change=on_pick>
+            {ApiHost::ALL
+                .into_iter()
+                .map(|option| {
+                    view! {
+                        <option value=option.label() prop:selected=move || host.get() == option>
+                            {format!("{} · {}", option.label(), option.url())}
+                        </option>
+                    }
+                })
+                .collect_view()}
+        </select>
     }
 }
 
@@ -673,7 +689,7 @@ fn plap_at(jwt: &JWT, url: &str) -> PlapApi {
 #[component]
 fn AgentCommands(
     jwt: JWT,
-    host: RwSignal<I2vHost>,
+    host: RwSignal<ApiHost>,
     set_session: WriteSignal<Option<JWT>>,
     /// refetch trigger — bumped here on delete, and by the action panels on queue
     reload: ReadSignal<u32>,
@@ -1240,7 +1256,7 @@ pub fn Controls(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVie
     let queue_jwt = jwt.clone();
     let api = plap_at(&jwt, ENV.api_remote);
     // where i2v is queued, and so whose queue is listed
-    let i2v_host = RwSignal::new(I2vHost::load());
+    let i2v_host = RwSignal::new(Work::I2v.load());
 
     // shared refetch trigger for the agent-queue panel: queue actions in the model
     // panels and deletes in the queue panel all bump it.
@@ -1256,7 +1272,7 @@ pub fn Controls(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVie
                 <ComputePanel api=api.clone() set_session />
                 <div class="panels">
                     <div class="panel-col">
-                        <I2vHostPanel host=i2v_host />
+                        <HostsPanel i2v=i2v_host />
                         <SyncBootstraps api=api.clone() bump_queue=set_queue_reload />
                         <ModelList
                             api=api.clone()

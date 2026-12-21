@@ -9,7 +9,7 @@ Configuration is baked into the bundle by `crates/frontend/build.rs` and read in
 | key | meaning | required in a release build |
 |---|---|---|
 | `PLAP_API_LOCAL` | API base used for login, stories, uploads, t2i. `make frontend-build` sets it from terraform's `api_url` output | yes |
-| `PLAP_API_REMOTE` | API base in front of the GPU server (controls page, where i2v is queued by default) | yes |
+| `PLAP_API_REMOTE` | API base in front of the GPU server. The controls page picks local or remote for t2i, i2v and refine; only i2v defaults to remote | yes |
 | `PLAP_MODEL_BUCKET` | S3 bucket with the `comfyui/` model tree the control panels list (terraform's `model_bucket`) | yes |
 | `PLAP_IO_BUCKET` | S3 bucket for generated files (terraform's `output_bucket`) | yes |
 | `PLAP_WS` | the websocket URL (`wss://...`, see [websocket.md](websocket.md)); empty means the frontend doesn't listen | no |
