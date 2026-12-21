@@ -15,9 +15,10 @@ use backend::application::{
             models::{list::GetListSvc, preview::PreviewSvc},
             uploads::{
                 dates::ListUploadDatesSvc, list::ListUploadsSvc, presign::PresignUploadSvc,
-                presign_attributed::PresignAttributedSvc,
+                presign_attributed::PresignAttributedSvc, presign_worker::PresignWorkerSvc,
             },
             users::models::UserModelsSvc,
+            workers::mint_token::MintWorkerTokenSvc,
             workflows::{list::WorkflowListSvc, meta::WorkflowMetaSvc},
         },
         preset::{
@@ -46,10 +47,15 @@ use crate::http::app::{reply, AppState, ClientIp, Ctx, Payload, Reply};
 /// The routes a worker's token is let in on. Apart from `router`, so they get their own gate.
 pub fn worker_router() -> Router<AppState> {
     use AuthorizedRoute as R;
-    Router::new().route(
-        &R::HQUploadPresignAttributed.to_string(),
-        post(upload_presign_attributed),
-    )
+    Router::new()
+        .route(
+            &R::HQUploadPresignAttributed.to_string(),
+            post(upload_presign_attributed),
+        )
+        .route(
+            &R::HQUploadPresignWorker.to_string(),
+            post(upload_presign_worker),
+        )
 }
 
 pub fn router() -> Router<AppState> {
@@ -78,6 +84,7 @@ pub fn router() -> Router<AppState> {
         .route(&R::PresetWrite.to_string(), post(preset_write))
         .route(&R::PresetDelete.to_string(), post(preset_delete))
         .route(&R::HQUploadPresign.to_string(), post(upload_presign))
+        .route(&R::HQWorkerToken.to_string(), post(worker_token))
         .route(&R::HQUploadList.to_string(), post(upload_list))
         .route(&R::HQUploadDates.to_string(), post(upload_dates))
         .route(&R::Billing.to_string(), post(billing))
@@ -347,6 +354,40 @@ async fn upload_presign_attributed(
     .await;
     announce(&app, &ctx, &username, draft_id, &signed).await;
     reply(signed)
+}
+
+async fn upload_presign_worker(
+    State(app): State<AppState>,
+    Ctx(ctx): Ctx,
+    Payload(p): Payload,
+) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(
+        PresignWorkerSvc::new(
+            app.repos.as_ref(),
+            &clients,
+            &ctx,
+            p.try_into()?,
+            TimestampMS::now(),
+        )
+        .exec()
+        .await,
+    )
+}
+
+async fn worker_token(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(
+        MintWorkerTokenSvc::new(
+            app.repos.as_ref(),
+            &clients,
+            &ctx,
+            p.try_into()?,
+            TimestampMS::now(),
+        )
+        .exec()
+        .await,
+    )
 }
 
 async fn upload_list(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {

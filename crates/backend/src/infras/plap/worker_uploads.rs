@@ -7,6 +7,7 @@ use dto::{
     response::Response,
 };
 use pkg::{auth::claims::JWT, types::strings::URL};
+use serde::Serialize;
 
 use crate::application::ports::clients::uploads::UploadClient;
 
@@ -45,25 +46,17 @@ impl PlapWorkerUploads {
             token,
         }
     }
-}
 
-impl UploadClient for PlapWorkerUploads {
-    async fn presign(
+    async fn post<B: Serialize>(
         &self,
-        _payload: &PresignUploadPayload,
-    ) -> Result<PresignUploadResponse, DomainError> {
-        todo!("uploader: POST /hq/upload/presign/worker, same envelope as the attributed one")
-    }
-
-    async fn presign_attributed(
-        &self,
-        payload: &PresignAttributedPayload,
+        path: &str,
+        body: &B,
     ) -> Result<PresignUploadResponse, DomainError> {
         let response = self
             .client
-            .post(self.base.e("/hq/upload/presign/attributed").0)
+            .post(self.base.e(path).0)
             .header(reqwest::header::AUTHORIZATION, &self.token.0)
-            .json(payload)
+            .json(body)
             .send()
             .await
             .map_err(unreachable)?;
@@ -75,6 +68,22 @@ impl UploadClient for PlapWorkerUploads {
             DomainError::HttpError(format!("unexpected answer ({status}): {}", snippet(&text)))
         })?;
         reply.get()
+    }
+}
+
+impl UploadClient for PlapWorkerUploads {
+    async fn presign(
+        &self,
+        payload: &PresignUploadPayload,
+    ) -> Result<PresignUploadResponse, DomainError> {
+        self.post("/hq/upload/presign/worker", payload).await
+    }
+
+    async fn presign_attributed(
+        &self,
+        payload: &PresignAttributedPayload,
+    ) -> Result<PresignUploadResponse, DomainError> {
+        self.post("/hq/upload/presign/attributed", payload).await
     }
 
     async fn put(&self, signed: &PresignUploadResponse, bytes: Vec<u8>) -> Result<(), DomainError> {

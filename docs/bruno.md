@@ -8,7 +8,7 @@
 | `models/` | `list`, `preview`, `user-models`, `workflows`, `workflow-meta` |
 | `agents/` | `cp-model`, `list`, `delete`, `push-queue`, `push-call` |
 | `compute/` | `list`, `spawn`, `control` |
-| `hq/` | `presign`, `presign-attributed`, `list-uploads`, `list-upload-dates` |
+| `hq/` | `presign`, `presign-attributed`, `worker-token` (owner only), `list-uploads`, `list-upload-dates` |
 | `story/` | `themes`, `list`, `create`, `read`, `delete` |
 
 Bodies are examples built from the payload types in `crates/dto`; edit them to taste.

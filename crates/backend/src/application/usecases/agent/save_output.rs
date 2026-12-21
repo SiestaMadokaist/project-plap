@@ -3,7 +3,9 @@
 use std::{path::Path, time::SystemTime};
 
 use domain::{errors::DomainError, storage::StoragePrefix};
-use dto::resources::uploads::{PresignAttributedPayload, PresignUploadResponse};
+use dto::resources::uploads::{
+    PresignAttributedPayload, PresignUploadPayload, PresignUploadResponse,
+};
 use pkg::{auth::attribution::Attribution, macros::trait_clients, types::strings::Filename};
 
 use crate::application::ports::clients::{container::HasUploadClient, uploads::UploadClient};
@@ -117,26 +119,27 @@ impl<'a, C: SaveOutputClients> SaveOutput<'a, C> {
         name: &str,
         filename: Filename,
     ) -> Result<PresignUploadResponse, DomainError> {
+        let upload = self.clients.upload_client();
+        let own = PresignUploadPayload {
+            size: self.seen.size,
+            filename,
+            prefix: self.prefix.clone(),
+        };
         let Some(who) = Attribution::from_file_name(name) else {
-            todo!("uploader: no proof, presign into the worker's own folder")
+            return upload.presign(&own).await;
         };
         let theirs = PresignAttributedPayload {
             username: who.username,
             issued_at: who.issued_at,
             signature: who.mac,
-            size: self.seen.size,
-            filename,
-            prefix: self.prefix.clone(),
+            size: own.size,
+            filename: own.filename.clone(),
+            prefix: own.prefix.clone(),
         };
-        match self
-            .clients
-            .upload_client()
-            .presign_attributed(&theirs)
-            .await
-        {
+        match upload.presign_attributed(&theirs).await {
             Err(DomainError::ValidationError(why)) => {
-                tracing::warn!("{name}: {why}");
-                todo!("uploader: the proof was refused, presign into the worker's own folder")
+                tracing::warn!("{name}: {why}, uploading it as the worker's own");
+                upload.presign(&own).await
             }
             other => other,
         }

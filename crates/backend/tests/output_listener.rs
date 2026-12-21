@@ -226,7 +226,6 @@ fn listener<'a>(clients: &'a Clients, dir: &Path) -> NewOutputListener<'a, Clien
 }
 
 #[tokio::test]
-#[ignore = "uploader: the worker's own folder is todo!(), see todos/feats/workers-are-slots.md"]
 async fn uploads_complete_files_as_public() {
     let (mock, base) = start_mock().await;
     let dir = watch_dir();
@@ -296,7 +295,6 @@ async fn uploads_complete_files_as_public() {
 
 /// the writer is stalled for far longer than the settle time, with the file half written
 #[tokio::test]
-#[ignore = "uploader: the worker's own folder is todo!(), see todos/feats/workers-are-slots.md"]
 async fn a_stalled_mp4_waits_for_its_index() {
     let (mock, base) = start_mock().await;
     let dir = watch_dir();
@@ -345,7 +343,6 @@ fn finished_mp4(frames: u8) -> Vec<u8> {
 
 /// The api names the video it asks ComfyUI for after a proof; the worker hands the proof back.
 #[tokio::test]
-#[ignore = "uploader: the worker's own folder is todo!(), see todos/feats/workers-are-slots.md"]
 async fn a_file_named_after_a_proof_goes_to_its_users_folder() {
     let (mock, base) = start_mock().await;
     let dir = watch_dir();
