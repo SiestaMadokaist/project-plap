@@ -10,6 +10,7 @@ use backend::{
                 HasAttributionSigner, HasAuthValidator, HasCompute, HasCostClient, HasDiffusion,
                 HasGpuPreset, HasModelStorage, HasNotification, HasOutputStorage, HasPush,
                 HasRateClient, HasRefiner, HasStartupTicketVerifier, HasWorkerTokenIssuer,
+                HasWorkerTokenValidator,
             },
             diffusions::DiffusionClient,
         },
@@ -299,5 +300,12 @@ impl<A: ClientCtx> HasStartupTicketVerifier for ApiClients<'_, A> {
     type TicketVerifier = EthTicketVerifier;
     fn startup_ticket_verifier(&self) -> &Self::TicketVerifier {
         &self.statics.ticket_verifier
+    }
+}
+
+impl<A: ClientCtx> HasWorkerTokenValidator for ApiClients<'_, A> {
+    type WorkerValidator = WorkerJwt;
+    fn worker_token_validator(&self) -> &Self::WorkerValidator {
+        &self.statics.worker_tokens
     }
 }

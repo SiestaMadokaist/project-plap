@@ -42,6 +42,23 @@ pub async fn authorize(State(app): State<AppState>, req: Request, next: Next) ->
     with_ctx(built, req, next).await
 }
 
+/// The gate of a **worker route**: a worker's token (not a user's) in the `Authorization` header,
+/// checked against its slot (`usecases::agent::worker_auth::WorkerAuth`), and the handler gets
+/// `Context::for_worker`. A user's token on this route is refused like any other bad one, and a
+/// worker's token on a user route is refused by `authorize` (it decodes as no `AuthClaims`).
+///
+/// Skeleton: **not attached to any route yet**. Today `presign_attributed` is a user route and
+/// stays one until `todos/feats/workers-are-slots.md` step 5 moves it, in the same change that
+/// attaches this.
+#[allow(dead_code)]
+pub async fn authorize_worker(
+    State(_app): State<AppState>,
+    _req: Request,
+    _next: Next,
+) -> Response {
+    todo!("worker gate: token(headers) -> WorkerAuth::authorize(now) -> Context::for_worker(claims, trace) -> with_ctx")
+}
+
 /// Public routes get a guest `Context`.
 pub async fn guest(req: Request, next: Next) -> Response {
     let xtraceid = req.headers().get("x-trace-id");

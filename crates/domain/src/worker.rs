@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::user::DEFAULT_ATTRIBUTION_TTL;
 
+pub mod gate;
 pub mod plan;
 pub mod startup;
 

@@ -54,6 +54,10 @@ impl WorkerTokenIssuer for WorkerJwt {
 }
 
 impl WorkerTokenValidator for WorkerJwt {
+    fn read_expired(&self, _jwt: &JWT) -> Option<WorkerClaims> {
+        todo!("worker gate: decode with validate_exp = false and no leeway concerns; None if the signature or the claims type is wrong")
+    }
+
     fn validate(&self, jwt: &JWT) -> Result<WorkerClaims, DomainError> {
         let mut validation = Validation::new(Algorithm::HS256);
         // no `aud` claim is issued, so don't require/validate one
