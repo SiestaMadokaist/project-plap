@@ -52,8 +52,6 @@ mod tests {
     use crate::worker::{Platform, WorkerStatus};
 
     const NOW: Timestamp = Timestamp(100_000);
-    const NOT_BUILT: &str =
-        "worker gate: not implemented yet (todo!), see todos/feats/workers-are-slots.md";
 
     fn claims(generation: u64, exp: i64) -> WorkerClaims {
         WorkerClaims {
@@ -81,20 +79,14 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "worker gate: not implemented yet (todo!), see todos/feats/workers-are-slots.md"]
     fn a_live_token_for_the_current_generation_of_a_held_slot_opens_it() {
         for status in [WorkerStatus::Starting, WorkerStatus::Active] {
             let slot = slot(Platform::Dash, status, 3);
-            assert_eq!(
-                worker_refusal(&claims(3, NOW.0 + 60), &slot, NOW),
-                None,
-                "{NOT_BUILT}"
-            );
+            assert_eq!(worker_refusal(&claims(3, NOW.0 + 60), &slot, NOW), None);
         }
     }
 
     #[test]
-    #[ignore = "worker gate: not implemented yet (todo!), see todos/feats/workers-are-slots.md"]
     fn a_token_past_its_exp_is_expired_even_when_the_slot_is_fine() {
         let slot = slot(Platform::Dash, WorkerStatus::Active, 3);
         assert_eq!(
@@ -108,7 +100,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "worker gate: not implemented yet (todo!), see todos/feats/workers-are-slots.md"]
     fn a_token_of_an_earlier_generation_is_replaced_whatever_the_status() {
         for status in [
             WorkerStatus::Terminated,
@@ -124,7 +115,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "worker gate: not implemented yet (todo!), see todos/feats/workers-are-slots.md"]
     fn a_terminated_slot_ends_its_token_but_a_local_one_has_no_such_end() {
         let ended = slot(Platform::Dash, WorkerStatus::Terminated, 3);
         assert_eq!(
@@ -136,7 +126,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "worker gate: not implemented yet (todo!), see todos/feats/workers-are-slots.md"]
     fn it_agrees_with_the_slots_own_accepts() {
         for platform in [Platform::Local, Platform::Ec2, Platform::Dash] {
             for status in [
