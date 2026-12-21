@@ -284,6 +284,14 @@ pub(super) fn shared_range(doc: RwSignal<Doc>) -> (Signal<RangeSlice>, Callback<
     (range, Callback::new(move |r| picked.set(Some(r))))
 }
 
+fn scenes(count: i32) -> &'static str {
+    if count == 1 {
+        "scene"
+    } else {
+        "scenes"
+    }
+}
+
 /// Picks a run of scenes with one slider (`range`, shared with the preset buttons), and sends
 /// them together.
 #[component]
@@ -330,13 +338,13 @@ pub(super) fn QueueRange(
                     value=range
                     on_change=on_pick
                 />
-                <button class="ghost-btn" disabled=sending on:click=on_queue>
+                <button class="primary-btn" disabled=sending on:click=on_queue>
                     {move || {
                         let size = range.get().to().0 - range.get().from().0 + 1;
                         let tipe = doc.with(|d| d.storyline.tipe);
                         match senders.with_value(|s| s.route(tipe).1) {
-                            Delivery::Queue => format!("Queue {size}"),
-                            Delivery::Call => format!("Send {size}"),
+                            Delivery::Queue => format!("Queue {size} {}", scenes(size)),
+                            Delivery::Call => format!("Send {size} {}", scenes(size)),
                         }
                     }}
                 </button>

@@ -1846,7 +1846,7 @@ body {
   cursor: pointer;
 }
 
-.batch-panel[open] summary {
+.batch-panel details[open] summary {
   margin-bottom: 10px;
 }
 
@@ -1856,11 +1856,11 @@ body {
 
 .batch-panel .queue-range .range-slider {
   flex-basis: 100%;
-  order: 1;
 }
 
-.batch-panel .queue-range .ghost-btn {
-  order: 2;
+.batch-panel .queue-range .primary-btn {
+  flex: 1;
+  padding: 11px 18px;
 }
 
 .batch-panel .tpl-select {
@@ -1915,6 +1915,8 @@ body {
 /* the width of the preview above it, with how it went underneath */
 .generate-bar .primary-btn {
   flex: 1;
+  padding: 14px 18px;
+  font-size: 15px;
 }
 
 .generate-bar p {

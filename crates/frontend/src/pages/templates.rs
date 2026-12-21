@@ -1347,11 +1347,14 @@ fn StorylineView(
                                 </button>
                             </div>
                             {move || paste_error().map(|e| view! { <p class="auth-error">{e}</p> })}
-                            <details class="card batch-panel">
-                                <summary class="tpl-subtitle">"Several scenes at once"</summary>
+                            // queueing is always at hand; the presets act on the same range
+                            <div class="card batch-panel">
                                 <QueueRange doc senders range on_pick />
-                                <ApplyPreset doc presets range />
-                            </details>
+                                <details>
+                                    <summary class="tpl-subtitle">"Presets on these scenes"</summary>
+                                    <ApplyPreset doc presets range />
+                                </details>
+                            </div>
                             <SceneList doc open on_open dragging range />
                         </aside>
 
