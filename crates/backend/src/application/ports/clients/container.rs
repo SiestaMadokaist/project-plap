@@ -149,3 +149,16 @@ pub trait HasDownloader {
     type Downloader: crate::application::ports::clients::downloader::Downloader;
     fn downloader(&self) -> &Self::Downloader;
 }
+
+pub trait HasWorkflowSource {
+    type Source: crate::application::ports::clients::workflows::WorkflowSource;
+    fn workflow_source(&self) -> &Self::Source;
+}
+
+/// whoever has model storage reads workflows out of it
+impl<T: HasModelStorage> HasWorkflowSource for T {
+    type Source = T::ModelStorage;
+    fn workflow_source(&self) -> &Self::Source {
+        self.model_storage()
+    }
+}

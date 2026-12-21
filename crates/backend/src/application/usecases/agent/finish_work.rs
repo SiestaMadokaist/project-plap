@@ -23,13 +23,14 @@ trait_repos!(FinishWorkRepos, HasWorker, HasAgentCommand);
 
 /// `POST /hq/work/finish`, a worker route: only `ctx.worker()`.
 ///
-/// No error: the command's progress is completed. With one: it is failed, with that text.
+/// No error: the command moves one step on (a download has one step, a batch one per task). With
+/// one: it is failed, with that text.
 ///
-/// Idempotent: a command that is no longer in progress (finished already, cancelled, gone) is left
-/// as it is and the answer is still success, so a worker can simply send it again.
+/// Idempotent: a command that is no longer in progress (finished already, cancelled, gone), or
+/// whose next step is not `step`, is left as it is and the answer is still success, so a worker
+/// can simply send it again.
 ///
-/// Only a network command can be finished here; a worker must not be able to complete somebody's
-/// inference.
+/// A compute command is never a worker's to finish.
 pub struct FinishWorkSvc<'a, R: FinishWorkRepos> {
     repos: &'a R,
     ctx: &'a Context,
@@ -64,12 +65,14 @@ impl<R: FinishWorkRepos> UsecaseAPI<FinishWorkResponse> for FinishWorkSvc<'_, R>
             Err(RepositoryError::NotFound(_)) => return Ok(FinishWorkResponse {}),
             Err(e) => return Err(e.into()),
         };
-        if command.stage != CommandStage::InProgress {
+        if command.stage != CommandStage::InProgress
+            || command.progress.next_index() != self.payload.step
+        {
             return Ok(FinishWorkResponse {});
         }
-        if !matches!(command.action, Action::Network(_)) {
+        if matches!(command.action, Action::Compute(_)) {
             return Err(DomainError::NotAllowed(
-                "a worker can finish a network command only".into(),
+                "a worker can't finish a compute command".into(),
             ));
         }
         match &self.payload.error {
@@ -93,6 +96,7 @@ impl<R: FinishWorkRepos> UsecaseAPI<FinishWorkResponse> for FinishWorkSvc<'_, R>
 mod tests {
     use domain::commands::{
         command::{ActionId, CommandDomain},
+        compute::{ComputeArgs, ComputeCommand, ComputeInstanceID, ComputeRegion},
         network::{ModelDst, ModelSrc, NetworkArgs},
     };
     use pkg::{
@@ -165,6 +169,7 @@ mod tests {
         );
         let payload = FinishWorkPayload {
             action_id: ActionId("a".into()),
+            step: 0,
             error: error.map(str::to_string),
         };
         FinishWorkSvc::new(&Repos(workers, commands), &ctx, payload, TimestampMS(0))
@@ -188,10 +193,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn somebody_elses_inference_cannot_be_completed() {
+    async fn a_step_that_is_not_the_next_one_changes_nothing() {
+        let mut moved_on = download();
+        moved_on.progress.increment();
+        moved_on.stage = CommandStage::InProgress;
+        assert!(exec(moved_on, None, None).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_compute_command_is_not_a_workers_to_finish() {
         let mut command = download();
-        command.action =
-            Action::InferenceT2I(serde_json::from_value(serde_json::json!({"tasks": []})).unwrap());
+        command.action = Action::Compute(ComputeArgs {
+            instance_id: ComputeInstanceID("i-1".into()),
+            command: ComputeCommand::Stop,
+            region: ComputeRegion::AWSUsEast1,
+        });
         let result = exec(command, None, None).await;
         assert!(matches!(result, Err(DomainError::NotAllowed(_))));
     }

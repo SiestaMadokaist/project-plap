@@ -3,19 +3,16 @@ use std::time::Duration;
 use domain::{errors::DomainError, storyboard::prepared::Prepared};
 use pkg::{comfy::workflow::template::WorkflowFile, macros::trait_clients};
 
-use crate::application::{
-    ports::clients::{
-        container::{HasDiffusion, HasModelStorage},
-        diffusions::{PromptId, PromptStatus},
-        storage::StorageClient,
-    },
-    usecases::hq::workflows::parse_workflow,
+use crate::application::ports::clients::{
+    container::{HasDiffusion, HasWorkflowSource},
+    diffusions::{PromptId, PromptStatus},
+    workflows::WorkflowSource,
 };
 
 /// how often a prompt may be sent again after the server forgot about it
 const MAX_SUBMITS: u8 = 3;
 
-trait_clients!(HandleInferenceClients, HasDiffusion, HasModelStorage);
+trait_clients!(HandleInferenceClients, HasDiffusion, HasWorkflowSource);
 
 /// runs one task to completion.
 pub struct HandleInference<'a, C: HandleInferenceClients> {
@@ -42,14 +39,10 @@ impl<'a, C: HandleInferenceClients> HandleInference<'a, C> {
                 "the task names no workflow".into(),
             ));
         };
-        let wf_path = workflow.path(self.task.args.workflow_kind());
-        let json = self
-            .clients
-            .model_storage()
-            .read(&wf_path)
+        self.clients
+            .workflow_source()
+            .workflow(self.task.args.workflow_kind(), workflow)
             .await
-            .inspect_err(|_| tracing::error!("failed to read {}", wf_path))?;
-        parse_workflow(&wf_path, &json)
     }
 
     /// The prompt is only submitted if the server doesn't know it yet, so calling

@@ -21,3 +21,4 @@ pub mod uploads;
 pub mod work;
 pub mod worker_platform;
 pub mod worker_token;
+pub mod workflows;

@@ -21,7 +21,9 @@ pub struct ExternalEnv {
     pub upload_prefix: StoragePrefix,
     /// `PLAP_WS`: the websocket to be rung on. Unset: only the poll
     pub ws_url: Option<URL>,
-    /// `MODELS_DIR`: ComfyUI's `models`. Unset: no downloads are asked for, only uploads
+    /// `COMFY_HOST`: the ComfyUI of this box, which runs the tasks
+    pub comfy_host: URL,
+    /// `MODELS_DIR`: ComfyUI's `models`. Unset: no work is asked for, only uploads
     pub models_dir: Option<PathBuf>,
 }
 
@@ -47,6 +49,9 @@ impl ExternalEnv {
                 .expect("WATCH_DIR must be set"),
             upload_prefix: StoragePrefix(var_or("UPLOAD_PREFIX", "outputs")),
             ws_url: env::var("PLAP_WS").ok().filter(|s| !s.is_empty()).map(URL),
+            comfy_host: URL(var_or("COMFY_HOST", "http://127.0.0.1:8188")
+                .trim_end_matches('/')
+                .into()),
             models_dir: env::var("MODELS_DIR")
                 .ok()
                 .filter(|s| !s.is_empty())

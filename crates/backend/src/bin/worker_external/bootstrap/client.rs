@@ -1,12 +1,20 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use backend::{
-    application::ports::clients::container::{HasDownloader, HasUploadClient, HasWorkClient},
+    application::ports::clients::{
+        container::{
+            HasDiffusion, HasDownloader, HasUploadClient, HasWorkClient, HasWorkflowSource,
+        },
+        diffusions::DiffusionClient,
+    },
     infras::{
+        diffusions::comfyui::ComfyUI,
         downloader::HttpDownloader,
         plap::{worker_uploads::PlapWorkerUploads, worker_work::PlapWorkerWork},
     },
 };
+
+use domain::storyboard::workflow::WorkflowKind;
 
 use crate::env::ExternalEnv;
 
@@ -15,6 +23,7 @@ pub struct ExternalClients {
     uploads: PlapWorkerUploads,
     work: PlapWorkerWork,
     downloader: HttpDownloader,
+    comfyui: Arc<ComfyUI>,
 }
 
 impl ExternalClients {
@@ -32,7 +41,14 @@ impl ExternalClients {
             .read_timeout(Duration::from_secs(60))
             .build()?;
         let downloader = HttpDownloader::new(downloads);
+        // every call only queues or looks up a prompt, none waits for the generation
+        let comfy = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(30))
+            .build()?;
+        let comfyui = Arc::new(ComfyUI::new(comfy, env.comfy_host.clone()));
         Ok(Self {
+            comfyui,
             uploads,
             work,
             downloader,
@@ -58,5 +74,20 @@ impl HasDownloader for ExternalClients {
     type Downloader = HttpDownloader;
     fn downloader(&self) -> &Self::Downloader {
         &self.downloader
+    }
+}
+
+/// one ComfyUI for every kind
+impl HasDiffusion for ExternalClients {
+    fn diffusion(&self, _kind: WorkflowKind) -> Box<dyn DiffusionClient> {
+        Box::new(self.comfyui.clone())
+    }
+}
+
+/// the api: this box can't read model storage
+impl HasWorkflowSource for ExternalClients {
+    type Source = PlapWorkerWork;
+    fn workflow_source(&self) -> &Self::Source {
+        &self.work
     }
 }

@@ -1,10 +1,13 @@
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
-use backend::trigger::{
-    commandq::CommandQ,
-    output_listener::{NewOutputListener, Stopped},
+use backend::{
+    infras::plap::doorbell::WsDoorbell,
+    trigger::{
+        commandq::CommandQ,
+        output_listener::{NewOutputListener, Stopped},
+    },
 };
-use pkg::id::TraceId;
+use pkg::{auth::claims::JWT, id::TraceId};
 
 mod bootstrap;
 mod env;
@@ -15,6 +18,10 @@ use bootstrap::{
     repo::EC2DiffusionRepo,
 };
 use env::{DiffusionEnv, UploadEnv};
+
+/// how often the queue is looked at when nothing rings: with a doorbell, and without one
+const RUNG_POLL: Duration = Duration::from_secs(10);
+const LONE_POLL: Duration = Duration::from_secs(1);
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
@@ -35,11 +42,18 @@ async fn main() -> anyhow::Result<()> {
     let trace_id = TraceId::new(pkg::id::TraceFlag::ServerGenerated, uid);
     let context = domain::ctx::Context::guest(trace_id);
     let clients = Rc::new(base_clients.start(&context));
-    let queue_handler = CommandQ::new(
-        clients.as_ref(),
-        repos.as_ref(),
-        pkg::types::time::Second(1),
-    );
+    // rung with the uploads' worker token: without one there is only the poll
+    let (ws_url, token) = match &env.upload {
+        Some(upload) => (env.ws_url.clone(), upload.token.clone()),
+        None => (None, JWT(String::new())),
+    };
+    let poll = if ws_url.is_some() {
+        RUNG_POLL
+    } else {
+        LONE_POLL
+    };
+    let doorbell = WsDoorbell::new(ws_url, token);
+    let mut queue_handler = CommandQ::new(clients.as_ref(), repos.as_ref(), doorbell, poll);
     let upload = async {
         match &env.upload {
             Some(upload) => upload_outputs(upload).await,

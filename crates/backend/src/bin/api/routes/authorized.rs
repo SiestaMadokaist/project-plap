@@ -23,7 +23,7 @@ use backend::application::{
             },
             users::models::UserModelsSvc,
             workers::mint_token::MintWorkerTokenSvc,
-            workflows::{list::WorkflowListSvc, meta::WorkflowMetaSvc},
+            workflows::{expand::WorkflowExpandSvc, list::WorkflowListSvc, meta::WorkflowMetaSvc},
         },
         preset::{
             delete::PresetDeleteSvc, list::PresetListSvc, read::PresetReadSvc,
@@ -60,6 +60,7 @@ pub fn worker_router() -> Router<AppState> {
             &R::HQUploadPresignWorker.to_string(),
             post(upload_presign_worker),
         )
+        .route(&R::WorkflowExpand.to_string(), post(workflow_expand))
         .route(&R::HQWorkNext.to_string(), post(work_next))
         .route(&R::HQWorkFinish.to_string(), post(work_finish))
 }
@@ -113,6 +114,15 @@ async fn workflow_meta(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): P
     reply(WorkflowMetaSvc::new(&clients, p.try_into()?).exec().await)
 }
 
+async fn workflow_expand(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(
+        WorkflowExpandSvc::new(&clients, &ctx, p.try_into()?)
+            .exec()
+            .await,
+    )
+}
+
 async fn user_models(State(app): State<AppState>, Ctx(ctx): Ctx) -> Reply {
     reply(UserModelsSvc::new(app.repos.as_ref(), &ctx).exec().await)
 }
@@ -162,17 +172,19 @@ async fn work_finish(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Pay
 
 async fn command_queue(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
     let clients = app.clients.start(&ctx);
-    reply(
-        QueueInferenceSvc::new(
-            app.repos.as_ref(),
-            &clients,
-            &ctx,
-            p.try_into()?,
-            Timestamp::now(),
-        )
-        .exec()
-        .await,
+    let queued = QueueInferenceSvc::new(
+        app.repos.as_ref(),
+        &clients,
+        &ctx,
+        p.try_into()?,
+        Timestamp::now(),
     )
+    .exec()
+    .await;
+    if queued.is_ok() {
+        ring_workers(&app, &ctx).await;
+    }
+    reply(queued)
 }
 
 async fn command_call(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {

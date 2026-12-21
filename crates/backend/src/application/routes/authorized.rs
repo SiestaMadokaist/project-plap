@@ -9,6 +9,9 @@ pub enum AuthorizedRoute {
     WorkflowList,
     #[serde(rename = "/workflows/meta")]
     WorkflowMeta,
+    /// a worker route: a workflow with its nodes, to run it
+    #[serde(rename = "/workflows/expand")]
+    WorkflowExpand,
     #[serde(rename = "/users/models")]
     UserModels,
     #[serde(rename = "/models/preview")]

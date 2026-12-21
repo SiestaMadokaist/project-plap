@@ -12,6 +12,7 @@ use domain::{
 use pkg::comfy::workflow::template::{Loader, ModelSlot, WorkflowFile, WorkflowMeta};
 
 pub mod cache;
+pub mod expand;
 pub mod list;
 pub mod meta;
 

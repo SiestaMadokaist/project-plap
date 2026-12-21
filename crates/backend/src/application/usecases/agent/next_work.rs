@@ -1,7 +1,9 @@
 use domain::{
     commands::{
-        command::CommandStage,
-        transfer::{box_filename, pick_download, TransferJob},
+        command::{Action, CommandStage},
+        job::{pick_job, InferenceJob, Job},
+        network::ModelSrc,
+        transfer::{box_filename, TransferJob},
     },
     ctx::Context,
     errors::DomainError,
@@ -22,6 +24,7 @@ use crate::application::ports::{
     },
     usecase::UsecaseAPI,
 };
+use crate::application::usecases::agent::command_handler::prompt_id;
 
 /// how many commands in progress are looked through
 const QUEUE_DEPTH: i32 = 100;
@@ -31,9 +34,10 @@ trait_clients!(NextWorkClients, HasModelResolver);
 
 /// `POST /hq/work/next`, a worker route: only `ctx.worker()`.
 ///
-/// It looks through the commands in progress for `pick_download`'s, re-reads it (the index behind
-/// `by_stage` lags, so one already finished can still be listed), and resolves it **now**, so the
-/// url is fresh however long the command waited.
+/// It looks through the commands in progress for `pick_job`'s and re-reads it (the index behind
+/// `by_stage` lags, so one already finished can still be listed). A download is resolved **now**,
+/// so its url is fresh however long the command waited. A batch gives one task, its next, so a
+/// priority change or deletion applies before the one after it.
 ///
 /// Nothing is written to the command: it stays in progress until `finish`, and is handed out again
 /// to anyone who asks. That is what makes a box dying mid-download harmless.
@@ -74,7 +78,7 @@ impl<R: NextWorkRepos, C: NextWorkClients> UsecaseAPI<NextWorkResponse> for Next
         let mut listed = commands
             .by_stage(CommandStage::InProgress, QUEUE_DEPTH)
             .await?;
-        while let Some((candidate, _)) = pick_download(&listed) {
+        while let Some(candidate) = pick_job(&listed) {
             let id = candidate.action_id.clone();
             listed.retain(|command| command.action_id != id);
             let mut command = match commands.get(&id).await {
@@ -82,33 +86,51 @@ impl<R: NextWorkRepos, C: NextWorkClients> UsecaseAPI<NextWorkResponse> for Next
                 Err(RepositoryError::NotFound(_)) => continue,
                 Err(e) => return Err(e.into()),
             };
-            let Some((_, version)) = pick_download(std::slice::from_ref(&command)) else {
+            if pick_job(std::slice::from_ref(&command)).is_none() {
                 continue;
-            };
-            let version = *version;
-            let model = match self.clients.model_resolver().resolve(&version).await {
-                Ok(model) => model,
-                Err(DomainError::NotFound) => {
-                    command.progress.fail(&DomainError::NotFound);
-                    commands.set_progress(&id, &command.progress).await?;
-                    continue;
+            }
+            let job = match &command.action {
+                Action::InferenceT2I(batch) => {
+                    let step = command.progress.next_index();
+                    batch.tasks.get(step).map(|task| {
+                        Job::Inference(Box::new(InferenceJob {
+                            action_id: id.clone(),
+                            step,
+                            prompt_id: prompt_id(&command, step).0,
+                            task: task.clone(),
+                        }))
+                    })
                 }
-                Err(e) => return Err(e),
+                Action::Network(args) => {
+                    let ModelSrc::Civitai(version) = &args.src else {
+                        continue;
+                    };
+                    match self.clients.model_resolver().resolve(version).await {
+                        Ok(model) => Some(Job::Transfer(TransferJob {
+                            action_id: id.clone(),
+                            filename: box_filename(&model.filename),
+                            folder: model.folder,
+                            url: model.url,
+                            sha256: model.sha256,
+                            size: model.size,
+                        })),
+                        Err(DomainError::NotFound) => None,
+                        Err(e) => return Err(e),
+                    }
+                }
+                Action::Compute(_) => continue,
+            };
+            // nothing that can ever be done: out of the way of the rest
+            let Some(job) = job else {
+                command.progress.fail(&DomainError::NotFound);
+                commands.set_progress(&id, &command.progress).await?;
+                continue;
             };
             let at = Timestamp(self.now.0 / 1_000);
             if let Err(e) = self.repos.worker().touch_activity(worker, at).await {
                 tracing::warn!("worker {}: its activity was not recorded: {e}", worker.0);
             }
-            return Ok(NextWorkResponse {
-                job: Some(TransferJob {
-                    action_id: id,
-                    filename: box_filename(&model.filename),
-                    folder: model.folder,
-                    url: model.url,
-                    sha256: model.sha256,
-                    size: model.size,
-                }),
-            });
+            return Ok(NextWorkResponse { job: Some(job) });
         }
         Ok(NextWorkResponse { job: None })
     }
@@ -133,6 +155,7 @@ mod tests {
         clients::model_resolver::MockModelResolver,
         repository::{agent_command::MockAgentCommandRepository, worker::MockWorkerRepository},
     };
+    use crate::application::usecases::hq::commands::inference::fixtures;
 
     struct Repos(MockWorkerRepository, MockAgentCommandRepository);
 
@@ -216,7 +239,7 @@ mod tests {
         repo
     }
 
-    async fn exec(repos: Repos, resolver: MockModelResolver) -> Option<TransferJob> {
+    async fn exec(repos: Repos, resolver: MockModelResolver) -> Option<Job> {
         NextWorkSvc::new(&repos, &Clients(resolver), &worker(), TimestampMS(1_000))
             .exec()
             .await
@@ -246,9 +269,31 @@ mod tests {
                 Ok(model())
             }
         });
-        let job = exec(Repos(touched(1), commands), resolver).await.unwrap();
+        let Some(Job::Transfer(job)) = exec(Repos(touched(1), commands), resolver).await else {
+            panic!("a download is expected")
+        };
         assert_eq!(job.action_id.0, "here");
         assert_eq!(job.filename, "a-b.safetensors");
+    }
+
+    #[tokio::test]
+    async fn a_batch_gives_its_next_task_alone() {
+        let task = fixtures::t2i_task("anima.safetensors");
+        let mut batch = CommandDomain::inference(
+            ActionId("batch".into()),
+            vec![task.clone(), task],
+            1,
+            Timestamp(5),
+        )
+        .unwrap();
+        batch.progress.increment();
+        let expected = prompt_id(&batch, 1).0;
+        let repos = Repos(touched(1), queue(vec![batch, download("later", 2)]));
+        let Some(Job::Inference(job)) = exec(repos, MockModelResolver::new()).await else {
+            panic!("a task is expected")
+        };
+        assert_eq!((job.action_id.0.as_str(), job.step), ("batch", 1));
+        assert_eq!(job.prompt_id, expected);
     }
 
     #[tokio::test]

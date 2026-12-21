@@ -126,6 +126,10 @@ pub struct DiffusionEnv {
     /// ComfyUI server image to video prompts go to; the same as `t2i_host` on a box that does both
     pub i2v_host: URL,
 
+    /// `PLAP_WS`: the websocket the queue is rung on, with the upload's worker token. Unset: it
+    /// only polls
+    pub ws_url: Option<URL>,
+
     /// absent with `UPLOAD_OUTPUT=false`: outputs stay where ComfyUI saved them
     pub upload: Option<UploadEnv>,
     pub remote: Option<RemoteEnv>,
@@ -160,6 +164,8 @@ impl DiffusionEnv {
 
             t2i_host: env::var("T2I_HOST").map(URL).expect("T2I_HOST must be set"),
             i2v_host: env::var("I2V_HOST").map(URL).expect("I2V_HOST must be set"),
+
+            ws_url: env::var("PLAP_WS").ok().filter(|s| !s.is_empty()).map(URL),
 
             upload: UploadEnv::read(|name| env::var(name).ok()),
             remote: RemoteEnv::read(|name| env::var(name).ok()),
