@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use aws_sdk_dynamodb::{
-    error::SdkError,
+    error::{DisplayErrorContext, SdkError},
     operation::update_item::UpdateItemError,
     types::{AttributeValue, ReturnValue},
     Client,
@@ -202,7 +202,9 @@ impl DDBWorkerRepository {
                 worker_of(&item).map(Some)
             }
             Err(e) if is_condition_failed(&e) => Ok(None),
-            Err(e) => Err(RepositoryError::Disconnected(e.to_string())),
+            Err(e) => Err(RepositoryError::Disconnected(
+                DisplayErrorContext(e).to_string(),
+            )),
         }
     }
 }
@@ -216,7 +218,7 @@ impl WorkerRepository for DDBWorkerRepository {
             .key("id", s(&id.0))
             .send()
             .await
-            .map_err(|e| RepositoryError::Disconnected(e.to_string()))?;
+            .map_err(|e| RepositoryError::Disconnected(DisplayErrorContext(e).to_string()))?;
         let item = out
             .item
             .ok_or_else(|| RepositoryError::NotFound(id.clone()))?;
@@ -238,7 +240,7 @@ impl WorkerRepository for DDBWorkerRepository {
                 .set_exclusive_start_key(start)
                 .send()
                 .await
-                .map_err(|e| RepositoryError::Disconnected(e.to_string()))?;
+                .map_err(|e| RepositoryError::Disconnected(DisplayErrorContext(e).to_string()))?;
             for item in out.items.unwrap_or_default() {
                 workers.push(worker_of(&item)?);
             }
@@ -296,7 +298,9 @@ impl WorkerRepository for DDBWorkerRepository {
         match result {
             Ok(_) => Ok(true),
             Err(e) if is_condition_failed(&e) => Ok(false),
-            Err(e) => Err(RepositoryError::Disconnected(e.to_string())),
+            Err(e) => Err(RepositoryError::Disconnected(
+                DisplayErrorContext(e).to_string(),
+            )),
         }
     }
 
@@ -314,7 +318,9 @@ impl WorkerRepository for DDBWorkerRepository {
         match result {
             Ok(_) => Ok(()),
             Err(e) if is_condition_failed(&e) => Err(RepositoryError::NotFound(id.clone())),
-            Err(e) => Err(RepositoryError::Disconnected(e.to_string())),
+            Err(e) => Err(RepositoryError::Disconnected(
+                DisplayErrorContext(e).to_string(),
+            )),
         }
     }
 }

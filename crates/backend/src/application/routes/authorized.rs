@@ -38,6 +38,9 @@ pub enum AuthorizedRoute {
     /// a worker route: the worker's own file
     #[serde(rename = "/hq/upload/presign/worker")]
     HQUploadPresignWorker,
+    /// owner only: set up a rented dash machine as a worker
+    #[serde(rename = "/hq/compute/dash/init")]
+    ComputeDashInit,
     /// owner only: a token for a `local` slot
     #[serde(rename = "/hq/workers/token")]
     HQWorkerToken,

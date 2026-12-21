@@ -7,9 +7,10 @@ use backend::{
     application::{
         ports::clients::{
             container::{
-                HasAttributionSigner, HasAuthValidator, HasCompute, HasCostClient, HasDiffusion,
-                HasGpuPreset, HasModelStorage, HasNotification, HasOutputStorage, HasPush,
-                HasRateClient, HasRefiner, HasWorkerTokenIssuer, HasWorkerTokenValidator,
+                HasAttributionSigner, HasAuthValidator, HasCompute, HasCostClient, HasDash,
+                HasDashBootstrap, HasDiffusion, HasGpuPreset, HasModelStorage, HasNotification,
+                HasOutputStorage, HasPush, HasRateClient, HasRefiner, HasRemoteShell,
+                HasWorkerTokenIssuer, HasWorkerTokenValidator,
             },
             diffusions::DiffusionClient,
         },
@@ -22,16 +23,18 @@ use backend::{
         attribution::HmacAttribution,
         authorizer::{client::EthAuth, worker_token::WorkerJwt},
         cost_explorer::AwsCostExplorer,
+        dash::DashHttp,
         diffusions::comfyui::ComfyUI,
         http::internal_builder,
         indodax::IndodaxRates,
         notifications::discord::Discord,
         refiners::ollama::OllamaRefiner,
+        ssh::RusshShell,
         storage::s3::S3Storage,
     },
 };
-use domain::ctx;
 use domain::storyboard::workflow::WorkflowKind;
+use domain::{ctx, worker::startup::DashBootstrap};
 use pkg::types::{strings::URL, unit::Percent};
 use reqwest::header::HeaderMap;
 
@@ -46,6 +49,9 @@ struct StaticClients {
     push: ApiGatewayPush,
     compute: PlapEc2,
     workflows: WorkflowCache,
+    dash: DashHttp,
+    shell: RusshShell,
+    dash_bootstrap: DashBootstrap,
     cost: AwsCostExplorer,
     rate: IndodaxRates,
 }
@@ -57,6 +63,7 @@ pub struct ApiClients<'a, C: ClientCtx> {
     statics: Arc<StaticClients>,
 }
 
+const DASH_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_SIZE: i64 = 100 * 1024 * 1024;
 /// sending an i2v prompt includes moving its input image
 const I2V_TIMEOUT: Duration = Duration::from_secs(60);
@@ -77,6 +84,26 @@ impl StaticClients {
     pub fn new(env: &ApiEnv, config: &SdkConfig) -> Self {
         Self {
             workflows: WorkflowCache::default(),
+            dash: match &env.dash {
+                Some(dash) => DashHttp::new(
+                    reqwest::Client::builder()
+                        .timeout(DASH_TIMEOUT)
+                        .build()
+                        .expect("build dash http client cannot fail"),
+                    dash.base_url.clone(),
+                    dash.api_key.clone(),
+                ),
+                None => DashHttp::disabled(),
+            },
+            shell: RusshShell::default(),
+            dash_bootstrap: match &env.dash {
+                Some(dash) => dash.bootstrap.clone(),
+                // never read: the disabled client refuses first
+                None => DashBootstrap {
+                    start_sh_url: URL(String::new()),
+                    api_base: URL(String::new()),
+                },
+            },
             output_storage: S3Storage::new(
                 config.clone(),
                 env.output_region
@@ -297,5 +324,25 @@ impl<A: ClientCtx> HasWorkerTokenValidator for ApiClients<'_, A> {
     type WorkerValidator = WorkerJwt;
     fn worker_token_validator(&self) -> &Self::WorkerValidator {
         &self.statics.worker_tokens
+    }
+}
+
+impl<A: ClientCtx> HasDash for ApiClients<'_, A> {
+    type Dash = DashHttp;
+    fn dash(&self) -> &Self::Dash {
+        &self.statics.dash
+    }
+}
+
+impl<A: ClientCtx> HasRemoteShell for ApiClients<'_, A> {
+    type Shell = RusshShell;
+    fn remote_shell(&self) -> &Self::Shell {
+        &self.statics.shell
+    }
+}
+
+impl<A: ClientCtx> HasDashBootstrap for ApiClients<'_, A> {
+    fn dash_bootstrap(&self) -> &DashBootstrap {
+        &self.statics.dash_bootstrap
     }
 }

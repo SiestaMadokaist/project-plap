@@ -1,0 +1,36 @@
+info:
+  name: Create instance (COSTS MONEY)
+  type: http
+  seq: 4
+
+http:
+  method: POST
+  url: "{{baseUrl}}/instances"
+  headers:
+    - name: Idempotency-Key
+      value: "launch-1"
+  body:
+    type: json
+    data: |-
+      {
+        "product_id": "{{productId}}",
+        "region_id": {{regionId}},
+        "name": "my-pod",
+        "ssh_key_ids": ["{{sshKeyId}}"]
+      }
+  auth:
+    type: bearer
+    token: "{{apiKey}}"
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **Not tried. Sending it rents a machine and bills the wallet.**
+  The body is from dash's own example. `productId`: the products list. `regionId`: a number, from launch options.
+  `sshKeyId`: from the account's ssh keys (or send `[]`).
+  `Idempotency-Key`: the same value again should not create a second machine; change it for a new one.
+  To find out: what comes back, and whether `name` shows up in the list (it would carry the owner).

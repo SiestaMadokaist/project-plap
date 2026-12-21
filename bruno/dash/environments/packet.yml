@@ -1,0 +1,16 @@
+name: packet
+variables:
+  - name: baseUrl
+    value: https://dash.packet.ai/api/v2
+  - name: instanceId
+    value: ""
+  - name: destroyId
+    value: ""
+  - name: productId
+    value: ""
+  - name: regionId
+    value: ""
+  - name: sshKeyId
+    value: ""
+  - secret: true
+    name: apiKey

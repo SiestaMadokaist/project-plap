@@ -1,31 +1,239 @@
 //! `RemoteShell` over russh: password login, one command.
 
+use std::{sync::Arc, time::Duration};
+
 use domain::{
     commands::dash::{DashInstanceId, DashSshEndpoint},
     errors::DomainError,
 };
+use russh::{client, keys::PublicKeyOrCertificate, ChannelMsg, Disconnect};
 
 use crate::application::ports::clients::remote_shell::RemoteShell;
 
-/// Connect, log in, run and close within this, or give up: the request behind it has under 30 s.
+/// Connect, log in, run and close within this, or give up: the request behind it has 29 s (terraform/lambda.tf).
 pub const SSH_TIMEOUT_SECONDS: u64 = 15;
 
 /// Holds nothing: a Lambda keeps no known hosts between calls.
 // PARKED(dash-host-key): any host key is accepted, so someone on the path could take the password
 // and the token. See `todos/parked.md`.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct RusshShell {}
+
+struct AnyHost;
+
+impl client::Handler for AnyHost {
+    type Error = russh::Error;
+
+    async fn check_server_key(&mut self, _: &PublicKeyOrCertificate) -> Result<bool, Self::Error> {
+        Ok(true)
+    }
+}
+
+/// russh's errors name the step and the protocol, not what was sent
+fn failed(step: &str, e: russh::Error) -> DomainError {
+    DomainError::Disconnected(format!("ssh {step}: {e}"))
+}
+
+async fn run_once(host: &DashSshEndpoint, command: &str, stdin: &[u8]) -> Result<(), DomainError> {
+    let config = Arc::new(client::Config::default());
+    let mut session = client::connect(config, (host.ip, host.port), AnyHost)
+        .await
+        .map_err(|e| failed("connect", e))?;
+    let auth = session
+        .authenticate_password(&host.username, &host.password)
+        .await
+        .map_err(|e| failed("login", e))?;
+    if !auth.success() {
+        return Err(DomainError::NotAllowed(
+            "the machine refused the password".into(),
+        ));
+    }
+    let mut channel = session
+        .channel_open_session()
+        .await
+        .map_err(|e| failed("session", e))?;
+    channel
+        .exec(true, command)
+        .await
+        .map_err(|e| failed("exec", e))?;
+    channel.data(stdin).await.map_err(|e| failed("stdin", e))?;
+    channel.eof().await.map_err(|e| failed("stdin", e))?;
+
+    let mut status = None;
+    while let Some(message) = channel.wait().await {
+        if let ChannelMsg::ExitStatus { exit_status } = message {
+            status = Some(exit_status);
+        }
+    }
+    // the command is done either way
+    let _ = session
+        .disconnect(Disconnect::ByApplication, "", "en")
+        .await;
+    match status {
+        Some(0) => Ok(()),
+        Some(code) => Err(DomainError::ApiError(format!(
+            "the command on the machine exited with {code}"
+        ))),
+        None => Err(DomainError::ApiError(
+            "the machine closed without an exit status".into(),
+        )),
+    }
+}
 
 impl RemoteShell for RusshShell {
     async fn run(
         &self,
-        _instance: &DashInstanceId,
-        _host: &DashSshEndpoint,
-        _command: &str,
-        _stdin: &[u8],
+        instance: &DashInstanceId,
+        host: &DashSshEndpoint,
+        command: &str,
+        stdin: &[u8],
     ) -> Result<(), DomainError> {
-        todo!(
-            "ssh: connect, password auth, exec, write stdin, eof, exit status, within the timeout"
-        )
+        let limit = Duration::from_secs(SSH_TIMEOUT_SECONDS);
+        tokio::time::timeout(limit, run_once(host, command, stdin))
+            .await
+            .unwrap_or_else(|_| {
+                Err(DomainError::Disconnected(format!(
+                    "ssh to {instance} took over {SSH_TIMEOUT_SECONDS} s"
+                )))
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use russh::{
+        keys::{ssh_key::private::Ed25519Keypair, PrivateKey},
+        server::{self, Auth, Msg, Server as _, Session},
+        Channel, ChannelId,
+    };
+
+    use super::*;
+
+    /// what the stand-in machine was sent
+    #[derive(Default)]
+    struct Seen {
+        command: Vec<u8>,
+        stdin: Vec<u8>,
+    }
+
+    #[derive(Clone)]
+    struct Machine {
+        seen: Arc<Mutex<Seen>>,
+        exit: u32,
+    }
+
+    impl server::Server for Machine {
+        type Handler = Machine;
+        fn new_client(&mut self, _: Option<std::net::SocketAddr>) -> Machine {
+            self.clone()
+        }
+    }
+
+    impl server::Handler for Machine {
+        type Error = russh::Error;
+
+        async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+            Ok(if user == "ubuntu" && password == "right" {
+                Auth::Accept
+            } else {
+                Auth::reject()
+            })
+        }
+
+        async fn channel_open_session(
+            &mut self,
+            _: Channel<Msg>,
+            reply: server::ChannelOpenHandle,
+            _: &mut Session,
+        ) -> Result<(), Self::Error> {
+            reply.accept().await;
+            Ok(())
+        }
+
+        async fn exec_request(
+            &mut self,
+            channel: ChannelId,
+            data: &[u8],
+            session: &mut Session,
+        ) -> Result<(), Self::Error> {
+            self.seen.lock().unwrap().command = data.to_vec();
+            session.channel_success(channel)?;
+            Ok(())
+        }
+
+        async fn data(
+            &mut self,
+            _: ChannelId,
+            data: &[u8],
+            _: &mut Session,
+        ) -> Result<(), Self::Error> {
+            self.seen.lock().unwrap().stdin.extend_from_slice(data);
+            Ok(())
+        }
+
+        async fn channel_eof(
+            &mut self,
+            channel: ChannelId,
+            session: &mut Session,
+        ) -> Result<(), Self::Error> {
+            session.exit_status_request(channel, self.exit)?;
+            session.close(channel)?;
+            Ok(())
+        }
+    }
+
+    async fn machine(exit: u32) -> (DashSshEndpoint, Arc<Mutex<Seen>>) {
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let mut server = Machine {
+            seen: seen.clone(),
+            exit,
+        };
+        let config = Arc::new(server::Config {
+            keys: vec![PrivateKey::from(Ed25519Keypair::from_seed(&[7; 32]))],
+            auth_rejection_time: Duration::from_millis(1),
+            ..Default::default()
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { server.run_on_socket(config, &listener).await });
+        let host = DashSshEndpoint {
+            ip: "127.0.0.1".parse().unwrap(),
+            port,
+            username: "ubuntu".into(),
+            password: "right".into(),
+            unreachable_reason: None,
+        };
+        (host, seen)
+    }
+
+    async fn run(host: &DashSshEndpoint) -> Result<(), DomainError> {
+        RusshShell::default()
+            .run(&DashInstanceId("i-a".into()), host, "start it", b"{secret}")
+            .await
+    }
+
+    #[tokio::test]
+    async fn it_logs_in_runs_the_command_and_writes_stdin() {
+        let (host, seen) = machine(0).await;
+        run(&host).await.unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.command, b"start it");
+        assert_eq!(seen.stdin, b"{secret}");
+    }
+
+    #[tokio::test]
+    async fn a_failed_command_is_an_error_without_the_input() {
+        let (host, _) = machine(3).await;
+        let error = run(&host).await.unwrap_err().to_string();
+        assert!(error.contains('3') && !error.contains("secret"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_wrong_password_is_refused() {
+        let (mut host, _) = machine(0).await;
+        host.password = "wrong".into();
+        assert!(matches!(run(&host).await, Err(DomainError::NotAllowed(_))));
     }
 }

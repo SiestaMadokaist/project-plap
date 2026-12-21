@@ -52,13 +52,19 @@ impl DashSshEndpoint {
     /// Whether it can be connected to now: `unreachable_reason` is absent, `null` or empty. A
     /// machine that is not reachable is not a failure: it is one still booting, to poll again.
     pub fn is_reachable(&self) -> bool {
-        todo!("dash: no unreachable_reason, or an empty one")
+        self.unreachable_reason.as_deref().is_none_or(str::is_empty)
     }
 }
 
 impl std::fmt::Debug for DashSshEndpoint {
-    fn fmt(&self, _f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        todo!("dash: everything but the password")
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DashSshEndpoint")
+            .field("ip", &self.ip)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .field("unreachable_reason", &self.unreachable_reason)
+            .finish()
     }
 }
 
@@ -92,20 +98,17 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "dash: not implemented yet (todo!), see todos/feats/workers-are-slots.md"]
     fn it_is_reachable_with_no_reason_or_an_empty_one() {
         assert!(endpoint("null").is_reachable());
         assert!(endpoint(r#""""#).is_reachable());
     }
 
     #[test]
-    #[ignore = "dash: not implemented yet (todo!), see todos/feats/workers-are-slots.md"]
     fn it_is_not_reachable_while_dash_says_why() {
         assert!(!endpoint(r#""instance is starting""#).is_reachable());
     }
 
     #[test]
-    #[ignore = "dash: not implemented yet (todo!), see todos/feats/workers-are-slots.md"]
     fn the_password_never_shows_in_debug() {
         let text = format!("{:?}", endpoint("null"));
         assert!(!text.contains("hunter2-per-machine"), "{text}");

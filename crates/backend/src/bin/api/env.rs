@@ -1,4 +1,5 @@
 use backend::infras::cost_explorer::BillingEnv;
+use domain::worker::startup::DashBootstrap;
 use domain::{
     commands::compute::{ComputeRegion, GpuPreset, LaunchTemplate},
     storage::StoragePrefix,
@@ -75,6 +76,9 @@ pub struct ApiEnv {
     /// go together; none of them set = no control plane (every compute call is refused).
     pub ec2: Option<Ec2Env>,
 
+    /// Unset: dash calls are refused.
+    pub dash: Option<DashEnv>,
+
     /// API Gateway's connection management url for the websocket; unset = nothing is pushed.
     pub ws_management_endpoint: Option<URL>,
 
@@ -86,6 +90,53 @@ pub struct ApiEnv {
     /// `BILLING_TAX_PERCENT`, and optionally `BILLING_RATE_PAIR`. Read (and so checked) here, which
     /// runs in `SANITY_RUN`: a wrong one stops the deploy and not the first dashboard open.
     pub billing: BillingEnv,
+}
+
+/// What setting up a dash machine needs.
+pub struct DashEnv {
+    /// dash's api, with its version: `DASH_BASE_URL`
+    pub base_url: URL,
+    /// `DASH_API_KEY`. It can read every machine's password
+    pub api_key: String,
+    /// `START_SH_URL` (where the public `start.sh` is) and `PLAP_API_BASE` (this api, as the
+    /// machine reaches it)
+    pub bootstrap: DashBootstrap,
+}
+
+/// All four or none, as `ec2_from_env`: a half set up one stops at start.
+fn dash_from_env() -> Option<DashEnv> {
+    let get = |name: &str| env::var(name).ok().filter(|s| !s.is_empty());
+    let (base, key) = (get("DASH_BASE_URL"), get("DASH_API_KEY"));
+    let (start, api) = (get("START_SH_URL"), get("PLAP_API_BASE"));
+    // PLAP_API_BASE alone is not asking for dash
+    if base.is_none() && key.is_none() && start.is_none() {
+        return None;
+    }
+    let (Some(base), Some(api_key), Some(start), Some(api)) = (base, key, start, api) else {
+        panic!("DASH_BASE_URL, DASH_API_KEY, START_SH_URL and PLAP_API_BASE must be set together");
+    };
+    let url = |name: &str, value: String| {
+        assert!(value.starts_with("https://"), "{name} must be https");
+        URL(value.trim_end_matches('/').into())
+    };
+    Some(DashEnv {
+        base_url: url("DASH_BASE_URL", base),
+        api_key,
+        bootstrap: DashBootstrap {
+            start_sh_url: url("START_SH_URL", start),
+            api_base: url("PLAP_API_BASE", api),
+        },
+    })
+}
+
+/// not derived: the key stays out of a print
+impl std::fmt::Debug for DashEnv {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DashEnv")
+            .field("base_url", &self.base_url)
+            .field("bootstrap", &self.bootstrap)
+            .finish_non_exhaustive()
+    }
 }
 
 /// `GPU_LAUNCH_TEMPLATE`, `GPU_LAUNCH_VERSION` and `GPU_IMAGE_ID`; each may be left empty.
@@ -175,6 +226,7 @@ impl ApiEnv {
 
             gpu: gpu_from_env(),
             ec2: ec2_from_env(),
+            dash: dash_from_env(),
 
             ws_management_endpoint: env::var("WS_MANAGEMENT_ENDPOINT")
                 .ok()

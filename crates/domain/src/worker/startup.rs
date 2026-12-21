@@ -12,12 +12,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     errors::DomainError,
-    worker::{Worker, WorkerInstanceId},
+    worker::{Platform, Worker, WorkerInstanceId, WorkerStatus},
 };
 
-/// Where, in the model storage (private), the list of what a dash machine downloads is. Not a
+/// Where, in the model storage (private), the list of what a dash machine downloads is. Relative to
+/// the storage's root (`MODEL_ROOTDIR`), as every path in it is, and as the manifest's keys are. Not a
 /// secret and not personal: what is in the bucket is.
-pub const MANIFEST_PATH: &str = "comfyui/setup/dash/manifest.json";
+pub const MANIFEST_PATH: &str = "setup/dash/manifest.json";
 
 /// Which slot a machine is set up in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,9 +33,17 @@ pub enum InitSlot {
 /// From the dash slots: the one `instance` holds, else any `Terminated` one (a slot that still names
 /// a machine but was freed is free). `None` when every slot is another machine's: the limit on how
 /// many run at once. Rows of other platforms are never picked. One machine, one slot.
-#[allow(unused_variables)] // skeleton
 pub fn init_slot(slots: &[Worker], instance: &WorkerInstanceId) -> Option<InitSlot> {
-    todo!("dash init: the slot this machine holds, else a free dash one")
+    let dash = || slots.iter().filter(|w| w.platform == Platform::Dash);
+    let held = dash()
+        .find(|w| w.status != WorkerStatus::Terminated && w.instance_id.as_ref() == Some(instance));
+    if let Some(slot) = held {
+        return Some(InitSlot::Held(slot.id.clone()));
+    }
+    dash()
+        .filter(|w| w.status == WorkerStatus::Terminated)
+        .min_by(|a, b| a.id.0.cmp(&b.id.0))
+        .map(|w| InitSlot::Free(w.id.clone()))
 }
 
 /// The scripts' profiles (`profiles/<name>.profile`). An enum, so that nothing a caller sends ever
@@ -47,6 +56,22 @@ pub enum DashProfile {
     H3H200,
     #[serde(rename = "anima-4090")]
     Anima4090,
+}
+
+impl DashProfile {
+    /// the file under `profiles/`, without `.profile`
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::H3Rtx6000 => "h3-rtx6000",
+            Self::H3H200 => "h3-h200",
+            Self::Anima4090 => "anima-4090",
+        }
+    }
+}
+
+/// one word to a shell, whatever it holds
+fn shell_quoted(word: &str) -> String {
+    format!("'{}'", word.replace('\'', r"'\''"))
 }
 
 /// The api's own settings for setting a machine up (`START_SH_URL`, `PLAP_API_BASE`). Never from a
@@ -67,10 +92,25 @@ pub struct DashBootstrap {
 ///   this has well under 30 s, and the install takes far longer;
 /// - fail if the download fails.
 ///
-/// The token is never part of the command (`ps` shows those).
-#[allow(unused_variables)] // skeleton
+/// The token is never part of the command (`ps` shows those). Stdin goes through a 0600 file that
+/// is removed as soon as it is opened, so nothing is left on the disk. The output is in
+/// `~/start.log`: what `start.sh` does after this returns is not seen by the api.
 pub fn start_command(bootstrap: &DashBootstrap, profile: DashProfile) -> String {
-    todo!("dash init: curl start.sh, nohup it with stdin passed on, return")
+    let url = shell_quoted(&bootstrap.start_sh_url.0);
+    let api = shell_quoted(&bootstrap.api_base.0);
+    let profile = shell_quoted(profile.name());
+    [
+        "set -e".to_string(),
+        "umask 077".to_string(),
+        "cat > .start-input".to_string(),
+        "exec 3< .start-input".to_string(),
+        "rm -f .start-input".to_string(),
+        // only for that file: what start.sh installs is for the usual readers
+        "umask 022".to_string(),
+        format!("curl -fsSL --max-time 10 {url} -o start.sh"),
+        format!("PLAP_API_BASE={api} nohup bash start.sh {profile} <&3 > start.log 2>&1 &"),
+    ]
+    .join("\n")
 }
 
 /// One file the machine downloads, from a presigned url of the private bucket.
@@ -186,7 +226,6 @@ mod tests {
     use pkg::{auth::claims::WorkerId, types::unit::Generation};
 
     use super::*;
-    use crate::worker::{Platform, WorkerStatus};
 
     fn worker(platform: Platform, status: WorkerStatus, spawned_at: i64) -> Worker {
         Worker {
@@ -209,7 +248,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "dash init: not implemented yet (todo!), see todos/feats/dash-startup.md"]
     fn a_machine_gets_the_slot_it_holds_before_a_free_one() {
         let held = |id: &str, status, instance: Option<&str>| Worker {
             id: WorkerId(id.into()),
@@ -312,5 +350,20 @@ mod tests {
             assert!(StartupManifest::parse(&text).is_err(), "{entry}");
         }
         assert!(StartupManifest::parse("not json").is_err());
+    }
+
+    #[test]
+    fn the_start_command_quotes_its_settings_and_holds_no_input() {
+        let bootstrap = DashBootstrap {
+            start_sh_url: URL("https://files.test/it's/start.sh".into()),
+            api_base: URL("https://api.test".into()),
+        };
+        let command = start_command(&bootstrap, DashProfile::H3H200);
+        assert!(command.contains(r"'https://files.test/it'\''s/start.sh'"));
+        assert!(
+            command.contains("PLAP_API_BASE='https://api.test' nohup bash start.sh 'h3-h200' <&3")
+        );
+        assert!(command.ends_with('&'));
+        assert!(command.find("umask 022") > command.find("cat > .start-input"));
     }
 }

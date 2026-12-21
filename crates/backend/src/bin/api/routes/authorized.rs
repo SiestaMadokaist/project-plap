@@ -11,7 +11,10 @@ use backend::application::{
                 call::CallInferenceSvc, cp_model::CPModelSvc, delete_command::DeleteCommand,
                 list_command::ListCommand, queue::QueueInferenceSvc,
             },
-            compute::{control::InstanceControlSvc, list::InstanceListSvc, spawn::SpawnSvc},
+            compute::{
+                control::InstanceControlSvc, dash_init::InitDashSvc, list::InstanceListSvc,
+                spawn::SpawnSvc,
+            },
             models::{list::GetListSvc, preview::PreviewSvc},
             uploads::{
                 dates::ListUploadDatesSvc, list::ListUploadsSvc, presign::PresignUploadSvc,
@@ -72,6 +75,7 @@ pub fn router() -> Router<AppState> {
         .route(&R::ComputeList.to_string(), post(compute_list))
         .route(&R::ComputeSpawn.to_string(), post(compute_spawn))
         .route(&R::ComputeControl.to_string(), post(compute_control))
+        .route(&R::ComputeDashInit.to_string(), post(compute_dash_init))
         .route(&R::CommandList.to_string(), post(command_list))
         .route(&R::CommandDelete.to_string(), post(command_delete))
         .route(&R::TemplateList.to_string(), post(template_list))
@@ -384,6 +388,25 @@ async fn worker_token(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Pa
             &ctx,
             p.try_into()?,
             TimestampMS::now(),
+        )
+        .exec()
+        .await,
+    )
+}
+
+async fn compute_dash_init(
+    State(app): State<AppState>,
+    Ctx(ctx): Ctx,
+    Payload(p): Payload,
+) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(
+        InitDashSvc::new(
+            app.repos.as_ref(),
+            &clients,
+            &ctx,
+            p.try_into()?,
+            Timestamp::now(),
         )
         .exec()
         .await,

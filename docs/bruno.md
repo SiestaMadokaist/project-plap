@@ -7,7 +7,7 @@
 | `public/` | `challenge`, `login`, `health` (no auth) |
 | `models/` | `list`, `preview`, `user-models`, `workflows`, `workflow-meta` |
 | `agents/` | `cp-model`, `list`, `delete`, `push-queue`, `push-call` |
-| `compute/` | `list`, `spawn`, `control` |
+| `compute/` | `list`, `spawn`, `control`, `dash-init` (owner only) |
 | `hq/` | `presign`, `presign-attributed`, `worker-token` (owner only), `list-uploads`, `list-upload-dates` |
 | `story/` | `themes`, `list`, `create`, `read`, `delete` |
 
@@ -53,3 +53,8 @@ Notes:
 - **The token:** `environments/local.yml` is tracked by git, so don't commit a real token there. Mark `token` as a secret in Bruno's environment editor, or keep the filled-in file out of git.
 - **Stage:** the API's `STAGE` decides which tables it uses (`<stage>-users`, ...). The local tables are created as `development-*`, so `envs/.env.api.localhost` needs `STAGE=development` and `AWS_ENDPOINT_URL_DYNAMODB=http://localhost:40000`.
 
+## dash
+
+`bruno/dash` is a second collection, for dash's own API. Pick the `packet` environment and put your dash API key in the
+secret `apiKey`. Create, terminate, stop and start have not been tried: create costs money, and terminate and stop act on
+`destroyId`, which stays empty until you mean it.
