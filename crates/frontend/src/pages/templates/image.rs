@@ -111,6 +111,21 @@ impl Doc {
         }
     }
 
+    /// What scene `key`'s first image shows: the file picked here, else the stored one.
+    pub(super) fn first_image(&self, key: usize) -> Option<String> {
+        let picked = self
+            .images
+            .get(&(key, Frame::First))
+            .and_then(|image| image.preview.clone());
+        picked.or_else(|| match &self.scene(key)?.args {
+            InferenceArgs::LTX(i2v) => Frame::First
+                .url(i2v)
+                .map(|url| url.0.clone())
+                .filter(|url| !url.is_empty()),
+            _ => None,
+        })
+    }
+
     pub(super) fn is_uploading(&self, key: usize) -> bool {
         [Frame::First, Frame::Last]
             .iter()

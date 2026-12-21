@@ -365,7 +365,7 @@ pub(super) fn GenerateButton(
 
     view! {
         <button
-            class="ghost-btn"
+            class="primary-btn"
             title="Ctrl+Enter"
             disabled=move || sending() || refining()
             on:click=move |_| on_generate.run(())

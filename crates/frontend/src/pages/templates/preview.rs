@@ -69,6 +69,31 @@ pub(super) fn DraftPreview(
     }
 }
 
+/// The result as a small picture in the scene list. Retried like the large one,
+/// without saying anything about it.
+#[component]
+pub(super) fn Thumb(url: String) -> impl IntoView {
+    let attempt = RwSignal::new(0_u32);
+    let on_error = move |_| {
+        if let Some(seconds) = WAITS.get(attempt.get_untracked() as usize) {
+            set_timeout(
+                move || {
+                    attempt.try_update(|n| *n += 1);
+                },
+                Duration::from_secs(*seconds),
+            );
+        }
+    };
+    view! {
+        <img
+            src=move || attempt_url(&url, attempt.get())
+            alt=""
+            draggable="false"
+            on:error=on_error
+        />
+    }
+}
+
 #[component]
 fn RetryingImage(
     url: String,

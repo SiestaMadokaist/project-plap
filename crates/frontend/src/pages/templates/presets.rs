@@ -497,8 +497,10 @@ pub(super) fn PresetPanel(presets: Presets, user_models: UserModels) -> impl Int
     };
 
     view! {
-        <details class="preset-panel">
-            <summary class="tpl-subtitle">"Presets"</summary>
+        <div class="preset-panel">
+            <p class="muted">
+                "Saved sets of params and LoRA changes. Put one on scenes from the Scenes tab."
+            </p>
             <div class="preset-body">
                 {move || presets.error.get().map(|e| view! { <p class="auth-error">{e}</p> })}
                 {move || presets.note.get().map(|n| view! { <p class="muted">{n}</p> })}
@@ -528,7 +530,7 @@ pub(super) fn PresetPanel(presets: Presets, user_models: UserModels) -> impl Int
                 </datalist>
                 {move || form.get().map(|f| view! { <PresetEditor form=f old presets files /> })}
             </div>
-        </details>
+        </div>
     }
 }
 
