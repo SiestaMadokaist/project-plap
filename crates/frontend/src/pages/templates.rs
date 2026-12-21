@@ -183,6 +183,9 @@ struct Doc {
     meta: Option<WorkflowMeta>,
     /// who new drafts are made by
     author: Username,
+    /// how many times a preset was put on scenes. It writes their params past the scene
+    /// editors, which then have to read them again
+    presets_applied: u32,
 }
 
 impl Doc {
@@ -206,6 +209,7 @@ impl Doc {
             generations: HashMap::new(),
             meta: None,
             author,
+            presets_applied: 0,
         }
     }
 
@@ -733,17 +737,33 @@ fn SceneRow(
             .is_some_and(|draft| matches!(draft.args, InferenceArgs::LTX(_)))
     });
     let refining = Memo::new(move |_| doc.with(|d| d.refining.contains_key(&scene)));
-    let rows = RwSignal::new(doc.with_untracked(|d| {
-        d.scene(scene)
-            .map(|draft| to_rows(&draft.raw.params))
-            .unwrap_or_default()
-    }));
     // a row for every variable the template uses, so the ones taking the
     // storyline's value show it. Only the editor changes: nothing is stored until an edit.
-    let used = doc.with_untracked(|d| d.scene(scene)?.raw.varnames().ok());
-    if let Some(used) = used {
-        rows.update(|r| sync_rows(r, &used));
-    }
+    let stored_rows = move || {
+        doc.with_untracked(|d| {
+            let Some(draft) = d.scene(scene) else {
+                return Vec::new();
+            };
+            let mut rows = to_rows(&draft.raw.params);
+            if let Ok(used) = draft.raw.varnames() {
+                sync_rows(&mut rows, &used);
+            }
+            rows
+        })
+    };
+    // the editor's own copy of the params, which every edit writes back
+    let rows = RwSignal::new(stored_rows());
+    // so it is read again when a preset writes them, or the next edit (or Generate)
+    // would put the old ones back
+    let applied = Memo::new(move |_| doc.with(|d| d.presets_applied));
+    let applied_before = applied.get_untracked();
+    Effect::new(move |seen: Option<u32>| {
+        let now = applied.get();
+        if now != seen.unwrap_or(applied_before) {
+            rows.set(stored_rows());
+        }
+        now
+    });
     let inherited = Memo::new(move |_| doc.with(|d| d.storyline.params.clone()));
 
     let number = move || doc.with(|d| d.position(scene).map(|i| i + 1));

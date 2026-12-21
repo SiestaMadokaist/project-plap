@@ -339,6 +339,7 @@ impl Doc {
                     ),
                 },
             })?;
+        self.presets_applied += 1;
         self.evaluate_all();
         Ok(())
     }
