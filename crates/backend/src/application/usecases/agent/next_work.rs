@@ -102,7 +102,7 @@ impl<R: NextWorkRepos, C: NextWorkClients> UsecaseAPI<NextWorkResponse> for Next
             return Ok(NextWorkResponse {
                 job: Some(TransferJob {
                     action_id: id,
-                    filename: box_filename(&version, &model.name),
+                    filename: box_filename(&model.filename),
                     folder: model.folder,
                     url: model.url,
                     sha256: model.sha256,
@@ -200,7 +200,7 @@ mod tests {
     fn model() -> ResolvedModel {
         ResolvedModel {
             version: InferenceModelId(2),
-            name: "a-b".into(),
+            filename: "a-b.safetensors".into(),
             folder: ModelCategory::Loras,
             url: URL("https://cdn/x".into()),
             sha256: None,
@@ -248,7 +248,7 @@ mod tests {
         });
         let job = exec(Repos(touched(1), commands), resolver).await.unwrap();
         assert_eq!(job.action_id.0, "here");
-        assert_eq!(job.filename, "2_a-b.safetensors");
+        assert_eq!(job.filename, "a-b.safetensors");
     }
 
     #[tokio::test]

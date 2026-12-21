@@ -16,9 +16,9 @@ use crate::commands::{
 #[derive(Clone)]
 pub struct ResolvedModel {
     pub version: InferenceModelId,
-    /// `<model>-<version>`, as `ModelVersionDTO::name` makes it. Civitai's text: not safe as a
-    /// file name until `box_filename` has been over it
-    pub name: String,
+    /// the file's own name on civitai, extension included. Civitai's text: not safe as a file
+    /// name until `box_filename` has been over it
+    pub filename: String,
     pub folder: ModelCategory,
     pub url: URL,
     /// hex, of the whole file. `None` if civitai gives none: the download is then not checked
@@ -65,11 +65,10 @@ pub fn pick_download(commands: &[CommandDomain]) -> Option<(&CommandDomain, &Inf
         .min_by_key(|(command, _)| command.priority)
 }
 
-/// `<version id>_<name>.safetensors`: the name the trusted worker gives the same file
-/// (`CivitaiAPI::abs_path`), so a workflow finds it on both machines.
+/// Civitai's own file name, made safe: no `/`, `\\`, or control character, and not `.` or `..`.
 ///
-/// `name` is civitai's text: no `/`, `\\`, or control character may come through.
-pub fn box_filename(version: &InferenceModelId, name: &str) -> String {
+/// Two versions that name their file the same share it on the box: the later one replaces it.
+pub fn box_filename(name: &str) -> String {
     let name: String = name
         .chars()
         .map(|c| match c {
@@ -78,7 +77,10 @@ pub fn box_filename(version: &InferenceModelId, name: &str) -> String {
             c => c,
         })
         .collect();
-    format!("{version}_{name}.safetensors")
+    match name.as_str() {
+        "" | "." | ".." => "_".into(),
+        _ => name,
+    }
 }
 
 #[cfg(test)]
@@ -139,7 +141,11 @@ mod tests {
 
     #[test]
     fn a_name_cannot_leave_the_folder() {
-        let name = box_filename(&InferenceModelId(7), "../a/b\\c\n-v1");
-        assert_eq!(name, "7_.._a_b_c_-v1.safetensors");
+        assert_eq!(
+            box_filename("../a/b\\c\n.safetensors"),
+            ".._a_b_c_.safetensors"
+        );
+        assert_eq!(box_filename(".."), "_");
+        assert_eq!(box_filename("Nova_V10.safetensors"), "Nova_V10.safetensors");
     }
 }

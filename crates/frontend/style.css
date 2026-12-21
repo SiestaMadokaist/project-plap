@@ -1912,12 +1912,17 @@ body {
   gap: 8px 12px;
 }
 
+/* the width of the preview above it, with how it went underneath */
+.generate-bar .primary-btn {
+  flex: 1;
+}
+
 .generate-bar p {
+  flex-basis: 100%;
   margin: 0;
 }
 
 .key-hint {
-  margin-left: auto;
   font-size: 11px;
 }
 

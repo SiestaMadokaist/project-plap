@@ -57,6 +57,10 @@ pub struct WsDoorbell {
 
 impl WsDoorbell {
     pub fn new(url: Option<URL>, token: JWT) -> Self {
+        match &url {
+            Some(url) => tracing::info!("doorbell: will connect to {}", url.0),
+            None => tracing::info!("doorbell: no PLAP_WS, polling only"),
+        }
         let now = Instant::now();
         Self {
             url,
@@ -135,6 +139,7 @@ impl Doorbell for WsDoorbell {
                         self.retry_at = now + reconnect_delay(1);
                         self.next_ping = now + PING_EVERY;
                         self.last_heard = now;
+                        tracing::info!("doorbell: listening on {}", url.0);
                         return Ring::Connected;
                     }
                     Err(e) => {
@@ -152,6 +157,8 @@ impl Doorbell for WsDoorbell {
                     Some(Ok(message)) if !message.is_close() => {
                         self.last_heard = Instant::now();
                         if let Message::Text(text) = message {
+                            let shown: String = text.chars().take(200).collect();
+                            tracing::info!("doorbell: received {shown}");
                             if let Some(ring) = read_ring(&text) {
                                 return ring;
                             }

@@ -9,7 +9,7 @@ use pkg::macros::trait_clients;
 use crate::{
     application::ports::clients::{
         container::{HasDownloader, HasWorkClient},
-        doorbell::Doorbell,
+        doorbell::{Doorbell, Ring},
         downloader::Downloader,
         work::WorkClient,
     },
@@ -54,27 +54,47 @@ impl<'a, C: WorkQClients, D: Doorbell> WorkQ<'a, C, D> {
     }
 
     pub async fn run(&mut self) -> Stopped {
+        tracing::info!(
+            "work: listening, models in {}, polling every {} s",
+            self.models_dir.display(),
+            self.poll.as_secs()
+        );
+        let mut why = "start";
         loop {
-            if let Some(stopped) = self.drain().await {
+            if let Some(stopped) = self.drain(why).await {
                 return stopped;
             }
-            tokio::select! {
-                _ = self.doorbell.ring() => {}
-                () = tokio::time::sleep(self.poll) => {}
-            }
+            why = tokio::select! {
+                ring = self.doorbell.ring() => match ring {
+                    Ring::Connected => "socket connected",
+                    Ring::Work => "rung",
+                },
+                () = tokio::time::sleep(self.poll) => "poll",
+            };
         }
     }
 
     /// does jobs until there is none, or something has to be waited out
-    async fn drain(&self) -> Option<Stopped> {
+    async fn drain(&self, why: &str) -> Option<Stopped> {
         loop {
             let job = match self.clients.work_client().next().await {
                 Ok(Some(job)) => job,
-                Ok(None) => return None,
+                Ok(None) => {
+                    tracing::info!("work: {why}: nothing to do");
+                    return None;
+                }
                 Err(e) => return refused_or_wait(e),
             };
+            // never the url: it is signed
+            tracing::info!("work: {why}: downloading {}/{}", job.folder, job.filename);
             let error = match self.fetch(&job).await {
-                Ok(downloaded) => downloaded.err().map(|e| e.to_string()),
+                Ok(downloaded) => {
+                    match &downloaded {
+                        Ok(bytes) => tracing::info!("work: {} done, {bytes} bytes", job.filename),
+                        Err(e) => tracing::warn!("work: {} failed: {e}", job.filename),
+                    }
+                    downloaded.err().map(|e| e.to_string())
+                }
                 Err(stopped) => return Some(stopped),
             };
             let payload = FinishWorkPayload {

@@ -23,19 +23,28 @@ fn found(response: reqwest::Response) -> Result<reqwest::Response, DomainError> 
     }
 }
 
-/// the sha256 and size in bytes of the file the download link serves
-fn primary_file(detail: &serde_json::Value) -> (Option<String>, Option<u64>) {
-    let file = detail["files"]
-        .as_array()
-        .and_then(|files| files.iter().find(|f| f["primary"].as_bool() == Some(true)));
-    let Some(file) = file else {
-        return (None, None);
-    };
-    let sha256 = file["hashes"]["SHA256"].as_str().map(str::to_lowercase);
-    let size = file["sizeKB"]
-        .as_f64()
-        .map(|kb| (kb * 1024.0).round() as u64);
-    (sha256, size)
+struct ServedFile {
+    name: String,
+    sha256: Option<String>,
+    /// bytes
+    size: Option<u64>,
+}
+
+/// The file the download link serves: the one marked `primary`, else `files[0]`. `None` if it has
+/// no name.
+fn served_file(detail: &serde_json::Value) -> Option<ServedFile> {
+    let files = detail["files"].as_array()?;
+    let file = files
+        .iter()
+        .find(|f| f["primary"].as_bool() == Some(true))
+        .or_else(|| files.first())?;
+    Some(ServedFile {
+        name: file["name"].as_str()?.to_string(),
+        sha256: file["hashes"]["SHA256"].as_str().map(str::to_lowercase),
+        size: file["sizeKB"]
+            .as_f64()
+            .map(|kb| (kb * 1024.0).round() as u64),
+    })
 }
 
 #[derive(Debug)]
@@ -124,7 +133,8 @@ impl ModelResolver for CivitaiAPI {
             .map_err(reqwest_error)?;
         let detail: serde_json::Value = found(response)?.json().await.map_err(reqwest_error)?;
         // the files are not in `ModelVersionDTO`
-        let (sha256, size) = primary_file(&detail);
+        let file = served_file(&detail)
+            .ok_or_else(|| DomainError::ApiError("civitai names no file for it".into()))?;
         let dto: ModelVersionDTO = serde_json::from_value(detail)?;
 
         let url = self
@@ -153,11 +163,11 @@ impl ModelResolver for CivitaiAPI {
         }
         Ok(ResolvedModel {
             version: *version,
-            name: dto.name(),
+            filename: file.name,
             folder: dto.category(),
             url: URL(response.url().to_string()),
-            sha256,
-            size,
+            sha256: file.sha256,
+            size: file.size,
         })
     }
 }

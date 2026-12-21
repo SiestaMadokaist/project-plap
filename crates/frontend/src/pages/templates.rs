@@ -1042,7 +1042,12 @@ fn SceneRow(
 
             <div class="scene-editor">
                 <div class="scene-column editor-prompt">
-                    <label class="field-label">"Prompt"</label>
+                    <div class="label-row">
+                        <label class="field-label">"Prompt"</label>
+                        <span class="muted key-hint">
+                            "Ctrl+Enter generate · Ctrl+Space refine · Ctrl+S save"
+                        </span>
+                    </div>
                     <textarea
                         class="panel-input tpl-textarea tpl-raw"
                         prop:value=content
@@ -1091,12 +1096,6 @@ fn SceneRow(
                         on:click=on_refined_click
                     ></textarea>
 
-                    <div class="generate-bar">
-                        <GenerateButton doc scene on_generate=Callback::new(move |()| generate()) />
-                        <span class="muted key-hint">
-                            "Ctrl+Enter generate · Ctrl+Space refine · Ctrl+S save"
-                        </span>
-                    </div>
                 </div>
 
                 <div class="scene-column editor-side">
@@ -1113,6 +1112,9 @@ fn SceneRow(
                                 />
                             }
                         })}
+                    <div class="generate-bar">
+                        <GenerateButton doc scene on_generate=Callback::new(move |()| generate()) />
+                    </div>
                     <ArgsInput doc scene user_models />
                     <ParamEditor label="Scene params" rows on_change=on_params inherit=inherited />
                 </div>
