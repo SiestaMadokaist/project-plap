@@ -54,6 +54,10 @@ pub struct ApiEnv {
     pub output_bucket: String,
     pub output_rootdir: StoragePrefix,
 
+    /// the language models' system prompts (infras/storage/prompts.rs)
+    pub prompts_region: ComputeRegion,
+    pub prompts_bucket: String,
+    pub prompts_rootdir: StoragePrefix,
     pub model_region: String,
     pub model_bucket: String,
     pub model_rootdir: StoragePrefix,
@@ -243,6 +247,14 @@ impl ApiEnv {
             template_rootdir: env::var("TEMPLATE_ROOTDIR")
                 .map(StoragePrefix)
                 .expect("TEMPLATE_ROOTDIR must be set"),
+
+            prompts_region: env::var("PROMPTS_REGION")
+                .and_then(ComputeRegion::from_env)
+                .expect("PROMPTS_REGION must be set"),
+            prompts_bucket: env::var("PROMPTS_BUCKET").expect("PROMPTS_BUCKET must be set"),
+            prompts_rootdir: env::var("PROMPTS_ROOTDIR")
+                .map(StoragePrefix)
+                .expect("PROMPTS_ROOTDIR must be set"),
 
             output_region: var_or("OUTPUT_REGION", "ap-southeast-1"),
             output_bucket: env::var("OUTPUT_BUCKET").expect("OUTPUT_BUCKET must be set"),

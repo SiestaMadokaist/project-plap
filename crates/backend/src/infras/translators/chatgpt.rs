@@ -1,4 +1,7 @@
-use crate::application::ports::clients::translator::TranslatorClient;
+use crate::application::ports::clients::{
+    prompts::{PromptName, PromptSource},
+    translator::TranslatorClient,
+};
 use async_openai::{
     config::OpenAIConfig,
     error::OpenAIError,
@@ -7,20 +10,21 @@ use async_openai::{
 };
 use domain::errors::DomainError;
 use tokio::sync::OnceCell;
-const SYSTEM_PROMPT: &str = include_str!("../../../../../prompts/translate.txt");
 
-pub struct ChatGPT {
+pub struct ChatGPT<P> {
     client: Client<OpenAIConfig>,
     model_name: String,
     model_cache: OnceCell<Model>,
+    prompts: P,
 }
 
-impl ChatGPT {
-    pub fn new(c: Client<OpenAIConfig>, model: &str) -> Self {
+impl<P: PromptSource> ChatGPT<P> {
+    pub fn new(c: Client<OpenAIConfig>, model: &str, prompts: P) -> Self {
         ChatGPT {
             client: c,
             model_name: String::from(model),
             model_cache: OnceCell::new(),
+            prompts,
         }
     }
 
@@ -36,13 +40,14 @@ impl ChatGPT {
         Ok(init)
     }
 
-    fn system_prompt(&self) -> ChatCompletionRequestMessage {
-        ChatCompletionRequestMessage::System(SYSTEM_PROMPT.into())
+    async fn system_prompt(&self) -> Result<ChatCompletionRequestMessage, DomainError> {
+        let prompt = self.prompts.prompt(PromptName::Translate).await?;
+        Ok(ChatCompletionRequestMessage::System(prompt.into()))
     }
 
     async fn translate_partial(&self, text: &str) -> Result<String, DomainError> {
         let model = self.model().await?;
-        let system_prompt = self.system_prompt();
+        let system_prompt = self.system_prompt().await?;
         let user_prompt = ChatCompletionRequestMessage::User(text.into());
         let chat = self.client.chat();
         let prompts = vec![system_prompt, user_prompt];
@@ -65,7 +70,7 @@ impl ChatGPT {
 }
 
 const PARTITION_COUNT: usize = 3;
-impl TranslatorClient for ChatGPT {
+impl<P: PromptSource> TranslatorClient for ChatGPT<P> {
     async fn translate(&self, text: &str) -> Result<String, DomainError> {
         let paragraphs = text.split("\n");
         let p_count = paragraphs.clone().count();

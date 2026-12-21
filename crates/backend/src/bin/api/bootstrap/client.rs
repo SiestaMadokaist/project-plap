@@ -31,7 +31,7 @@ use backend::{
         notifications::discord::Discord,
         refiners::ollama::OllamaRefiner,
         ssh::RusshShell,
-        storage::s3::S3Storage,
+        storage::{prompts::StoredPrompts, s3::S3Storage},
     },
 };
 use domain::storyboard::workflow::WorkflowKind;
@@ -45,7 +45,7 @@ struct StaticClients {
     model_storage: S3Storage,
     authorizer: EthAuth,
     worker_tokens: WorkerJwt,
-    refiner: OllamaRefiner,
+    refiner: OllamaRefiner<StoredPrompts<S3Storage>>,
     attribution: HmacAttribution,
     push: ApiGatewayPush,
     compute: PlapEc2,
@@ -123,18 +123,7 @@ impl StaticClients {
                 // uploads signed through this storage are public
                 Some(aws_sdk_s3::types::ObjectCannedAcl::PublicRead),
             ),
-            model_storage: S3Storage::new(
-                config.clone(),
-                env.model_region
-                    .as_str()
-                    .try_into()
-                    .expect("env.model_region must be a valid region"),
-                env.model_bucket.clone(),
-                env.model_rootdir.clone(),
-                "/tmp/".into(),
-                MAX_SIZE,
-                None,
-            ),
+            model_storage: model_storage(env, config),
             authorizer: EthAuth::new(
                 env.auth_secret.clone(),
                 env.auth_privkey.clone(),
@@ -168,6 +157,15 @@ impl StaticClients {
                     .expect("build refiner http client cannot fail"),
                 env.refiner_url.clone(),
                 env.refiner_model.clone(),
+                StoredPrompts::new(S3Storage::new(
+                    config.clone(),
+                    env.prompts_region,
+                    env.prompts_bucket.clone(),
+                    env.prompts_rootdir.clone(),
+                    "/tmp/".into(),
+                    MAX_SIZE,
+                    None,
+                )),
             ),
             // Cost Explorer is only in `BILLING_REGION` (us-east-1, checked when the env is read)
             cost: AwsCostExplorer::new(aws_sdk_costexplorer::Client::new(
@@ -186,6 +184,22 @@ impl StaticClients {
             ),
         }
     }
+}
+
+/// where the models and workflows are
+fn model_storage(env: &ApiEnv, config: &SdkConfig) -> S3Storage {
+    S3Storage::new(
+        config.clone(),
+        env.model_region
+            .as_str()
+            .try_into()
+            .expect("env.model_region must be a valid region"),
+        env.model_bucket.clone(),
+        env.model_rootdir.clone(),
+        "/tmp/".into(),
+        MAX_SIZE,
+        None,
+    )
 }
 
 /// With no civitai set up the host is empty, so every call fails. The api never downloads: the
@@ -309,7 +323,7 @@ impl<A: ClientCtx> HasWorkflowCache for ApiClients<'_, A> {
 }
 
 impl<A: ClientCtx> HasRefiner for ApiClients<'_, A> {
-    type Refiner = OllamaRefiner;
+    type Refiner = OllamaRefiner<StoredPrompts<S3Storage>>;
     fn refiner(&self) -> &Self::Refiner {
         &self.statics.refiner
     }

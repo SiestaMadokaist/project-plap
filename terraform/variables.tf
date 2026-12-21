@@ -93,3 +93,8 @@ variable "output_bucket" {
   description = "Existing S3 bucket for generated files (OUTPUT_BUCKET). Objects are written with a public-read ACL. No default: set it in terraform.tfvars."
   type        = string
 }
+
+variable "prompts_bucket" {
+  description = "Existing S3 bucket with the language models' system prompts under prompts/ (PROMPTS_BUCKET). No default: set it in terraform.tfvars."
+  type        = string
+}

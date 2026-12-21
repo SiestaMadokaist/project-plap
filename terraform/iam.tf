@@ -119,6 +119,13 @@ resource "aws_iam_role_policy" "api" {
         ]
       },
       {
+        # The refiner's system prompts (infras/storage/prompts.rs): PROMPTS_BUCKET / PROMPTS_ROOTDIR
+        Sid      = "PromptRead"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject"]
+        Resource = ["arn:aws:s3:::${var.prompts_bucket}/prompts/*"]
+      },
+      {
         # BillSvc (usecases/billing/bill.rs): the account's costs for the owner's dashboard.
         # Cost Explorer has no resource-level permissions, hence "*"; every call is charged, which is
         # why the usecase keeps the answer a day (cost-ec2.json) and only asks again when it is old.
@@ -253,6 +260,13 @@ resource "aws_iam_role_policy" "cron" {
         Effect   = "Allow"
         Action   = ["dynamodb:PutItem", "dynamodb:Query"]
         Resource = ["arn:aws:dynamodb:${var.region}:${local.account_id}:table/${var.stage}-translations"]
+      },
+      {
+        # ChatGPT's system prompt (infras/storage/prompts.rs): PROMPTS_BUCKET / PROMPTS_ROOTDIR
+        Sid      = "PromptRead"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject"]
+        Resource = ["arn:aws:s3:::${var.prompts_bucket}/prompts/*"]
       },
       {
         # translations/run.rs -> output_storage.write() (run.rs:114). TL_BUCKET in .env.production.

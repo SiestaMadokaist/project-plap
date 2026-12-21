@@ -9,8 +9,11 @@ use backend::{
         usecases::translations::traits::ClientCtx,
     },
     infras::{
-        http::internal_builder, notifications::discord::Discord, raws::syosetu::Syosetu,
-        storage::s3::S3Storage, translators::chatgpt::ChatGPT,
+        http::internal_builder,
+        notifications::discord::Discord,
+        raws::syosetu::Syosetu,
+        storage::{prompts::StoredPrompts, s3::S3Storage},
+        translators::chatgpt::ChatGPT,
     },
 };
 use domain::ctx;
@@ -20,7 +23,7 @@ use crate::env::CronEnv;
 
 struct StaticClients {
     output_storage: S3Storage,
-    translator: ChatGPT,
+    translator: ChatGPT<StoredPrompts<S3Storage>>,
 }
 pub struct CronClients<'a, C: ClientCtx> {
     ctx: &'a C,
@@ -36,8 +39,18 @@ impl<'a> CronClients<'a, ()> {
 
     pub fn new(env: &'a CronEnv, config: &'a SdkConfig) -> Self {
         let openai = OpenAIClient::<OpenAIConfig>::new();
+        // private, unlike the translations: only read from
+        let prompts = StoredPrompts::new(S3Storage::new(
+            config.clone(),
+            env.prompts_region,
+            env.prompts_bucket.clone(),
+            env.prompts_rootdir.clone(),
+            "/tmp/".into(),
+            env.max_data_transfer,
+            None,
+        ));
         let static_clients: StaticClients = StaticClients {
-            translator: ChatGPT::new(openai, &env.openai_model),
+            translator: ChatGPT::new(openai, &env.openai_model, prompts),
             output_storage: S3Storage::new(
                 config.clone(),
                 env.tl_region
@@ -70,7 +83,7 @@ impl<'a> CronClients<'a, ()> {
 }
 
 impl<'a, C: ClientCtx> HasTranslator for CronClients<'a, C> {
-    type Translator = ChatGPT;
+    type Translator = ChatGPT<StoredPrompts<S3Storage>>;
     fn translator(&self) -> &Self::Translator {
         &self.static_clients.translator
     }
