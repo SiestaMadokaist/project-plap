@@ -53,3 +53,8 @@ pub trait HasWorker {
     type Worker: crate::application::ports::repository::worker::WorkerRepository;
     fn worker(&self) -> &Self::Worker;
 }
+
+pub trait HasWorkerRoom {
+    type WorkerRoom: crate::application::ports::repository::worker_room::WorkerRoomRepository;
+    fn worker_room(&self) -> &Self::WorkerRoom;
+}

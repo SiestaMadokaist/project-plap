@@ -1,11 +1,12 @@
 use aws_sdk_dynamodb::{types::AttributeValue, Client};
-use domain::ws::{ConnectionId, WsConnection};
+use domain::ws::{ConnectionId, WorkerConnection, WsConnection};
 use pkg::{auth::claims::Username, types::time::Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_dynamo::{from_item, to_item};
 
 use crate::application::ports::repository::{
     error::RepositoryError,
+    worker_room::WorkerRoomRepository,
     ws_connection::{WsConnectionError, WsConnectionRepository},
 };
 
@@ -85,6 +86,17 @@ impl WsConnectionRepository for DDBWsConnectionRepository {
                 })
             })
             .collect()
+    }
+}
+
+/// `username` holds `WORKER_ROOM`, so it must be read as text, not as a `Username`.
+impl WorkerRoomRepository for DDBWsConnectionRepository {
+    async fn join(&self, _connection: &WorkerConnection) -> Result<(), WsConnectionError> {
+        todo!("ws: put the connection with username = WORKER_ROOM")
+    }
+
+    async fn members(&self) -> Result<Vec<WorkerConnection>, WsConnectionError> {
+        todo!("ws: query the username index for WORKER_ROOM")
     }
 }
 

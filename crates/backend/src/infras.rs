@@ -4,6 +4,7 @@ pub mod civitai;
 pub mod cost_explorer;
 pub mod dash;
 pub mod diffusions;
+pub mod downloader;
 pub mod ec2;
 pub mod http;
 pub(crate) mod http_error;

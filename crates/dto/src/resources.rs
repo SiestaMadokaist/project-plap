@@ -13,6 +13,7 @@ pub mod refiner;
 pub mod templates;
 pub mod translations;
 pub mod uploads;
+pub mod work;
 pub mod workers;
 pub mod workflows;
 pub mod ws;

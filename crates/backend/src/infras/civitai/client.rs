@@ -2,8 +2,10 @@
 use std::path::Path;
 use std::path::PathBuf;
 
-use crate::application::ports::clients::inference_model_provider::InferenceModelProvider;
-use domain::storage::StoragePrefix;
+use crate::application::ports::clients::{
+    inference_model_provider::InferenceModelProvider, model_resolver::ModelResolver,
+};
+use domain::{commands::transfer::ResolvedModel, errors::DomainError, storage::StoragePrefix};
 use pkg::{
     civitai::{self, dto::model_version::ModelVersionDTO, typing},
     id::InferenceModelId,
@@ -78,5 +80,11 @@ impl InferenceModelProvider for CivitaiAPI {
             file.write_all(&chunk).await?;
         }
         Ok(())
+    }
+}
+
+impl ModelResolver for CivitaiAPI {
+    async fn resolve(&self, _version: &InferenceModelId) -> Result<ResolvedModel, DomainError> {
+        todo!("civitai: get_detail, the redirect url, sha256 and size from its files")
     }
 }

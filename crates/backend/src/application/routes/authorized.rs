@@ -38,6 +38,12 @@ pub enum AuthorizedRoute {
     /// a worker route: the worker's own file
     #[serde(rename = "/hq/upload/presign/worker")]
     HQUploadPresignWorker,
+    /// a worker route: the next job for this worker
+    #[serde(rename = "/hq/work/next")]
+    HQWorkNext,
+    /// a worker route: how a job ended
+    #[serde(rename = "/hq/work/finish")]
+    HQWorkFinish,
     /// owner only: set up a rented dash machine as a worker
     #[serde(rename = "/hq/compute/dash/init")]
     ComputeDashInit,

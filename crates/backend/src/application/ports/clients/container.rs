@@ -134,3 +134,18 @@ pub trait HasRemoteShell {
 pub trait HasDashBootstrap {
     fn dash_bootstrap(&self) -> &domain::worker::startup::DashBootstrap;
 }
+
+pub trait HasModelResolver {
+    type Resolver: crate::application::ports::clients::model_resolver::ModelResolver;
+    fn model_resolver(&self) -> &Self::Resolver;
+}
+
+pub trait HasWorkClient {
+    type Work: crate::application::ports::clients::work::WorkClient;
+    fn work_client(&self) -> &Self::Work;
+}
+
+pub trait HasDownloader {
+    type Downloader: crate::application::ports::clients::downloader::Downloader;
+    fn downloader(&self) -> &Self::Downloader;
+}
