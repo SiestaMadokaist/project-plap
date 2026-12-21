@@ -15,5 +15,6 @@ pub mod push;
 pub mod raws;
 pub mod refiners;
 pub mod repos;
+pub mod ssh;
 pub mod storage;
 pub mod translators;

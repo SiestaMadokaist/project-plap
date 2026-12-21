@@ -16,7 +16,9 @@ pub struct DashHttp {
 }
 
 impl DashHttp {
-    pub fn new(_client: reqwest::Client, _base: URL) -> Self {
+    /// `api_key` is sent as `Authorization: Bearer`. It can read every machine's password: never
+    /// logged.
+    pub fn new(_client: reqwest::Client, _base: URL, _api_key: String) -> Self {
         todo!("dash: keep the client and the origin; add the credentials dash asks for")
     }
 }

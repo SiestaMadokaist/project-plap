@@ -1,6 +1,7 @@
 pub mod billing;
 pub mod commands;
 pub mod computes;
+pub mod dash;
 pub mod health;
 pub mod inference;
 pub mod list;
@@ -9,7 +10,6 @@ pub mod models;
 pub mod presets;
 pub mod reaper;
 pub mod refiner;
-pub mod startup;
 pub mod templates;
 pub mod translations;
 pub mod uploads;

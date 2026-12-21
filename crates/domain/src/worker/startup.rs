@@ -1,86 +1,101 @@
-//! What it takes to start a worker's machine from a signed ticket (`StartupSvc`): the pure
+//! What it takes to set up a dash machine that is already rented (`InitDashSvc`): the pure
 //! decisions, so the usecase only has to do the I/O in order.
 
-use pkg::types::time::{Second, Timestamp};
-use serde::Deserialize;
+use pkg::{
+    auth::claims::{WorkerId, JWT},
+    types::{
+        strings::URL,
+        time::{Second, Timestamp},
+    },
+};
+use serde::{Deserialize, Serialize};
 
 use crate::{
     errors::DomainError,
-    worker::{Platform, Worker, WorkerInstanceId, WorkerStatus},
+    worker::{Worker, WorkerInstanceId},
 };
-
-/// How far from now a ticket's `iat` may be, either way (our clock and the signer's differ a
-/// little). A ticket is on its way for the length of an ssh login, so this is short on purpose:
-/// it is the whole window in which a captured ticket can be used again. Seconds.
-pub const TICKET_WINDOW: Second = Second(60);
 
 /// Where, in the model storage (private), the list of what a dash machine downloads is. Not a
 /// secret and not personal: what is in the bucket is.
 pub const MANIFEST_PATH: &str = "comfyui/setup/dash/manifest.json";
 
-/// `|now - iat| <= TICKET_WINDOW`. A ticket from the future (beyond the window) is stale too.
-pub fn ticket_is_fresh(iat: Timestamp, now: Timestamp) -> bool {
-    now.0
-        .checked_sub(iat.0)
-        .is_some_and(|d| d.unsigned_abs() <= TICKET_WINDOW.0 as u64)
+/// Which slot a machine is set up in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InitSlot {
+    /// the machine already holds this one (`Starting` or `Active`, `instance_id` its own): set it up
+    /// again at the **same** generation
+    Held(WorkerId),
+    /// it holds none: claim this one (`Terminated`) for it
+    Free(WorkerId),
 }
 
-/// What a ticket does to the slot it names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StartupStep {
-    /// the slot is free: take it for the machine (`Terminated -> Starting`, `generation + 1`,
-    /// `instance_id` set)
-    Claim,
-    /// the slot is held, and by this machine (`Starting` or `Active`, `instance_id` its own): the
-    /// first attempt failed half-way, or the response was lost. Give it a token for the *same*
-    /// generation; never bump it.
-    Reissue,
+/// From the dash slots: the one `instance` holds, else any `Terminated` one (a slot that still names
+/// a machine but was freed is free). `None` when every slot is another machine's: the limit on how
+/// many run at once. Rows of other platforms are never picked. One machine, one slot.
+#[allow(unused_variables)] // skeleton
+pub fn init_slot(slots: &[Worker], instance: &WorkerInstanceId) -> Option<InitSlot> {
+    todo!("dash init: the slot this machine holds, else a free dash one")
 }
 
-/// Decides from the slot the ticket names, and the other dash slots. Refused (`NotAllowed`, one
-/// message for all of them):
-/// - a platform that is not `Dash` (EC2 gets its token in its user-data, `Local`'s is made by hand);
-/// - a held slot that is another machine's, or that names none: it is not this ticket's to open;
-/// - a free slot, for a machine that **already holds another slot**: one machine, one slot. (The
-///   machine is named in the ticket, so a second slot for it can only be a mistake, and it would
-///   be judged by the reaper on its own, idle, activity.)
+/// The scripts' profiles (`profiles/<name>.profile`). An enum, so that nothing a caller sends ever
+/// becomes part of a shell command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DashProfile {
+    #[serde(rename = "h3-rtx6000")]
+    H3Rtx6000,
+    #[serde(rename = "h3-h200")]
+    H3H200,
+    #[serde(rename = "anima-4090")]
+    Anima4090,
+}
+
+/// The api's own settings for setting a machine up (`START_SH_URL`, `PLAP_API_BASE`). Never from a
+/// request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DashBootstrap {
+    /// where the public `start.sh` is
+    pub start_sh_url: URL,
+    /// the api the machine's worker calls
+    pub api_base: URL,
+}
+
+/// The one command run on the machine. It must:
+/// - download `start.sh`, then run it with `PLAP_API_BASE` and the profile's name;
+/// - hand it this command's **stdin** (a `MachineStart` as JSON): a background job of a
+///   non-interactive shell gets `/dev/null` unless it is redirected;
+/// - run it under `nohup` with its output in a log, and **return at once**: the request that runs
+///   this has well under 30 s, and the install takes far longer;
+/// - fail if the download fails.
 ///
-/// `others` is only read for a free slot; the caller can leave it empty for a held one.
-pub fn startup_step(
-    slot: &Worker,
-    others: &[Worker],
-    instance: &WorkerInstanceId,
-) -> Result<StartupStep, DomainError> {
-    let refused = || DomainError::NotAllowed("startup".into());
-    if slot.platform != Platform::Dash {
-        return Err(refused());
-    }
-    match slot.status {
-        WorkerStatus::Starting | WorkerStatus::Active => {
-            if slot.instance_id.as_ref() == Some(instance) {
-                Ok(StartupStep::Reissue)
-            } else {
-                Err(refused())
-            }
-        }
-        WorkerStatus::Terminated => {
-            let held_elsewhere = others.iter().any(|w| {
-                w.id != slot.id
-                    && w.platform == Platform::Dash
-                    && w.status != WorkerStatus::Terminated
-                    && w.instance_id.as_ref() == Some(instance)
-            });
-            if held_elsewhere {
-                Err(refused())
-            } else {
-                Ok(StartupStep::Claim)
-            }
-        }
-    }
+/// The token is never part of the command (`ps` shows those).
+#[allow(unused_variables)] // skeleton
+pub fn start_command(bootstrap: &DashBootstrap, profile: DashProfile) -> String {
+    todo!("dash init: curl start.sh, nohup it with stdin passed on, return")
 }
 
-/// What a dash instance id may look like: 1 to 64 of letters, digits, `-`, `_`, `.`. It is signed
-/// into the ticket and written to a row, so it is held to the plainest shape.
+/// One file the machine downloads, from a presigned url of the private bucket.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartupFile {
+    /// where the machine saves it, relative to its own folder; never absolute, never with `..`
+    pub path: String,
+    pub url: String,
+    pub sha256: Option<String>,
+}
+
+/// What `start.sh` reads on stdin.
+///
+/// **It holds a token: no `Debug`** (`JWT` prints in full), so it can't reach a log by accident.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct MachineStart {
+    /// the worker's token, for its slot and generation; `worker-external` takes it as `WORKER_TOKEN`
+    pub token: JWT,
+    /// when the token stops working, unix seconds: the machine's end of life
+    pub expires_at: Timestamp,
+    pub files: Vec<StartupFile>,
+}
+
+/// What a dash instance id may look like: 1 to 64 of letters, digits, `-`, `_`, `.`. It is written
+/// to a row and names a file, so it is held to the plainest shape.
 pub fn is_plain_instance_id(id: &WorkerInstanceId) -> bool {
     (1..=64).contains(&id.0.len())
         && id
@@ -171,6 +186,7 @@ mod tests {
     use pkg::{auth::claims::WorkerId, types::unit::Generation};
 
     use super::*;
+    use crate::worker::{Platform, WorkerStatus};
 
     fn worker(platform: Platform, status: WorkerStatus, spawned_at: i64) -> Worker {
         Worker {
@@ -188,109 +204,33 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_ticket_is_fresh_within_the_window_either_way_and_not_past_it() {
-        let now = Timestamp(1_000);
-        assert!(ticket_is_fresh(Timestamp(1_000), now));
-        assert!(ticket_is_fresh(Timestamp(940), now));
-        assert!(ticket_is_fresh(Timestamp(1_060), now));
-        assert!(!ticket_is_fresh(Timestamp(939), now));
-        assert!(!ticket_is_fresh(Timestamp(1_061), now));
-        assert!(!ticket_is_fresh(Timestamp(i64::MIN), now));
-        assert!(!ticket_is_fresh(Timestamp(i64::MAX), Timestamp(i64::MIN)));
-    }
-
-    fn held(
-        id: &str,
-        instance: Option<&str>,
-        status: WorkerStatus,
-        spawned: i64,
-        g: u64,
-    ) -> Worker {
-        let mut w = worker(Platform::Dash, status, spawned);
-        w.id = WorkerId(id.into());
-        w.generation = Generation(g);
-        w.instance_id = instance.map(|i| WorkerInstanceId(i.into()));
-        w
-    }
-
     fn id(i: &str) -> WorkerInstanceId {
         WorkerInstanceId(i.into())
     }
 
-    fn step(slot: &Worker, others: &[Worker], instance: &str) -> Result<StartupStep, DomainError> {
-        startup_step(slot, others, &id(instance))
-    }
-
     #[test]
-    fn a_free_slot_is_claimed() {
-        let slot = held("dash1", None, WorkerStatus::Terminated, 0, 1);
-        let others = [held("dash2", Some("i-other"), WorkerStatus::Active, 0, 1)];
-        assert!(matches!(
-            step(&slot, &others, "i-abc"),
-            Ok(StartupStep::Claim)
-        ));
-        assert!(matches!(step(&slot, &[], "i-abc"), Ok(StartupStep::Claim)));
-    }
-
-    #[test]
-    fn a_slot_that_still_names_a_machine_but_was_freed_is_free() {
-        let slot = held("dash1", Some("i-old"), WorkerStatus::Terminated, 0, 2);
-        assert!(matches!(step(&slot, &[], "i-abc"), Ok(StartupStep::Claim)));
-        assert!(matches!(step(&slot, &[], "i-old"), Ok(StartupStep::Claim)));
-    }
-
-    #[test]
-    fn a_held_slot_is_reissued_to_its_own_machine_whether_starting_or_active() {
-        for status in [WorkerStatus::Starting, WorkerStatus::Active] {
-            let slot = held("dash1", Some("i-abc"), status, 0, 4);
-            assert!(matches!(
-                step(&slot, &[], "i-abc"),
-                Ok(StartupStep::Reissue)
-            ));
-        }
-    }
-
-    #[test]
-    fn a_held_slot_is_refused_to_any_other_machine_and_to_one_it_names_none_of() {
-        for status in [WorkerStatus::Starting, WorkerStatus::Active] {
-            let other = held("dash1", Some("i-other"), status, 0, 4);
-            assert!(step(&other, &[], "i-abc").is_err());
-            let none = held("dash1", None, status, 0, 4);
-            assert!(step(&none, &[], "i-abc").is_err());
-        }
-    }
-
-    #[test]
-    fn a_machine_that_holds_another_slot_is_not_given_a_second() {
-        let slot = held("dash2", None, WorkerStatus::Terminated, 0, 1);
-        for status in [WorkerStatus::Starting, WorkerStatus::Active] {
-            let others = [held("dash1", Some("i-abc"), status, 0, 4)];
-            assert!(step(&slot, &others, "i-abc").is_err());
-        }
-        // a freed one that names it does not count, nor does another machine's
-        let others = [
-            held("dash1", Some("i-abc"), WorkerStatus::Terminated, 0, 4),
-            held("dash3", Some("i-other"), WorkerStatus::Active, 0, 4),
+    #[ignore = "dash init: not implemented yet (todo!), see todos/feats/dash-startup.md"]
+    fn a_machine_gets_the_slot_it_holds_before_a_free_one() {
+        let held = |id: &str, status, instance: Option<&str>| Worker {
+            id: WorkerId(id.into()),
+            instance_id: instance.map(|i| WorkerInstanceId(i.into())),
+            ..worker(Platform::Dash, status, 0)
+        };
+        let slots = [
+            held("dash1", WorkerStatus::Terminated, Some("i-abc")),
+            held("dash2", WorkerStatus::Active, Some("i-abc")),
         ];
-        assert!(matches!(
-            step(&slot, &others, "i-abc"),
-            Ok(StartupStep::Claim)
-        ));
-        // the slot itself in the list is not "another"
-        assert!(matches!(
-            step(&slot, std::slice::from_ref(&slot), "i-abc"),
-            Ok(StartupStep::Claim)
-        ));
-    }
-
-    #[test]
-    fn only_a_dash_slot_can_be_started_this_way() {
-        for platform in [Platform::Ec2, Platform::Local] {
-            let mut slot = held("x", None, WorkerStatus::Terminated, 0, 1);
-            slot.platform = platform;
-            assert!(step(&slot, &[], "i-abc").is_err(), "{platform:?}");
-        }
+        let mine = WorkerInstanceId("i-abc".into());
+        let other = WorkerInstanceId("i-def".into());
+        assert_eq!(
+            init_slot(&slots, &mine),
+            Some(InitSlot::Held(WorkerId("dash2".into())))
+        );
+        assert_eq!(
+            init_slot(&slots, &other),
+            Some(InitSlot::Free(WorkerId("dash1".into())))
+        );
+        assert_eq!(init_slot(&slots[1..], &other), None);
     }
 
     #[test]

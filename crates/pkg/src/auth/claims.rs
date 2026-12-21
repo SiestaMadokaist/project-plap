@@ -72,7 +72,6 @@ pub struct AuthClaims {
 crate::macros::id_type!(WorkerId);
 
 // A machine, in the words of the platform it runs on: an EC2 instance id, a dash instance id.
-// Here and not in `domain` because a startup ticket is signed over it (`auth::startup`).
 crate::macros::id_type!(WorkerInstanceId);
 
 /// What a worker's token says. A different type from `AuthClaims` on purpose, so that neither

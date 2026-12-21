@@ -23,10 +23,6 @@ path = "src/bin/worker_trusted/main.rs"
 name = "worker-external"
 path = "src/bin/worker_external/main.rs"
 
-[[bin]]
-name = "startup"
-path = "src/bin/startup/main.rs"
-
 [features]
 datatransfer = []
 future = []
@@ -71,7 +67,7 @@ axum = { version = "0.8", features = ["macros"] }
 tower-http = { version = "0.6", features = ["cors"] }
 uuid = { version = "1", features = ["v4", "v5", "rng-getrandom"] }
 aws-sdk-costexplorer = "1"
-
+russh = { version = "0.66", default-features = false, features = ["ring", "key-ecdsa", "key-rsa", "kex-ecdh", "cipher-aes-gcm", "cipher-aes-ctr"] }
 
 [dev-dependencies]
 rstest = "0.23"

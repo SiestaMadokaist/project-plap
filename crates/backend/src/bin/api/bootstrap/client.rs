@@ -9,8 +9,7 @@ use backend::{
             container::{
                 HasAttributionSigner, HasAuthValidator, HasCompute, HasCostClient, HasDiffusion,
                 HasGpuPreset, HasModelStorage, HasNotification, HasOutputStorage, HasPush,
-                HasRateClient, HasRefiner, HasStartupTicketVerifier, HasWorkerTokenIssuer,
-                HasWorkerTokenValidator,
+                HasRateClient, HasRefiner, HasWorkerTokenIssuer, HasWorkerTokenValidator,
             },
             diffusions::DiffusionClient,
         },
@@ -21,7 +20,7 @@ use backend::{
     },
     infras::{
         attribution::HmacAttribution,
-        authorizer::{client::EthAuth, startup::EthTicketVerifier, worker_token::WorkerJwt},
+        authorizer::{client::EthAuth, worker_token::WorkerJwt},
         cost_explorer::AwsCostExplorer,
         diffusions::comfyui::ComfyUI,
         http::internal_builder,
@@ -42,7 +41,6 @@ struct StaticClients {
     model_storage: S3Storage,
     authorizer: EthAuth,
     worker_tokens: WorkerJwt,
-    ticket_verifier: EthTicketVerifier,
     refiner: OllamaRefiner,
     attribution: HmacAttribution,
     push: ApiGatewayPush,
@@ -115,7 +113,6 @@ impl StaticClients {
             .expect("AUTH_PRIVKEY must be a valid secp256k1 scalar"),
             // same secret as the sessions: the two kinds of token stay apart by their claims
             worker_tokens: WorkerJwt::new(env.auth_secret.clone()),
-            ticket_verifier: EthTicketVerifier,
             attribution: HmacAttribution::new(&env.user_salt).expect("USER_SALT is not usable"),
             push: ApiGatewayPush::new(config, env.ws_management_endpoint.as_ref()),
             compute: match &env.ec2 {
@@ -293,13 +290,6 @@ impl<A: ClientCtx> HasWorkerTokenIssuer for ApiClients<'_, A> {
     type Issuer = WorkerJwt;
     fn worker_token_issuer(&self) -> &Self::Issuer {
         &self.statics.worker_tokens
-    }
-}
-
-impl<A: ClientCtx> HasStartupTicketVerifier for ApiClients<'_, A> {
-    type TicketVerifier = EthTicketVerifier;
-    fn startup_ticket_verifier(&self) -> &Self::TicketVerifier {
-        &self.statics.ticket_verifier
     }
 }
 

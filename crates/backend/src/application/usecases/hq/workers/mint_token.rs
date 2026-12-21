@@ -32,7 +32,7 @@ trait_clients!(MintWorkerTokenClients, HasWorkerTokenIssuer);
 ///    worker's token (it has no `auth`).
 /// 2. `worker().get(payload.name)`. No such slot is `NotFound`.
 /// 3. **Only `Local`**: any other platform is `NotAllowed`. A spawned machine's token comes from
-///    its claim (spawn or startup), and one made here would skip it.
+///    its claim (spawn or dash init), and one made here would skip it.
 /// 4. `worker_token_issuer().issue(name, generation, LOCAL_TOKEN_LIFETIME)`;
 ///    `expires_at = now + LOCAL_TOKEN_LIFETIME`.
 ///

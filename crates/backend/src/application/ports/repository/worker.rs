@@ -29,7 +29,7 @@ pub trait WorkerRepository {
 
     /// Takes **this** slot, as `claim` takes one: `Terminated` becomes `Starting`, `generation`
     /// becomes `next()`, and `status_since`, `spawned_at` and `last_activity` are `now`; and
-    /// records `instance` on it (`instance_id`), the machine a startup ticket was made for. For a
+    /// records `instance` on it (`instance_id`), the machine it is set up on. For a
     /// ticket, which names its slot (a spawn does not: it takes whichever is free). Two calls for
     /// one slot meet on one row: the write is conditional on the status and the generation it read,
     /// so only one of them wins.

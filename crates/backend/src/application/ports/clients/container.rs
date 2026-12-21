@@ -120,8 +120,17 @@ pub trait HasAuthValidator {
     fn authorizer(&self) -> &Self::Auth;
 }
 
-/// what a startup ticket's signer is recovered with
-pub trait HasStartupTicketVerifier {
-    type TicketVerifier: crate::application::ports::clients::startup::StartupTicketVerifier;
-    fn startup_ticket_verifier(&self) -> &Self::TicketVerifier;
+pub trait HasDash {
+    type Dash: crate::application::ports::clients::dash::DashClient;
+    fn dash(&self) -> &Self::Dash;
+}
+
+pub trait HasRemoteShell {
+    type Shell: crate::application::ports::clients::remote_shell::RemoteShell;
+    fn remote_shell(&self) -> &Self::Shell;
+}
+
+/// where a dash machine gets `start.sh` from, and the api it calls
+pub trait HasDashBootstrap {
+    fn dash_bootstrap(&self) -> &domain::worker::startup::DashBootstrap;
 }

@@ -83,7 +83,7 @@ pub struct Worker {
     pub inactivity_tolerance: Option<Second>,
     /// set at the claim, then by every upload, and by a start or a reboot
     pub last_activity: Option<Timestamp>,
-    /// The machine this slot was claimed for, when a startup ticket named it (dash). Kept after the
+    /// The machine this slot was claimed for, when it was set up for one (dash). Kept after the
     /// slot is freed, as a record; only a held slot (`Starting`, `Active`) is looked up by it.
     #[serde(default)]
     pub instance_id: Option<WorkerInstanceId>,

@@ -4,7 +4,7 @@
 
 | Folder | Requests |
 |---|---|
-| `public/` | `challenge`, `login`, `health`, `startup` (no auth; `startup`'s credential is a signature in the body) |
+| `public/` | `challenge`, `login`, `health` (no auth) |
 | `models/` | `list`, `preview`, `user-models`, `workflows`, `workflow-meta` |
 | `agents/` | `cp-model`, `list`, `delete`, `push-queue`, `push-call` |
 | `compute/` | `list`, `spawn`, `control` |
