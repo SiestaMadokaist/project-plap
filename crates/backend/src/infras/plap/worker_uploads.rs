@@ -3,7 +3,7 @@
 
 use domain::errors::DomainError;
 use dto::{
-    resources::uploads::{PresignAttributedPayload, PresignUploadResponse},
+    resources::uploads::{PresignAttributedPayload, PresignUploadPayload, PresignUploadResponse},
     response::Response,
 };
 use pkg::{auth::claims::JWT, types::strings::URL};
@@ -48,6 +48,13 @@ impl PlapWorkerUploads {
 }
 
 impl UploadClient for PlapWorkerUploads {
+    async fn presign(
+        &self,
+        _payload: &PresignUploadPayload,
+    ) -> Result<PresignUploadResponse, DomainError> {
+        todo!("uploader: POST /hq/upload/presign/worker, same envelope as the attributed one")
+    }
+
     async fn presign_attributed(
         &self,
         payload: &PresignAttributedPayload,

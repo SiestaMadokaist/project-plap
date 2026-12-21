@@ -1,13 +1,18 @@
 use domain::errors::DomainError;
 use dto::resources::uploads::{
-    PresignAttributedPayload, PresignUploadResponse,
+    PresignAttributedPayload, PresignUploadPayload, PresignUploadResponse,
 };
 
 /// Uploading through the PLAP api, for a worker: the api signs an url, and the file is put
-/// there. A worker has a token and no folder of its own, so it can only upload for the user a
-/// file's proof names: there is no login and no unattributed presign.
+/// there. A worker's token is all it has, so there is no login. It never chooses a storage path:
+/// the api makes the key from the proof, or from the token's slot.
 #[allow(async_fn_in_trait)]
 pub trait UploadClient {
+    /// into the worker's own folder, `worker/<slot>/`: a file made for no user
+    async fn presign(
+        &self,
+        payload: &PresignUploadPayload,
+    ) -> Result<PresignUploadResponse, DomainError>;
     /// into the folder of the user the proof names. `NotAllowed` means the **token** was refused
     /// (expired, slot ended or taken) and is final; `ValidationError` means this proof was.
     async fn presign_attributed(

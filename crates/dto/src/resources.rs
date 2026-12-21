@@ -13,5 +13,6 @@ pub mod startup;
 pub mod templates;
 pub mod translations;
 pub mod uploads;
+pub mod workers;
 pub mod workflows;
 pub mod ws;

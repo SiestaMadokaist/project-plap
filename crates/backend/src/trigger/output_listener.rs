@@ -13,7 +13,7 @@ use anyhow::Context;
 use domain::storage::StoragePrefix;
 
 use crate::application::usecases::agent::save_output::{
-    FileVersion, SaveError, SaveOutput, SaveOutputClients, Saved,
+    FileVersion, SaveError, SaveOutput, SaveOutputClients,
 };
 
 pub mod tracker;
@@ -96,18 +96,14 @@ impl<'a, C: SaveOutputClients> NewOutputListener<'a, C> {
     fn record(
         &mut self,
         path: &Path,
-        saved: Result<Saved, SaveError>,
+        saved: Result<String, SaveError>,
         now: Instant,
     ) -> Option<Stopped> {
         let shown = path.display();
         match saved {
-            Ok(Saved::Uploaded(target)) => {
+            Ok(target) => {
                 tracing::info!("uploaded {shown} to {target}");
                 self.tracker.uploaded(path);
-            }
-            Ok(Saved::Unproofed) => {
-                tracing::info!("leaving {shown}: no usable proof");
-                self.tracker.skip(path);
             }
             Err(SaveError::TokenRefused) => {
                 tracing::error!("the token was refused at {shown}: uploading nothing more");

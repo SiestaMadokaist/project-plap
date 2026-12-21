@@ -35,6 +35,12 @@ pub enum AuthorizedRoute {
     HQUploadPresign,
     #[serde(rename = "/hq/upload/presign/attributed")]
     HQUploadPresignAttributed,
+    /// a worker route: the worker's own file
+    #[serde(rename = "/hq/upload/presign/worker")]
+    HQUploadPresignWorker,
+    /// owner only: a token for a `local` slot
+    #[serde(rename = "/hq/workers/token")]
+    HQWorkerToken,
     #[serde(rename = "/hq/upload/list")]
     HQUploadList,
     #[serde(rename = "/hq/upload/dates")]
