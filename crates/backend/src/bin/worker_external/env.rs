@@ -1,12 +1,9 @@
 use std::{env, path::PathBuf, time::Duration};
 
 use domain::storage::StoragePrefix;
-use pkg::{
-    types::{crypto::EthPriv, strings::URL},
-    utils::var_or,
-};
+use pkg::{auth::claims::JWT, types::strings::URL, utils::var_or};
 
-/// no `Debug`: it holds the wallet key
+/// no `Debug`: it holds the worker token
 pub struct ExternalEnv {
     sanity_run: String,
     stable_seconds: String,
@@ -16,8 +13,8 @@ pub struct ExternalEnv {
 
     /// base url of the PLAP api, e.g. `https://api.example.com`
     pub api_base: URL,
-    /// key of the wallet to log in with; use a throwaway one
-    pub wallet_privkey: EthPriv,
+    /// `WORKER_TOKEN`: the token of this machine's slot, given to it at startup or spawn
+    pub token: JWT,
     /// folder (and its subfolders) to upload new files from
     pub watch_dir: PathBuf,
     /// folder inside the user's storage the files go to
@@ -35,9 +32,12 @@ impl ExternalEnv {
             sentry_env: var_or("SENTRY_ENV", "unknown"),
 
             api_base: URL(base.trim_end_matches('/').into()),
-            wallet_privkey: env::var("WALLET_PRIVKEY")
-                .map(|key| key.trim().try_into().expect("WALLET_PRIVKEY must be hex"))
-                .expect("WALLET_PRIVKEY must be set"),
+            token: env::var("WORKER_TOKEN")
+                .ok()
+                .map(|token| token.trim().to_string())
+                .filter(|token| !token.is_empty())
+                .map(JWT)
+                .expect("WORKER_TOKEN must be set"),
             watch_dir: env::var("WATCH_DIR")
                 .map(PathBuf::from)
                 .expect("WATCH_DIR must be set"),

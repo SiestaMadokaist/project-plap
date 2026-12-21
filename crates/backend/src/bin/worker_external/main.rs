@@ -1,7 +1,10 @@
 //! Runs on the GPU machine, which isn't fully trusted: it wires no AWS client and reads no
-//! AWS credentials. All it can do is log in to the api and upload to the urls it signs.
+//! AWS credentials. All it can do is upload, with its worker token, to the urls the api signs.
 
-use backend::trigger::output_listener::NewOutputListener;
+use backend::{
+    infras::plap::worker_uploads::TOKEN_REFUSED_EXIT,
+    trigger::output_listener::{NewOutputListener, Stopped},
+};
 
 mod bootstrap;
 mod env;
@@ -13,7 +16,7 @@ use env::ExternalEnv;
 async fn main() -> anyhow::Result<()> {
     backend::init_env();
     let env = ExternalEnv::from_env();
-    let _sentry = backend::init_sentry(env.sentry_dsn.as_deref(), &env.sentry_env);
+    let sentry = backend::init_sentry(env.sentry_dsn.as_deref(), &env.sentry_env);
     // without it only errors are logged, and the uploads are what this worker is watched by
     if std::env::var_os("RUST_LOG").is_none() {
         std::env::set_var("RUST_LOG", "info");
@@ -31,5 +34,11 @@ async fn main() -> anyhow::Result<()> {
         env.upload_prefix.clone(),
         env.stable(),
     );
-    output_listener.run().await
+    match output_listener.run().await? {
+        Stopped::TokenRefused => {
+            // `exit` runs no destructors, and this one sends what sentry still holds
+            drop(sentry);
+            std::process::exit(TOKEN_REFUSED_EXIT)
+        }
+    }
 }

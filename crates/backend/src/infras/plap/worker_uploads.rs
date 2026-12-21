@@ -1,14 +1,13 @@
 //! The PLAP api, as an uploader on a **spawned machine** sees it: a worker token it was given, and
-//! signed upload urls. No wallet and no login (`PlapUploads` is the one that logs in).
+//! signed upload urls. No wallet and no login.
 
 use domain::errors::DomainError;
 use dto::{
-    resources::uploads::{PresignAttributedPayload, PresignUploadPayload, PresignUploadResponse},
+    resources::uploads::{PresignAttributedPayload, PresignUploadResponse},
     response::Response,
 };
 use pkg::{auth::claims::JWT, types::strings::URL};
 
-use super::uploads::{put_signed, snippet, unreachable};
 use crate::application::ports::clients::uploads::UploadClient;
 
 /// The exit code of an uploader whose token was refused (expired, the slot ended, the slot taken
@@ -16,6 +15,15 @@ use crate::application::ports::clients::uploads::UploadClient;
 /// so the process is not restarted: a restart would only ask again and be told no again. 77 is
 /// `EX_NOPERM`, which is what this is.
 pub const TOKEN_REFUSED_EXIT: i32 = 77;
+
+fn snippet(text: &str) -> String {
+    text.chars().take(200).collect()
+}
+
+fn unreachable(e: reqwest::Error) -> DomainError {
+    // the url of an upload holds its signature
+    DomainError::HttpConnectionFailed(e.without_url().to_string())
+}
 
 /// Holds the token for the life of the process and sends it as it is: it does not renew it, and
 /// does not ask for another. A 403 (`DomainError::NotAllowed`) from the api is final: the caller
@@ -40,22 +48,6 @@ impl PlapWorkerUploads {
 }
 
 impl UploadClient for PlapWorkerUploads {
-    /// A token has no login. The port still asks for one (`UploadClient::login`, "the presigns do
-    /// it by themselves"): see "Open" in `todos/feats/workers-are-slots.md`, where it becomes a
-    /// narrower port with no `login` and no unattributed `presign`, since a worker may call
-    /// `presign_attributed` only.
-    async fn login(&self) -> Result<(), DomainError> {
-        Err(DomainError::NotImplemented)
-    }
-
-    /// Refused: a worker has no folder of its own, and the api does not route it for a worker.
-    async fn presign(
-        &self,
-        _payload: &PresignUploadPayload,
-    ) -> Result<PresignUploadResponse, DomainError> {
-        Err(DomainError::NotImplemented)
-    }
-
     async fn presign_attributed(
         &self,
         payload: &PresignAttributedPayload,
@@ -81,4 +73,28 @@ impl UploadClient for PlapWorkerUploads {
     async fn put(&self, signed: &PresignUploadResponse, bytes: Vec<u8>) -> Result<(), DomainError> {
         put_signed(&self.client, signed, bytes).await
     }
+}
+
+/// Sends the headers that were signed with the url, which also makes the object public.
+/// `client` must carry no credentials of its own.
+async fn put_signed(
+    client: &reqwest::Client,
+    signed: &PresignUploadResponse,
+    bytes: Vec<u8>,
+) -> Result<(), DomainError> {
+    let mut request = client.put(&signed.url);
+    for (name, value) in &signed.headers {
+        request = request.header(name, value);
+    }
+    let response = request.body(bytes).send().await.map_err(unreachable)?;
+    let status = response.status();
+    if !status.is_success() {
+        let text = response.text().await.unwrap_or_default();
+        return Err(DomainError::ApiError(format!(
+            "storage refused {}: {status} {}",
+            signed.path,
+            snippet(&text)
+        )));
+    }
+    Ok(())
 }

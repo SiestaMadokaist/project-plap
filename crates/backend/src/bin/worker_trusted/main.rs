@@ -1,6 +1,9 @@
 use std::rc::Rc;
 
-use backend::trigger::{commandq::CommandQ, output_listener::NewOutputListener};
+use backend::trigger::{
+    commandq::CommandQ,
+    output_listener::{NewOutputListener, Stopped},
+};
 use pkg::id::TraceId;
 
 mod bootstrap;
@@ -47,7 +50,7 @@ async fn main() -> anyhow::Result<()> {
         }
     };
     // side by side: an upload goes on while the queue runs. The queue never ends, so this
-    // returns only if the uploader can't start (wrong key or address).
+    // returns only if the uploader can't start (the folder can't be read).
     let work = async {
         tokio::select! {
             () = queue_handler.run() => Ok(()),
@@ -70,12 +73,14 @@ async fn main() -> anyhow::Result<()> {
 
 async fn upload_outputs(env: &UploadEnv) -> anyhow::Result<()> {
     let uploader = Uploader::new(env)?;
-    NewOutputListener::new(
+    let mut listener = NewOutputListener::new(
         &uploader,
         env.watch_dir.clone(),
         env.upload_prefix.clone(),
         env.stable,
-    )
-    .run()
-    .await
+    );
+    match listener.run().await? {
+        // only the uploads end: this never returns, so the queue goes on
+        Stopped::TokenRefused => std::future::pending().await,
+    }
 }
