@@ -1,6 +1,6 @@
 use pkg::{
     auth::claims::WorkerClaims,
-    macros::{displayable, id_type},
+    macros::displayable,
     types::{
         time::{Second, Timestamp},
         unit::Generation,
@@ -38,8 +38,7 @@ displayable!(Platform);
 // Who a worker is: the name in its token (`pkg::auth::claims::WorkerClaims`), and the key of its row.
 pub use pkg::auth::claims::WorkerId;
 
-// A machine, in the words of the platform it runs on: an EC2 instance id, a dash instance id.
-id_type!(WorkerInstanceId);
+pub use pkg::auth::claims::WorkerInstanceId;
 
 /// Where a worker's slot is. The rows are made by hand, once: how many there are is how many
 /// machines can run at once.
@@ -83,6 +82,10 @@ pub struct Worker {
     pub inactivity_tolerance: Option<Second>,
     /// set at the claim, then by every upload, and by a start or a reboot
     pub last_activity: Option<Timestamp>,
+    /// The machine this slot was claimed for, when a startup ticket named it (dash). Kept after the
+    /// slot is freed, as a record; only a held slot (`Starting`, `Active`) is looked up by it.
+    #[serde(default)]
+    pub instance_id: Option<WorkerInstanceId>,
 }
 
 impl Worker {
@@ -243,6 +246,7 @@ mod tests {
             maximum_lifetime: None,
             inactivity_tolerance: None,
             last_activity: None,
+            instance_id: None,
         }
     }
 

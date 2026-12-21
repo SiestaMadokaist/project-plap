@@ -156,6 +156,7 @@ mod tests {
             inactivity_tolerance: None,
             // seen a minute ago: never idle
             last_activity: Some(Timestamp(NOW.0 - 60)),
+            instance_id: None,
         }
     }
 

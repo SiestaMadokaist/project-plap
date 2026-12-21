@@ -16,6 +16,13 @@ pub struct WorkerJwt {
     secret: String,
 }
 
+// by hand, so the secret can't be printed with the struct that holds it
+impl std::fmt::Debug for WorkerJwt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkerJwt").finish_non_exhaustive()
+    }
+}
+
 impl WorkerJwt {
     pub fn new(secret: String) -> Self {
         Self { secret }

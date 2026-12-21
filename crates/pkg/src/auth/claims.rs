@@ -71,6 +71,10 @@ pub struct AuthClaims {
 // a name safe in a path or a tag.)
 crate::macros::id_type!(WorkerId);
 
+// A machine, in the words of the platform it runs on: an EC2 instance id, a dash instance id.
+// Here and not in `domain` because a startup ticket is signed over it (`auth::startup`).
+crate::macros::id_type!(WorkerInstanceId);
+
 /// What a worker's token says. A different type from `AuthClaims` on purpose, so that neither
 /// token can be read as the other: a user's has no `worker`, a worker's has no `username`. That
 /// is the whole separation of the two: `Context::auth()` is `None` for a worker, so every usecase

@@ -415,6 +415,7 @@ mod tests {
             maximum_lifetime: None,
             inactivity_tolerance: None,
             last_activity: Some(Timestamp(NOW.0 - 60)),
+            instance_id: None,
         }
     }
 

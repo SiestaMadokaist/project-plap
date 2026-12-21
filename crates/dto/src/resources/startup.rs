@@ -1,5 +1,5 @@
 use pkg::{
-    auth::claims::{WorkerId, JWT},
+    auth::claims::{WorkerId, WorkerInstanceId, JWT},
     json_type,
     types::{crypto::EthSign, time::Timestamp},
 };
@@ -10,11 +10,14 @@ use crate::response::DTO;
 /// Body of `POST /agents/external/startup` (public: the signature is the credential): exactly
 /// what `./startup` prints, so the machine can post it as it got it.
 ///
-/// `signature` is the creator's wallet over `pkg::auth::startup::startup_message(name, iat)`.
+/// `signature` is the creator's wallet over `pkg::auth::startup::startup_message(name, instance_id, iat)`.
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct StartupPayload {
     /// the slot to start, a worker row of the dash platform (e.g. `dash1`)
     pub name: WorkerId,
+    /// the dash machine it is for (its instance id on dash). Written on the slot, and the only
+    /// machine that slot gives its token to again
+    pub instance_id: WorkerInstanceId,
     /// unix seconds, when it was signed; only good within `TICKET_WINDOW`
     pub iat: Timestamp,
     pub signature: EthSign,
@@ -24,7 +27,8 @@ json_type!(StartupPayload);
 /// One file the machine downloads, from a presigned url of the private bucket.
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct StartupFile {
-    pub name: String,
+    /// where the machine saves it, relative to its own folder; never absolute, never with `..`
+    pub path: String,
     pub url: String,
     pub sha256: Option<String>,
 }

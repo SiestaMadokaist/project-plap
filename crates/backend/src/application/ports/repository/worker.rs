@@ -1,4 +1,4 @@
-use domain::worker::{Platform, Worker, WorkerId, WorkerStatus};
+use domain::worker::{Platform, Worker, WorkerId, WorkerInstanceId, WorkerStatus};
 use pkg::types::{time::Timestamp, unit::Generation};
 
 use crate::application::ports::repository::error::RepositoryError;
@@ -28,13 +28,20 @@ pub trait WorkerRepository {
     async fn claim(&self, platform: Platform, now: Timestamp) -> Result<Worker, WorkerError>;
 
     /// Takes **this** slot, as `claim` takes one: `Terminated` becomes `Starting`, `generation`
-    /// becomes `next()`, and `status_since`, `spawned_at` and `last_activity` are `now`. For a
-    /// startup ticket, which names its slot (a spawn does not: it takes whichever is free).
+    /// becomes `next()`, and `status_since`, `spawned_at` and `last_activity` are `now`; and
+    /// records `instance` on it (`instance_id`), the machine a startup ticket was made for. For a
+    /// ticket, which names its slot (a spawn does not: it takes whichever is free). Two calls for
+    /// one slot meet on one row: the write is conditional on the status and the generation it read,
+    /// so only one of them wins.
     ///
     /// `NotFound` if there is no such worker; `Conflict` if it is not free (held already, or
-    /// `Local`), including when somebody claimed it between the read and the write (the write is
-    /// conditional on the status and the generation it read, as `claim`'s is). Not for `Local`.
-    async fn claim_slot(&self, id: &WorkerId, now: Timestamp) -> Result<Worker, WorkerError>;
+    /// `Local`), including when somebody claimed it between the read and the write. Not for `Local`.
+    async fn claim_slot(
+        &self,
+        id: &WorkerId,
+        instance: &WorkerInstanceId,
+        now: Timestamp,
+    ) -> Result<Worker, WorkerError>;
 
     /// Moves a slot from `from` to `to` (`status_since` is `at`), only if it is still at
     /// `generation` and `from`. `false` when it is not: somebody else got there first, which is
