@@ -22,7 +22,7 @@ use wasm_bindgen_futures::spawn_local;
 
 use crate::{
     api::plap::{PlapApi, BOOTSTRAP_PREFIX},
-    api_host::{ApiHost, Work},
+    api_host::{use_host, ApiHost, Work},
     components::{dash_bar::DashBar, page_title::use_page_title},
     env::ENV,
     session,
@@ -557,8 +557,8 @@ fn SyncBootstraps(api: PlapApi, bump_queue: WriteSignal<u32>) -> impl IntoView {
     }
 }
 
-/// Picks the API each kind of work is sent to, and keeps it in the browser. The
-/// Storyboard reads it when it opens. `i2v` is also a signal: this page lists its queue.
+/// Picks the API each kind of work is sent to, and keeps it in the browser, where the
+/// Storyboard and other tabs follow it. `i2v` is also a signal: this page lists its queue.
 #[component]
 fn HostsPanel(i2v: RwSignal<ApiHost>) -> impl IntoView {
     let pickers = Work::ALL
@@ -566,7 +566,7 @@ fn HostsPanel(i2v: RwSignal<ApiHost>) -> impl IntoView {
         .map(|work| {
             let host = match work {
                 Work::I2v => i2v,
-                _ => RwSignal::new(work.load()),
+                _ => use_host(work),
             };
             view! { <HostPicker work host /> }
         })
@@ -1256,7 +1256,7 @@ pub fn Controls(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVie
     let queue_jwt = jwt.clone();
     let api = plap_at(&jwt, ENV.api_remote);
     // where i2v is queued, and so whose queue is listed
-    let i2v_host = RwSignal::new(Work::I2v.load());
+    let i2v_host = use_host(Work::I2v);
 
     // shared refetch trigger for the agent-queue panel: queue actions in the model
     // panels and deletes in the queue panel all bump it.

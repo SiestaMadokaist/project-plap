@@ -10,4 +10,5 @@ pub mod media;
 pub mod notifications;
 pub mod pages;
 pub mod session;
+pub mod stored;
 pub mod wallet;

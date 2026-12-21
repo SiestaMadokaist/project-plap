@@ -323,6 +323,11 @@ body {
   font-size: 13px;
 }
 
+.step-preset[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .panel-title {
   margin: 0;
   font-size: 15px;

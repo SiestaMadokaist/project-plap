@@ -72,7 +72,7 @@ use crate::{
         plap::PlapApi, preset::PresetApi, template::TemplateApi, upload::UploadApi,
         worker::WorkerApi,
     },
-    api_host::Work,
+    api_host::{use_host, ApiHost, Work},
     cancel::Cancel,
     clipboard,
     components::{dash_bar::DashBar, live_preview::LivePreview, page_title::use_page_title},
@@ -103,6 +103,15 @@ fn tipe_attr(tipe: Option<StorylineType>) -> Option<&'static str> {
 }
 
 /// An empty scene with the default args for `tipe`.
+/// The steps the workflow `name` is meant to run with, going by its name.
+fn workflow_steps(name: &str) -> Option<i32> {
+    match name {
+        _ if !name.starts_with("anima") => None,
+        _ if name.split(['-', '_']).any(|part| part == "sgm") => Some(30),
+        _ => Some(8),
+    }
+}
+
 fn blank_draft(tipe: StorylineType) -> Draft {
     let args = match tipe {
         StorylineType::T2I => InferenceArgs::Anima(T2I {
@@ -254,6 +263,25 @@ impl Doc {
     /// `None` once the scene has been deleted.
     fn scene(&self, key: usize) -> Option<&Draft> {
         self.storyline.scenes.get(self.position(key)?)
+    }
+
+    /// Whether there are t2i scenes, and every one has `steps`.
+    fn all_have_steps(&self, steps: i32) -> bool {
+        let mut t2i = self.storyline.scenes.iter().filter_map(|d| match &d.args {
+            InferenceArgs::Anima(t2i) => Some(t2i.step.0),
+            _ => None,
+        });
+        t2i.next()
+            .is_some_and(|first| first == steps && t2i.all(|step| step == steps))
+    }
+
+    /// Gives every t2i scene `steps`.
+    fn set_all_steps(&mut self, steps: i32) {
+        for draft in &mut self.storyline.scenes {
+            if let InferenceArgs::Anima(t2i) = &mut draft.args {
+                t2i.step = Counter(steps);
+            }
+        }
     }
 
     fn scene_mut(&mut self, key: usize) -> Option<&mut Draft> {
@@ -1180,6 +1208,15 @@ fn StorylineView(
     let saving = Memo::new(move |_| doc.with(|d| d.saving));
     let deleting = Memo::new(move |_| doc.with(|d| d.deleting));
     let sync_error = move || doc.with(|d| d.sync_error.clone());
+    let workflow =
+        Memo::new(move |_| doc.with(|d| d.storyline.workflow.as_ref().map(|w| w.to_string())));
+    // a video scene has no step count
+    let steps = Memo::new(move |_| {
+        workflow
+            .get()
+            .filter(|_| tipe == StorylineType::T2I)
+            .and_then(|name| workflow_steps(&name))
+    });
 
     let confirmation = format!("Delete {id}? This can't be undone.");
     let on_delete = move |_| {
@@ -1243,6 +1280,26 @@ fn StorylineView(
             <header class="panel-head">
                 <span class="tipe-badge">{tipe_label(tipe)}</span>
                 <h2 class="panel-title">{id}</h2>
+                {move || workflow.get().map(|name| view! { <span class="tag">{name}</span> })}
+                {move || {
+                    steps
+                        .get()
+                        .map(|steps| {
+                            view! {
+                                <button
+                                    type="button"
+                                    class="ghost-btn step-preset"
+                                    title=format!("Give every scene {steps} steps")
+                                    aria-pressed=move || {
+                                        doc.with(|d| d.all_have_steps(steps)).to_string()
+                                    }
+                                    on:click=move |_| doc.update(|d| d.set_all_steps(steps))
+                                >
+                                    {format!("step={steps}")}
+                                </button>
+                            }
+                        })
+                }}
                 <div class="panel-actions">
                     <span class="tag" class:unsaved=move || unsaved.get()>
                         {move || if unsaved.get() { "unsaved changes" } else { "saved" }}
@@ -1395,8 +1452,6 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
     let account = jwt.clone();
     let preview = jwt.clone();
     let host = URL(ENV.api_local.into());
-    let refine_host = URL(Work::Refine.load().url().into());
-    let api = StoredValue::new(WorkerApi::new(jwt.clone(), refine_host));
     let uploads = StoredValue::new(UploadApi::new(jwt.clone(), host.clone()));
     // one instance per API: everything goes to the local one, except refine and the
     // scenes, which go where the controls page picked. A t2i scene is queued there; an
@@ -1411,12 +1466,38 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
         )
     };
     let plap = StoredValue::new(api_at(ENV.api_local));
-    let i2v_host = Work::I2v.load();
-    let senders = StoredValue::new(Senders {
-        t2i: api_at(Work::T2i.load().url()),
-        i2v: api_at(i2v_host.url()),
-        i2v_host,
-    });
+    // rebuilt when a choice changes in another tab: what is sent next goes there
+    let (t2i_host, i2v_host) = (use_host(Work::T2i), use_host(Work::I2v));
+    let refine_host = use_host(Work::Refine);
+    let senders_for = {
+        let jwt = jwt.clone();
+        move |t2i: ApiHost, i2v: ApiHost| {
+            let api_at = |host: ApiHost| {
+                PlapApi::new(
+                    jwt.clone(),
+                    URL(host.url().into()),
+                    StorageBucket(ENV.model_bucket.to_string()),
+                    StorageBucket(ENV.io_bucket.to_string()),
+                )
+            };
+            Senders {
+                t2i: api_at(t2i),
+                i2v: api_at(i2v),
+                i2v_host: i2v,
+            }
+        }
+    };
+    let senders = StoredValue::new(senders_for(
+        t2i_host.get_untracked(),
+        i2v_host.get_untracked(),
+    ));
+    Effect::new(move |_| senders.set_value(senders_for(t2i_host.get(), i2v_host.get())));
+    let refine_at = {
+        let jwt = jwt.clone();
+        move |host: ApiHost| WorkerApi::new(jwt.clone(), URL(host.url().into()))
+    };
+    let api = StoredValue::new(refine_at(refine_host.get_untracked()));
+    Effect::new(move |_| api.set_value(refine_at(refine_host.get())));
     // a token that can't be read gets nowhere with the api, so the name doesn't matter
     let author = session::claims(&jwt)
         .map(|claims| claims.username)
@@ -1571,6 +1652,16 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sgm_workflows_take_more_steps() {
+        use super::workflow_steps;
+        assert_eq!(workflow_steps("anima"), Some(8));
+        assert_eq!(workflow_steps("anima-highres"), Some(8));
+        assert_eq!(workflow_steps("anima-sgm"), Some(30));
+        assert_eq!(workflow_steps("anima-sgm-highres"), Some(30));
+        assert_eq!(workflow_steps("portrait"), None);
+    }
+
     use domain::storyboard::{inference::InferenceArgs, storyline::StorylineType};
     use pkg::types::strings::URL;
 

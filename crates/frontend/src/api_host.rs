@@ -2,9 +2,10 @@
 //! browser.
 
 use gloo_storage::{LocalStorage, Storage};
+use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::env::ENV;
+use crate::{env::ENV, stored::use_stored};
 
 /// The two APIs work can be sent to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +78,11 @@ impl Work {
         // storage can be full or blocked, and then the choice just isn't kept
         let _ = LocalStorage::set(self.key(), host);
     }
+}
+
+/// The choice for `work`, following the one made in another tab.
+pub fn use_host(work: Work) -> RwSignal<ApiHost> {
+    use_stored(work.key(), move || work.load())
 }
 
 #[cfg(test)]
