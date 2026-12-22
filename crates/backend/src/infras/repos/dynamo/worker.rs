@@ -326,10 +326,31 @@ impl WorkerRepository for DDBWorkerRepository {
 
     async fn renew(
         &self,
-        _id: &WorkerId,
-        _generation: Generation,
-        _now: Timestamp,
+        id: &WorkerId,
+        generation: Generation,
+        now: Timestamp,
     ) -> Result<bool, WorkerError> {
-        todo!("ssh: DDBWorkerRepository::renew: UpdateItem SET spawnedAt, lastActivity = now, if generation matches and status is starting or active; a failed condition is Ok(false)")
+        let result = self
+            .client
+            .update_item()
+            .table_name(&self.table)
+            .key("id", s(&id.0))
+            .condition_expression("#generation = :generation AND #status IN (:starting, :active)")
+            .update_expression("SET spawnedAt = :now, lastActivity = :now")
+            .expression_attribute_names("#status", "status")
+            .expression_attribute_names("#generation", "generation")
+            .expression_attribute_values(":generation", n(generation.0))
+            .expression_attribute_values(":starting", s(WorkerStatus::Starting))
+            .expression_attribute_values(":active", s(WorkerStatus::Active))
+            .expression_attribute_values(":now", n(to_ms(now)))
+            .send()
+            .await;
+        match result {
+            Ok(_) => Ok(true),
+            Err(e) if is_condition_failed(&e) => Ok(false),
+            Err(e) => Err(RepositoryError::Disconnected(
+                DisplayErrorContext(e).to_string(),
+            )),
+        }
     }
 }

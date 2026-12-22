@@ -1,15 +1,19 @@
-//! `RemoteShell` over russh: password login, one command.
+//! `RemoteShell` over russh: password or key login, one command.
 
 use std::{sync::Arc, time::Duration};
 
 use domain::{
     commands::{
         dash::{DashInstanceId, DashSshEndpoint},
-        ssh::SshTarget,
+        ssh::{HostKey, SshLogin, SshTarget},
     },
     errors::DomainError,
 };
-use russh::{client, keys::PublicKeyOrCertificate, ChannelMsg, Disconnect};
+use russh::{
+    client,
+    keys::{decode_secret_key, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate},
+    ChannelMsg, Disconnect,
+};
 
 use crate::application::ports::clients::remote_shell::RemoteShell;
 
@@ -22,13 +26,29 @@ pub const SSH_TIMEOUT_SECONDS: u64 = 15;
 #[derive(Debug, Default)]
 pub struct RusshShell {}
 
-struct AnyHost;
+/// Takes any host key, unless one is pinned.
+struct AnyHost {
+    pinned: Option<HostKey>,
+}
 
 impl client::Handler for AnyHost {
     type Error = russh::Error;
 
-    async fn check_server_key(&mut self, _: &PublicKeyOrCertificate) -> Result<bool, Self::Error> {
-        Ok(true)
+    /// `false` ends the handshake (`UnknownKey`), before anything is offered to log in with.
+    async fn check_server_key(
+        &mut self,
+        shown: &PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        let Some(pinned) = &self.pinned else {
+            return Ok(true);
+        };
+        let fingerprint = match shown {
+            PublicKeyOrCertificate::PublicKey { key, .. } => key.fingerprint(HashAlg::Sha256),
+            PublicKeyOrCertificate::Certificate(cert) => {
+                cert.public_key().fingerprint(HashAlg::Sha256)
+            }
+        };
+        Ok(fingerprint.to_string() == pinned.0)
     }
 }
 
@@ -37,20 +57,49 @@ fn failed(step: &str, e: russh::Error) -> DomainError {
     DomainError::Disconnected(format!("ssh {step}: {e}"))
 }
 
-async fn run_once(host: &DashSshEndpoint, command: &str, stdin: &[u8]) -> Result<(), DomainError> {
+/// Connects, and logs in as the target says.
+async fn log_in(target: &SshTarget) -> Result<client::Handle<AnyHost>, DomainError> {
     let config = Arc::new(client::Config::default());
-    let mut session = client::connect(config, (host.ip, host.port), AnyHost)
+    let handler = AnyHost {
+        pinned: target.host_key.clone(),
+    };
+    let mut session = client::connect(config, (target.ip, target.port), handler)
         .await
-        .map_err(|e| failed("connect", e))?;
-    let auth = session
-        .authenticate_password(&host.username, &host.password)
-        .await
-        .map_err(|e| failed("login", e))?;
-    if !auth.success() {
-        return Err(DomainError::NotAllowed(
-            "the machine refused the password".into(),
-        ));
+        .map_err(|e| match e {
+            russh::Error::UnknownKey => DomainError::NotAllowed(
+                "logging in: the machine showed another host key than the one given".into(),
+            ),
+            e => failed("connect", e),
+        })?;
+    let (auth, offered) = match &target.login {
+        SshLogin::Password { username, password } => (
+            session.authenticate_password(username, password).await,
+            "password",
+        ),
+        SshLogin::Key { username, privkey } => {
+            let key = decode_secret_key(&privkey.0, None).map_err(|_| {
+                DomainError::ValidationError("not a private key without a passphrase".into())
+            })?;
+            // only an RSA key uses it: the newest hash the machine takes
+            let hash = session
+                .best_supported_rsa_hash()
+                .await
+                .map_err(|e| failed("login", e))?
+                .flatten();
+            let key = PrivateKeyWithHashAlg::new(Arc::new(key), hash);
+            (session.authenticate_publickey(username, key).await, "key")
+        }
+    };
+    if !auth.map_err(|e| failed("login", e))?.success() {
+        return Err(DomainError::NotAllowed(format!(
+            "logging in: the machine refused the {offered}"
+        )));
     }
+    Ok(session)
+}
+
+async fn run_once(target: &SshTarget, command: &str, stdin: &[u8]) -> Result<(), DomainError> {
+    let session = log_in(target).await?;
     let mut channel = session
         .channel_open_session()
         .await
@@ -83,6 +132,23 @@ async fn run_once(host: &DashSshEndpoint, command: &str, stdin: &[u8]) -> Result
     }
 }
 
+/// `run_once` within `SSH_TIMEOUT_SECONDS`; `machine` names it in the error.
+async fn run_limited(
+    machine: impl std::fmt::Display,
+    target: &SshTarget,
+    command: &str,
+    stdin: &[u8],
+) -> Result<(), DomainError> {
+    let limit = Duration::from_secs(SSH_TIMEOUT_SECONDS);
+    tokio::time::timeout(limit, run_once(target, command, stdin))
+        .await
+        .unwrap_or_else(|_| {
+            Err(DomainError::Disconnected(format!(
+                "ssh to {machine} took over {SSH_TIMEOUT_SECONDS} s"
+            )))
+        })
+}
+
 impl RemoteShell for RusshShell {
     async fn run(
         &self,
@@ -91,23 +157,26 @@ impl RemoteShell for RusshShell {
         command: &str,
         stdin: &[u8],
     ) -> Result<(), DomainError> {
-        let limit = Duration::from_secs(SSH_TIMEOUT_SECONDS);
-        tokio::time::timeout(limit, run_once(host, command, stdin))
-            .await
-            .unwrap_or_else(|_| {
-                Err(DomainError::Disconnected(format!(
-                    "ssh to {instance} took over {SSH_TIMEOUT_SECONDS} s"
-                )))
-            })
+        let target = SshTarget {
+            ip: host.ip,
+            port: host.port,
+            login: SshLogin::Password {
+                username: host.username.clone(),
+                password: host.password.clone(),
+            },
+            host_key: None,
+        };
+        run_limited(instance, &target, command, stdin).await
     }
 
     async fn run_as(
         &self,
-        _target: &SshTarget,
-        _command: &str,
-        _stdin: &[u8],
+        target: &SshTarget,
+        command: &str,
+        stdin: &[u8],
     ) -> Result<(), DomainError> {
-        todo!("ssh: RusshShell::run_as: run_once for a Password or Key login (authenticate_publickey), check target.host_key in AnyHost before authenticating, same SSH_TIMEOUT_SECONDS")
+        let machine = format!("{}:{}", target.ip, target.port);
+        run_limited(machine, target, command, stdin).await
     }
 }
 

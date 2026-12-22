@@ -3,7 +3,9 @@
 use domain::{
     commands::ssh::{SshPriv, SshProvider},
     errors::DomainError,
+    storage::StoragePath,
 };
+use russh::keys::decode_secret_key;
 
 use crate::application::ports::clients::{ssh_keys::SshKeys, storage::StorageClient};
 
@@ -13,7 +15,6 @@ use crate::application::ports::clients::{ssh_keys::SshKeys, storage::StorageClie
 /// (`terraform/iam.tf`, `SshKeyRead`); the owner uploads the files with the aws cli.
 #[derive(Debug)]
 pub struct S3SshKeys<S> {
-    #[allow(dead_code)] // skeleton: `key` reads it once implemented
     storage: S,
 }
 
@@ -24,7 +25,16 @@ impl<S: StorageClient> S3SshKeys<S> {
 }
 
 impl<S: StorageClient> SshKeys for S3SshKeys<S> {
-    async fn key(&self, _provider: &SshProvider) -> Result<SshPriv, DomainError> {
-        todo!("ssh: S3SshKeys::key: read sshkey/<provider> (NotFound if absent), refuse an empty file or a protected key")
+    async fn key(&self, provider: &SshProvider) -> Result<SshPriv, DomainError> {
+        let path = StoragePath(format!("sshkey/{provider}"));
+        let text = self.storage.read(&path).await?;
+        // refused here, so the machine is never connected to with a key that can't be used. The
+        // parser's error is dropped: nothing about the file goes further.
+        if decode_secret_key(&text, None).is_err() {
+            return Err(DomainError::ValidationError(format!(
+                "the ssh key of {provider} is not a private key without a passphrase"
+            )));
+        }
+        Ok(SshPriv(text))
     }
 }

@@ -19,6 +19,7 @@ use pkg::{
     types::time::Timestamp,
 };
 
+use super::assert_owner;
 use crate::application::ports::{
     clients::{
         container::{
@@ -31,7 +32,6 @@ use crate::application::ports::{
     },
     repository::{
         container::{HasUser, HasWorker},
-        user::UserRepository,
         worker::WorkerRepository,
     },
     usecase::UsecaseAPI,
@@ -97,19 +97,6 @@ impl<'a, R: InitDashRepos, C: InitDashClients> InitDashSvc<'a, R, C> {
 }
 
 impl<R: InitDashRepos, C: InitDashClients> InitDashSvc<'_, R, C> {
-    async fn assert_owner(&self) -> Result<(), DomainError> {
-        let auth = self
-            .ctx
-            .auth()
-            .ok_or(DomainError::NotAllowed("unauthorized".into()))?;
-        if !self.repos.user().get(&auth.username).await?.is_owner {
-            return Err(DomainError::NotAllowed(
-                "only the owner can set a machine up".into(),
-            ));
-        }
-        Ok(())
-    }
-
     /// the slot the machine is set up in, and whether it was claimed here
     async fn slot(&self, instance: &WorkerInstanceId) -> Result<(Worker, bool), DomainError> {
         let slots = self.repos.worker().list_by_platform(Platform::Dash).await?;
@@ -191,7 +178,7 @@ impl<R: InitDashRepos, C: InitDashClients> InitDashSvc<'_, R, C> {
 
 impl<R: InitDashRepos, C: InitDashClients> UsecaseAPI<InitDashResponse> for InitDashSvc<'_, R, C> {
     async fn exec(&self) -> Result<InitDashResponse, DomainError> {
-        self.assert_owner().await?;
+        assert_owner(self.repos, self.ctx).await?;
         let instance = WorkerInstanceId(self.payload.instance_id.0.clone());
         if !is_plain_instance_id(&instance) {
             return Err(DomainError::ValidationError("not an instance id".into()));

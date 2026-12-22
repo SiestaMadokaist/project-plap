@@ -28,6 +28,19 @@ pub async fn assert_creator<R: HasUser>(repos: &R, ctx: &Context) -> Result<(), 
     Ok(())
 }
 
+/// Setting a machine up hands it a token and our files: the owner only, not every creator.
+async fn assert_owner<R: HasUser>(repos: &R, ctx: &Context) -> Result<(), DomainError> {
+    let auth = ctx
+        .auth()
+        .ok_or(DomainError::NotAllowed("unauthorized".into()))?;
+    if !repos.user().get(&auth.username).await?.is_owner {
+        return Err(DomainError::NotAllowed(
+            "only the owner can set a machine up".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// The address the caller is on, for the firewall. A spawn, a start or a reboot that can't let it in
 /// is refused: what it started, nobody could reach, and it would only cost money.
 pub fn need_ip(ip: Option<IpAddr>) -> Result<IpAddr, DomainError> {

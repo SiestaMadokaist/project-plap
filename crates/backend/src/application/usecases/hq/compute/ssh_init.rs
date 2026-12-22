@@ -1,22 +1,45 @@
+use std::time::Duration;
+
 use domain::{
-    commands::ssh::SshTarget,
+    commands::ssh::{ssh_instance_id, SshLogin, SshTarget},
     ctx::Context,
     errors::DomainError,
-    worker::{Worker, WorkerInstanceId},
+    storage::StoragePath,
+    worker::{
+        startup::{
+            init_slot, start_command, token_lifetime, InitSlot, MachineStart, StartupFile,
+            StartupManifest, MANIFEST_PATH,
+        },
+        Platform, Worker, WorkerInstanceId, WorkerStatus,
+    },
 };
-use dto::resources::ssh::{InitSshPayload, InitSshResponse};
+use dto::resources::ssh::{InitSshLogin, InitSshPayload, InitSshResponse};
 use pkg::{
     macros::{trait_clients, trait_repos},
     types::time::Timestamp,
 };
 
+use super::assert_owner;
 use crate::application::ports::{
-    clients::container::{
-        HasDashBootstrap, HasModelStorage, HasRemoteShell, HasSshKeys, HasWorkerTokenIssuer,
+    clients::{
+        container::{
+            HasDashBootstrap, HasModelStorage, HasRemoteShell, HasSshKeys, HasWorkerTokenIssuer,
+        },
+        remote_shell::RemoteShell,
+        ssh_keys::SshKeys,
+        storage::StorageClient,
+        worker_token::WorkerTokenIssuer,
     },
-    repository::container::{HasUser, HasWorker},
+    repository::{
+        container::{HasUser, HasWorker},
+        error::RepositoryError,
+        worker::{WorkerError, WorkerRepository},
+    },
     usecase::UsecaseAPI,
 };
+
+/// How long the presigned urls of the files last: the machine downloads them at once.
+const FILE_URL_TTL: Duration = Duration::from_secs(900);
 
 trait_repos!(InitSshRepos, HasUser, HasWorker);
 trait_clients!(
@@ -74,15 +97,10 @@ trait_clients!(
 /// The password and the key are never logged or returned, and a failed login says only that
 /// the machine refused it.
 pub struct InitSshSvc<'a, R: InitSshRepos, C: InitSshClients> {
-    #[allow(dead_code)] // skeleton: `exec` reads them
     repos: &'a R,
-    #[allow(dead_code)]
     clients: &'a C,
-    #[allow(dead_code)]
     ctx: &'a Context,
-    #[allow(dead_code)]
     payload: InitSshPayload,
-    #[allow(dead_code)]
     now: Timestamp,
 }
 
@@ -104,40 +122,171 @@ impl<'a, R: InitSshRepos, C: InitSshClients> InitSshSvc<'a, R, C> {
     }
 }
 
-// skeleton: the steps `exec` is made of, unused until it is
-#[allow(dead_code)]
 impl<R: InitSshRepos, C: InitSshClients> InitSshSvc<'_, R, C> {
-    /// Same check as dash's (`user().get(..).is_owner`). Two copies for now: when this is
-    /// implemented, one of them goes to a shared function.
-    async fn assert_owner(&self) -> Result<(), DomainError> {
-        todo!("ssh: InitSshSvc::assert_owner: only the owner can set a machine up")
-    }
-
     /// Steps 2: the payload's login as the one `RemoteShell` takes, reading the key if it needs one.
     async fn target(&self) -> Result<SshTarget, DomainError> {
-        todo!("ssh: InitSshSvc::target: InitSshLogin to SshLogin, the key from ssh_keys() for Key")
+        let login = match &self.payload.login {
+            InitSshLogin::Password { username, password } => SshLogin::Password {
+                username: username.clone(),
+                password: password.clone(),
+            },
+            InitSshLogin::Key { username } => {
+                let provider = &self.payload.provider;
+                let privkey = self
+                    .clients
+                    .ssh_keys()
+                    .key(provider)
+                    .await
+                    .map_err(|e| match e {
+                        DomainError::NotFound => DomainError::Prerequisite(format!(
+                            "no ssh key for {provider}: upload it to worker/sshkey/{provider}"
+                        )),
+                        e => e,
+                    })?;
+                SshLogin::Key {
+                    username: username.clone(),
+                    privkey,
+                }
+            }
+        };
+        Ok(SshTarget {
+            ip: self.payload.ip,
+            port: self.payload.port,
+            login,
+            host_key: self.payload.host_key.clone(),
+        })
+    }
+
+    /// Refuses an address that is not public, before the login is looked at.
+    fn assert_public(&self) -> Result<(), DomainError> {
+        // the check is the target's, and only reads the address: no login yet
+        SshTarget {
+            ip: self.payload.ip,
+            port: self.payload.port,
+            login: SshLogin::Password {
+                username: String::new(),
+                password: String::new(),
+            },
+            host_key: None,
+        }
+        .assert_public()
     }
 
     /// Steps 3 and 4: the slot the machine is in, and whether it was claimed here (a claimed
     /// one is given back on failure; a held one never).
-    async fn slot(&self, _instance: &WorkerInstanceId) -> Result<(Worker, bool), DomainError> {
-        todo!("ssh: InitSshSvc::slot: init_slot over Platform::Ssh, claim_slot for Free, renew then get for Held")
+    async fn slot(&self, instance: &WorkerInstanceId) -> Result<(Worker, bool), DomainError> {
+        let workers = self.repos.worker();
+        let slots = workers.list_by_platform(Platform::Ssh).await?;
+        match init_slot(&slots, Platform::Ssh, instance) {
+            None => Err(conflict("every ssh slot is in use".into())),
+            Some(InitSlot::Free(id)) => {
+                let slot = workers.claim_slot(&id, instance, self.now).await?;
+                Ok((slot, true))
+            }
+            Some(InitSlot::Held(id)) => {
+                let changed = || conflict(format!("{id} changed while being set up: try again"));
+                let held = slots.iter().find(|w| w.id == id).ok_or_else(changed)?;
+                if !workers.renew(&id, held.generation, self.now).await? {
+                    return Err(changed());
+                }
+                Ok((workers.get(&id).await?, false))
+            }
+        }
     }
 
     /// Steps 5 to 7: the token, the files, and the machine started with them. The time its
     /// token stops working.
-    async fn start(&self, _slot: &Worker, _target: &SshTarget) -> Result<Timestamp, DomainError> {
-        todo!("ssh: InitSshSvc::start: token_lifetime, issue, manifest + presigned urls, run_as(start_command)")
+    async fn start(&self, slot: &Worker, target: &SshTarget) -> Result<Timestamp, DomainError> {
+        let lifetime = token_lifetime(slot, self.now).ok_or_else(|| {
+            DomainError::Prerequisite(format!("{} has no lifetime left", slot.id))
+        })?;
+        let token =
+            self.clients
+                .worker_token_issuer()
+                .issue(&slot.id, slot.generation, lifetime)?;
+        let storage = self.clients.model_storage();
+        let text = storage.read(&StoragePath(MANIFEST_PATH.into())).await?;
+        let manifest = StartupManifest::parse(&text)?;
+        let mut files = Vec::with_capacity(manifest.files.len());
+        for entry in manifest.files {
+            let url = storage
+                .presigned_get(&StoragePath(entry.key), FILE_URL_TTL)
+                .await?;
+            files.push(StartupFile {
+                path: entry.path,
+                url,
+                sha256: entry.sha256,
+            });
+        }
+        let expires_at = Timestamp(self.now.0.saturating_add(lifetime.0));
+        let input = serde_json::to_vec(&MachineStart {
+            token,
+            expires_at,
+            files,
+        })?;
+        let command = start_command(self.clients.dash_bootstrap(), self.payload.profile);
+        self.clients
+            .remote_shell()
+            .run_as(target, &command, &input)
+            .await?;
+        Ok(expires_at)
     }
 
     /// Gives a claim back. Best effort, as dash's.
-    async fn release(&self, _slot: &Worker) {
-        todo!("ssh: InitSshSvc::release: transition Starting to Terminated, log a failure")
+    async fn release(&self, slot: &Worker) {
+        let released = self
+            .repos
+            .worker()
+            .transition(
+                &slot.id,
+                slot.generation,
+                WorkerStatus::Starting,
+                WorkerStatus::Terminated,
+                self.now,
+            )
+            .await;
+        if let Err(e) = released {
+            tracing::warn!("ssh init: could not give {} back: {e}", slot.id);
+        }
     }
+}
+
+fn conflict(message: String) -> DomainError {
+    let error: WorkerError = RepositoryError::Conflict(message);
+    error.into()
 }
 
 impl<R: InitSshRepos, C: InitSshClients> UsecaseAPI<InitSshResponse> for InitSshSvc<'_, R, C> {
     async fn exec(&self) -> Result<InitSshResponse, DomainError> {
-        todo!("ssh: InitSshSvc::exec: steps 1 to 8 of the type's doc, in order")
+        assert_owner(self.repos, self.ctx).await?;
+        let instance = ssh_instance_id(&self.payload.provider, self.payload.ip, self.payload.port)?;
+        self.assert_public()?;
+        // before anything is written: a missing key takes no slot
+        let target = self.target().await?;
+        let (slot, claimed) = self.slot(&instance).await?;
+        let expires_at = match self.start(&slot, &target).await {
+            Ok(expires_at) => expires_at,
+            Err(e) => {
+                if claimed {
+                    self.release(&slot).await;
+                }
+                return Err(e);
+            }
+        };
+        // `false` is no error: a held slot is `Active` already
+        self.repos
+            .worker()
+            .transition(
+                &slot.id,
+                slot.generation,
+                WorkerStatus::Starting,
+                WorkerStatus::Active,
+                self.now,
+            )
+            .await?;
+        Ok(InitSshResponse {
+            worker: slot.id,
+            expires_at,
+        })
     }
 }

@@ -5,12 +5,16 @@
 //! **Nothing here is ever logged, returned or kept**: a password, a key, a token. `Debug` is
 //! written by hand for every type that holds one, so that `{:?}` can't print it.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use pkg::types::error::FormatError;
 use serde::{Deserialize, Serialize};
 
-use crate::{errors::DomainError, worker::WorkerInstanceId};
+use crate::{
+    errors::DomainError,
+    storyboard::workflow::is_plain,
+    worker::{startup::is_plain_instance_id, WorkerInstanceId},
+};
 
 /// What the owner calls the place a machine was rented (`dash`, `vast`): a plain name (lowercase
 /// letters, digits, `_` and `-`, `workflow::is_plain`), so it is safe in a storage path. It names
@@ -22,8 +26,13 @@ pub struct SshProvider(pub String);
 
 impl TryFrom<String> for SshProvider {
     type Error = FormatError;
-    fn try_from(_value: String) -> Result<Self, Self::Error> {
-        todo!("ssh: SshProvider::try_from: storyboard::workflow::is_plain, else FormatError::InvalidContent")
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if !is_plain(&value) {
+            return Err(FormatError::InvalidContent(format!(
+                "ssh provider must be lowercase letters, digits, '_' and '-', got {value:?}"
+            )));
+        }
+        Ok(SshProvider(value))
     }
 }
 
@@ -97,7 +106,20 @@ impl SshTarget {
     /// the IPv6 equivalents (unique local, link-local, and IPv4-mapped ones judged as the IPv4
     /// they hold). `NotAllowed`. Pure.
     pub fn assert_public(&self) -> Result<(), DomainError> {
-        todo!("ssh: SshTarget::assert_public: refuse every address that is not publicly routable")
+        let public = match self.ip {
+            IpAddr::V4(ip) => is_public_v4(ip),
+            IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
+                Some(ip) => is_public_v4(ip),
+                None => is_public_v6(ip),
+            },
+        };
+        if !public {
+            return Err(DomainError::NotAllowed(format!(
+                "connecting to {}: it is not a public address",
+                self.ip
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -107,9 +129,47 @@ impl SshTarget {
 /// finds the slot it already holds. The name is in the id instead of a column of the worker
 /// row, so the table does not change. Pure.
 pub fn ssh_instance_id(
-    _provider: &SshProvider,
-    _ip: IpAddr,
-    _port: u16,
+    provider: &SshProvider,
+    ip: IpAddr,
+    port: u16,
 ) -> Result<WorkerInstanceId, DomainError> {
-    todo!("ssh: ssh_instance_id: <provider>-<ip>-<port>, ':' as '_', at most 64 characters")
+    let ip = ip.to_string().replace(':', "_");
+    let id = WorkerInstanceId(format!("{provider}-{ip}-{port}"));
+    if !is_plain_instance_id(&id) {
+        return Err(DomainError::ValidationError(format!(
+            "not an instance id (at most 64 characters): {}",
+            id.0
+        )));
+    }
+    Ok(id)
+}
+
+fn is_public_v4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    let special = ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_multicast()
+        || ip.is_broadcast()
+        || ip.is_documentation()
+        // "this network", the unspecified address among them
+        || a == 0
+        // carrier-grade NAT
+        || (a == 100 && (64..128).contains(&b))
+        // protocol assignments, benchmarking, reserved
+        || (a == 192 && b == 0 && c == 0)
+        || (a == 198 && (b == 18 || b == 19))
+        || a >= 240;
+    !special
+}
+
+/// Only global unicast (`2000::/3`) is taken, which leaves out loopback, unspecified, unique
+/// local, link-local, multicast and the prefixes that carry an IPv4 address inside (NAT64).
+fn is_public_v6(ip: Ipv6Addr) -> bool {
+    let [a, b, ..] = ip.segments();
+    let special = (a == 0x2001 && b < 0x0200) // protocol assignments, Teredo among them
+        || (a == 0x2001 && b == 0x0db8) // documentation
+        || a == 0x2002 // 6to4: an IPv4 address inside
+        || (a == 0x3fff && b < 0x1000); // documentation
+    (a & 0xe000) == 0x2000 && !special
 }
