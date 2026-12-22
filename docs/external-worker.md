@@ -11,6 +11,7 @@
 ## Uploading
 
 - Asks the API for a signed URL, with `WORKER_TOKEN` (no login), then `PUT`s the file with the headers the API signed. It refuses to upload unless `x-amz-acl: public-read` is among them, so every upload is public.
+- A file is removed from `WATCH_DIR` once it is uploaded, unless it was written to meanwhile (then it is uploaded again). Files that were not uploaded, or were there at startup, stay. ComfyUI's history on that machine no longer shows the removed ones.
 - Failed uploads retry up to 5 times. A refused token (expired, the slot ended or taken by another machine) is final: the process exits with code 77 and is not to be restarted. The API reports it on Discord.
 - A file named after an API proof (see "Who made a file" in [trusted-worker.md](trusted-worker.md)) is uploaded into the folder of the user it names (`/hq/upload/presign/attributed`); any other file, or one whose proof the API refuses, goes into `worker/<slot>/` (`/hq/upload/presign/worker`). Nothing in the UI lists that folder yet.
 

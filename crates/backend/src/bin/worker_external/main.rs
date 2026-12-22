@@ -42,7 +42,9 @@ async fn main() -> anyhow::Result<()> {
         env.watch_dir.clone(),
         env.upload_prefix.clone(),
         env.stable(),
-    );
+    )
+    // a rented box: what is in storage has no reason to stay on it
+    .deleting_uploaded();
     let stopped = match &env.models_dir {
         Some(models_dir) => {
             let doorbell = WsDoorbell::new(env.ws_url.clone(), env.token.clone());

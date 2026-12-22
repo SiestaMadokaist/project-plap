@@ -32,11 +32,26 @@ pub enum Stopped {
     TokenRefused,
 }
 
+/// A file written to since `version` was read is kept: the next look finds it changed, and
+/// uploads it again. A failure is only logged, the upload has happened.
+fn remove_uploaded(path: &Path, version: FileVersion) {
+    let removed = std::fs::metadata(path).and_then(|meta| {
+        if meta.len() == version.size && meta.modified()? == version.modified {
+            std::fs::remove_file(path)?;
+        }
+        Ok(())
+    });
+    if let Err(e) = removed {
+        tracing::warn!("could not remove {}: {e}", path.display());
+    }
+}
+
 pub struct NewOutputListener<'a, C: SaveOutputClients> {
     clients: &'a C,
     dir: PathBuf,
     prefix: StoragePrefix,
     tracker: Tracker,
+    delete_uploaded: bool,
 }
 
 /// the files under `dir` right now
@@ -53,7 +68,15 @@ impl<'a, C: SaveOutputClients> NewOutputListener<'a, C> {
             dir,
             prefix,
             tracker: Tracker::new(stable),
+            delete_uploaded: false,
         }
+    }
+
+    /// Removes each file from `dir` once it is uploaded, as long as it is still the version
+    /// that was. Every other file stays: one not uploaded, or there before `start`.
+    pub fn deleting_uploaded(mut self) -> Self {
+        self.delete_uploaded = true;
+        self
     }
 
     /// Takes note of the files that are already there: those are not uploaded. There is no login
@@ -84,7 +107,7 @@ impl<'a, C: SaveOutputClients> NewOutputListener<'a, C> {
             let saved = SaveOutput::new(self.clients, &path, version, &self.prefix)
                 .exec()
                 .await;
-            if let Some(stopped) = self.record(&path, saved, now) {
+            if let Some(stopped) = self.record(&path, version, saved, now) {
                 return Ok(Some(stopped));
             }
         }
@@ -96,6 +119,7 @@ impl<'a, C: SaveOutputClients> NewOutputListener<'a, C> {
     fn record(
         &mut self,
         path: &Path,
+        version: FileVersion,
         saved: Result<String, SaveError>,
         now: Instant,
     ) -> Option<Stopped> {
@@ -103,7 +127,11 @@ impl<'a, C: SaveOutputClients> NewOutputListener<'a, C> {
         match saved {
             Ok(target) => {
                 tracing::info!("uploaded {shown} to {target}");
+                // marked even when it is to be removed: a failed removal must not upload it again
                 self.tracker.uploaded(path);
+                if self.delete_uploaded {
+                    remove_uploaded(path, version);
+                }
             }
             Err(SaveError::TokenRefused) => {
                 tracing::error!("the token was refused at {shown}: uploading nothing more");
