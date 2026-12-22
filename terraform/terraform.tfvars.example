@@ -9,4 +9,3 @@ model_bucket      = "<existing-models-bucket>"    # comfyui/ tree, worker binary
 output_bucket     = "<existing-output-bucket>"    # generated files, public-read
 
 # optional: ec2_instance_types = ["g5.xlarge"], ec2_max_instances = 1, ...
-prompts_bucket    = "<existing-templates-bucket>"  # prompts/ (refine and translate)
