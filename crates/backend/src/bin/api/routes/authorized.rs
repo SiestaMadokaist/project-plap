@@ -14,7 +14,7 @@ use backend::application::{
             },
             compute::{
                 control::InstanceControlSvc, dash_init::InitDashSvc, list::InstanceListSvc,
-                spawn::SpawnSvc,
+                spawn::SpawnSvc, ssh_init::InitSshSvc,
             },
             models::{list::GetListSvc, preview::PreviewSvc},
             uploads::{
@@ -80,6 +80,7 @@ pub fn router() -> Router<AppState> {
         .route(&R::ComputeSpawn.to_string(), post(compute_spawn))
         .route(&R::ComputeControl.to_string(), post(compute_control))
         .route(&R::ComputeDashInit.to_string(), post(compute_dash_init))
+        .route(&R::ComputeSshInit.to_string(), post(compute_ssh_init))
         .route(&R::CommandList.to_string(), post(command_list))
         .route(&R::CommandDelete.to_string(), post(command_delete))
         .route(&R::TemplateList.to_string(), post(template_list))
@@ -447,6 +448,25 @@ async fn compute_dash_init(
     let clients = app.clients.start(&ctx);
     reply(
         InitDashSvc::new(
+            app.repos.as_ref(),
+            &clients,
+            &ctx,
+            p.try_into()?,
+            Timestamp::now(),
+        )
+        .exec()
+        .await,
+    )
+}
+
+async fn compute_ssh_init(
+    State(app): State<AppState>,
+    Ctx(ctx): Ctx,
+    Payload(p): Payload,
+) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(
+        InitSshSvc::new(
             app.repos.as_ref(),
             &clients,
             &ctx,

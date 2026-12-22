@@ -7,7 +7,7 @@
 | `public/` | `challenge`, `login`, `health` (no auth) |
 | `models/` | `list`, `preview`, `user-models`, `workflows`, `workflow-meta` |
 | `agents/` | `cp-model`, `list`, `delete`, `push-queue`, `push-call` |
-| `compute/` | `list`, `spawn`, `control`, `dash-init` (owner only) |
+| `compute/` | `list`, `spawn`, `control`, `dash-init`, `ssh-init` (owner only) |
 | `hq/` | `presign`, `presign-attributed`, `worker-token` (owner only), `list-uploads`, `list-upload-dates` |
 | `story/` | `themes`, `list`, `create`, `read`, `delete` |
 

@@ -23,6 +23,7 @@ Lambda runtime is `provided.al2023` on `arm64` (Graviton). Each Lambda ships its
 The repo is public, so no domain, bucket or account name is in the tracked files. Two gitignored files supply them:
 
 - `terraform/terraform.tfvars` (from `terraform/terraform.tfvars.example`): the hosted zone, the six domains and the `model_bucket` / `output_bucket` names. The API and cron also need `PROMPTS_REGION`, `PROMPTS_BUCKET` and `PROMPTS_ROOTDIR=prompts/` in their env files; the folder holds `refine-image.txt`, `refine-video.txt` and `translate.txt`. The Lambda roles can read only the buckets terraform names, so keep the prompts in the output bucket. None has a default, so terraform stops if one is missing.
+- `POST /hq/compute/ssh/init` (owner only) sets up a machine rented by hand anywhere. The API needs `WORKER_REGION`, `WORKER_BUCKET` (the model bucket) and `WORKER_ROOTDIR=worker/` in `envs/.env.api`; the private key for a provider, if you log in by key, is the object `worker/sshkey/<provider>` (a key with no passphrase; upload it with the aws cli). Its slots are rows of the workers table with `platform` `ssh`, made by hand.
 - `terraform/backend.hcl` (from `terraform/backend.hcl.example`): the S3 bucket and region holding the state. A backend block can't read variables, so `make tf-init` passes this file with `-backend-config`.
 
 Application config lives in the dotenv files under `envs/` (gitignored), which is where bucket names for the code go (`BILLING_BUCKET`, `OUTPUT_BUCKET`, `MODEL_BUCKET`, ...).

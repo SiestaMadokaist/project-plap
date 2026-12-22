@@ -62,6 +62,13 @@ pub struct ApiEnv {
     pub model_bucket: String,
     pub model_rootdir: StoragePrefix,
 
+    /// where the private keys for `/hq/compute/ssh/init` are, as `<WORKER_ROOTDIR>sshkey/<provider>`.
+    /// The model bucket, but a root that is not under `MODEL_ROOTDIR`: no endpoint that reads or
+    /// presigns a model path can reach it.
+    pub worker_region: ComputeRegion,
+    pub worker_bucket: String,
+    pub worker_rootdir: StoragePrefix,
+
     pub template_region: ComputeRegion,
     pub template_bucket: String,
     pub template_rootdir: StoragePrefix,
@@ -267,6 +274,14 @@ impl ApiEnv {
             model_rootdir: env::var("MODEL_ROOTDIR")
                 .map(StoragePrefix)
                 .expect("MODEL_ROOTDIR must be set"),
+
+            worker_region: env::var("WORKER_REGION")
+                .and_then(ComputeRegion::from_env)
+                .expect("WORKER_REGION must be set"),
+            worker_bucket: env::var("WORKER_BUCKET").expect("WORKER_BUCKET must be set"),
+            worker_rootdir: env::var("WORKER_ROOTDIR")
+                .map(StoragePrefix)
+                .expect("WORKER_ROOTDIR must be set"),
 
             user_salt: env::var("USER_SALT").expect("USER_SALT must be set"),
             i2v_host: env::var("I2V_HOST").map(URL).expect("I2V_HOST must be set"),

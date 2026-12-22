@@ -50,6 +50,9 @@ pub enum AuthorizedRoute {
     /// owner only: set up a rented dash machine as a worker
     #[serde(rename = "/hq/compute/dash/init")]
     ComputeDashInit,
+    /// owner only: set up a machine rented anywhere, with a login or the key kept for its provider
+    #[serde(rename = "/hq/compute/ssh/init")]
+    ComputeSshInit,
     /// owner only: a token for a `local` slot
     #[serde(rename = "/hq/workers/token")]
     HQWorkerToken,

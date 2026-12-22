@@ -1,0 +1,36 @@
+info:
+  name: Initialize a machine rented anywhere, over ssh (owner only)
+  type: http
+  seq: 5
+
+http:
+  method: POST
+  url: "{{baseUrl}}/hq/compute/ssh/init"
+  body:
+    type: json
+    data: |-
+      {
+        "provider": "dash",
+        "ip": "203.0.113.5",
+        "port": 22,
+        "login": { "password": { "username": "root", "password": "" } },
+        "profile": "anima-4090"
+      }
+  auth:
+    type: bearer
+    token: "{{token}}"
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  Gives a machine rented by hand a slot of the `ssh` platform, a token and its files, and starts `start.sh` on it.
+  `provider` is where it was rented (lowercase letters, digits, `_`, `-`): it names the key kept for it and is in the
+  Discord message when the slot ends. `login` is `{ "password": { username, password } }`, or
+  `{ "key": { "username": "root" } }` to use the private key at `worker/sshkey/<provider>` of the worker storage.
+  `host_key` (optional): the machine's `SHA256:...` host key fingerprint, checked before any password or key is sent.
+  Answers `{worker, expires_at}`. Sending it again for the same machine starts its lifetime over, and gives the worker
+  a new token. Never put a real password in this file: type it for the one call.

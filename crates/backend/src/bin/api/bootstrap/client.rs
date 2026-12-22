@@ -10,7 +10,7 @@ use backend::{
                 HasAttributionSigner, HasAuthValidator, HasCompute, HasCostClient, HasDash,
                 HasDashBootstrap, HasDiffusion, HasGpuPreset, HasModelResolver, HasModelStorage,
                 HasNotification, HasOutputStorage, HasPush, HasRateClient, HasRefiner,
-                HasRemoteShell, HasWorkerTokenIssuer, HasWorkerTokenValidator,
+                HasRemoteShell, HasSshKeys, HasWorkerTokenIssuer, HasWorkerTokenValidator,
             },
             diffusions::DiffusionClient,
         },
@@ -31,6 +31,7 @@ use backend::{
         notifications::discord::Discord,
         refiners::ollama::OllamaRefiner,
         ssh::RusshShell,
+        ssh_keys::S3SshKeys,
         storage::{prompts::StoredPrompts, s3::S3Storage},
     },
 };
@@ -52,6 +53,7 @@ struct StaticClients {
     workflows: WorkflowCache,
     dash: DashHttp,
     shell: RusshShell,
+    ssh_keys: S3SshKeys<S3Storage>,
     dash_bootstrap: DashBootstrap,
     civitai: CivitaiAPI,
     cost: AwsCostExplorer,
@@ -101,6 +103,16 @@ impl StaticClients {
             },
             civitai: civitai_api(env),
             shell: RusshShell::default(),
+            ssh_keys: S3SshKeys::new(S3Storage::new(
+                config.clone(),
+                env.worker_region,
+                env.worker_bucket.clone(),
+                env.worker_rootdir.clone(),
+                "/tmp/".into(),
+                MAX_SIZE,
+                // only read from
+                None,
+            )),
             dash_bootstrap: match &env.dash {
                 Some(dash) => dash.bootstrap.clone(),
                 // never read: the disabled client refuses first
@@ -388,6 +400,13 @@ impl<A: ClientCtx> HasRemoteShell for ApiClients<'_, A> {
     type Shell = RusshShell;
     fn remote_shell(&self) -> &Self::Shell {
         &self.statics.shell
+    }
+}
+
+impl<A: ClientCtx> HasSshKeys for ApiClients<'_, A> {
+    type Keys = S3SshKeys<S3Storage>;
+    fn ssh_keys(&self) -> &Self::Keys {
+        &self.statics.ssh_keys
     }
 }
 
