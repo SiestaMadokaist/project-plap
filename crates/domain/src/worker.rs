@@ -33,6 +33,11 @@ pub enum Platform {
     Local,
     Ec2,
     Dash,
+    /// A machine rented by hand anywhere, set up over ssh with a login the owner gives
+    /// (`InitSshSvc`). Its rows are made by hand, like dash's. **Nothing here can stop it**: no
+    /// platform client lists or terminates it, so the reaper only ends its slot and says so
+    /// (Discord), and the owner destroys the machine where it was rented.
+    Ssh,
 }
 displayable!(Platform);
 

@@ -17,5 +17,6 @@ pub mod raws;
 pub mod refiners;
 pub mod repos;
 pub mod ssh;
+pub mod ssh_keys;
 pub mod storage;
 pub mod translators;

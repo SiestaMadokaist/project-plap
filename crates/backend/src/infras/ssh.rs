@@ -3,7 +3,10 @@
 use std::{sync::Arc, time::Duration};
 
 use domain::{
-    commands::dash::{DashInstanceId, DashSshEndpoint},
+    commands::{
+        dash::{DashInstanceId, DashSshEndpoint},
+        ssh::SshTarget,
+    },
     errors::DomainError,
 };
 use russh::{client, keys::PublicKeyOrCertificate, ChannelMsg, Disconnect};
@@ -96,6 +99,15 @@ impl RemoteShell for RusshShell {
                     "ssh to {instance} took over {SSH_TIMEOUT_SECONDS} s"
                 )))
             })
+    }
+
+    async fn run_as(
+        &self,
+        _target: &SshTarget,
+        _command: &str,
+        _stdin: &[u8],
+    ) -> Result<(), DomainError> {
+        todo!("ssh: RusshShell::run_as: run_once for a Password or Key login (authenticate_publickey), check target.host_key in AnyHost before authenticating, same SSH_TIMEOUT_SECONDS")
     }
 }
 

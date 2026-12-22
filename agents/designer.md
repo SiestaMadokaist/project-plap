@@ -88,6 +88,15 @@ new files that nothing live calls yet. Changing a live usecase or a bootstrap to
 types is the implementer's step: write it down, in order, in `todos/feats/` (a plan doc with a `Status:` line, see `AGENTS.md`), with what has to be
 true before each step (what must be implemented, deployed, or migrated first).
 
+**A signature change that breaks existing code is yours to fix, top-down.** When a design changes
+something that already exists (a parameter added, a new enum variant that a `match` must cover), fix
+the callers and the tests in the same pass, with real code. Do not leave them as compile errors, and
+do not cover them with a `todo!()`. The existing, higher-level code keeps working; only the new
+functions beneath it are `todo!()`. A new `match` arm for a case that is not built yet returns an
+error the caller can handle, never a panic. This is not the same as the rule above: pointing live code
+at the new types for its own sake stays the implementer's step. Name each caller you had to fix in the
+report.
+
 ## Infrastructure (write mode)
 
 Assume the git repository is publicly visible. Hide as much information as possible.

@@ -30,17 +30,21 @@ pub enum InitSlot {
     Free(WorkerId),
 }
 
-/// From the dash slots: the one `instance` holds, else any `Terminated` one (a slot that still names
-/// a machine but was freed is free). `None` when every slot is another machine's: the limit on how
+/// From the slots of `platform` (dash or ssh): the one `instance` holds, else any `Terminated` one
+/// (a slot that still names a machine but was freed is free). `None` when every slot is another machine's: the limit on how
 /// many run at once. Rows of other platforms are never picked. One machine, one slot.
-pub fn init_slot(slots: &[Worker], instance: &WorkerInstanceId) -> Option<InitSlot> {
-    let dash = || slots.iter().filter(|w| w.platform == Platform::Dash);
-    let held = dash()
+pub fn init_slot(
+    slots: &[Worker],
+    platform: Platform,
+    instance: &WorkerInstanceId,
+) -> Option<InitSlot> {
+    let of_platform = || slots.iter().filter(|w| w.platform == platform);
+    let held = of_platform()
         .find(|w| w.status != WorkerStatus::Terminated && w.instance_id.as_ref() == Some(instance));
     if let Some(slot) = held {
         return Some(InitSlot::Held(slot.id.clone()));
     }
-    dash()
+    of_platform()
         .filter(|w| w.status == WorkerStatus::Terminated)
         .min_by(|a, b| a.id.0.cmp(&b.id.0))
         .map(|w| InitSlot::Free(w.id.clone()))
@@ -268,14 +272,14 @@ mod tests {
         let mine = WorkerInstanceId("i-abc".into());
         let other = WorkerInstanceId("i-def".into());
         assert_eq!(
-            init_slot(&slots, &mine),
+            init_slot(&slots, Platform::Dash, &mine),
             Some(InitSlot::Held(WorkerId("dash2".into())))
         );
         assert_eq!(
-            init_slot(&slots, &other),
+            init_slot(&slots, Platform::Dash, &other),
             Some(InitSlot::Free(WorkerId("dash1".into())))
         );
-        assert_eq!(init_slot(&slots[1..], &other), None);
+        assert_eq!(init_slot(&slots[1..], Platform::Dash, &other), None);
     }
 
     #[test]

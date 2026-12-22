@@ -113,7 +113,7 @@ impl<R: InitDashRepos, C: InitDashClients> InitDashSvc<'_, R, C> {
     /// the slot the machine is set up in, and whether it was claimed here
     async fn slot(&self, instance: &WorkerInstanceId) -> Result<(Worker, bool), DomainError> {
         let slots = self.repos.worker().list_by_platform(Platform::Dash).await?;
-        match init_slot(&slots, instance) {
+        match init_slot(&slots, Platform::Dash, instance) {
             None => Err(DomainError::Prerequisite(
                 "every dash slot is in use".into(),
             )),

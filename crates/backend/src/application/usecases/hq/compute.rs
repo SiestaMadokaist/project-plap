@@ -5,6 +5,7 @@ pub mod dash_init;
 pub mod dash_spawn;
 pub mod list;
 pub mod spawn;
+pub mod ssh_init;
 
 use std::net::IpAddr;
 

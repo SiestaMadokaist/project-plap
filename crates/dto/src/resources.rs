@@ -10,6 +10,7 @@ pub mod models;
 pub mod presets;
 pub mod reaper;
 pub mod refiner;
+pub mod ssh;
 pub mod templates;
 pub mod translations;
 pub mod uploads;

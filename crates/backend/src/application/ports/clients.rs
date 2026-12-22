@@ -15,6 +15,7 @@ pub mod push;
 pub mod raws;
 pub mod refiner;
 pub mod remote_shell;
+pub mod ssh_keys;
 pub mod storage;
 pub mod token;
 pub mod translator;

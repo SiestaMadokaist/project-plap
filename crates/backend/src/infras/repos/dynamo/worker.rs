@@ -323,4 +323,13 @@ impl WorkerRepository for DDBWorkerRepository {
             )),
         }
     }
+
+    async fn renew(
+        &self,
+        _id: &WorkerId,
+        _generation: Generation,
+        _now: Timestamp,
+    ) -> Result<bool, WorkerError> {
+        todo!("ssh: DDBWorkerRepository::renew: UpdateItem SET spawnedAt, lastActivity = now, if generation matches and status is starting or active; a failed condition is Ok(false)")
+    }
 }

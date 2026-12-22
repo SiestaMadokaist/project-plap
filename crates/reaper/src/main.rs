@@ -68,6 +68,10 @@ async fn handler(
         Platform::Dash => Err(domain::errors::DomainError::Prerequisite(
             "the reaper does not run for dash yet".into(),
         )),
+        // its pass (end the slot, tell Discord, stop nothing) is todos/feats/ssh-init.md
+        Platform::Ssh => Err(domain::errors::DomainError::Prerequisite(
+            "the reaper does not run for ssh yet".into(),
+        )),
         Platform::Local => Err(domain::errors::DomainError::ValidationError(
             "the local worker is not reaped".into(),
         )),

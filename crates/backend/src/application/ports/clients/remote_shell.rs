@@ -1,5 +1,8 @@
 use domain::{
-    commands::dash::{DashInstanceId, DashSshEndpoint},
+    commands::{
+        dash::{DashInstanceId, DashSshEndpoint},
+        ssh::SshTarget,
+    },
     errors::DomainError,
 };
 
@@ -14,6 +17,21 @@ pub trait RemoteShell {
         &self,
         instance: &DashInstanceId,
         host: &DashSshEndpoint,
+        command: &str,
+        stdin: &[u8],
+    ) -> Result<(), DomainError>;
+
+    /// As `run`, for a machine the owner gave a login for (`SshTarget`): with its password, or
+    /// with a private key. When `target.host_key` is set, a machine that shows another host key
+    /// is refused (`NotAllowed`) **before** any password or key is offered. Same limits as
+    /// `run`: one timeout for connect, login and command, a non-zero exit is an error, and
+    /// **neither the password, the key nor `stdin` is ever in an error or a log.**
+    ///
+    /// A skeleton beside `run`, which dash's init still uses: when it is implemented, `run`
+    /// becomes a call to it (a dash endpoint is a `Password` target), and one of them goes.
+    async fn run_as(
+        &self,
+        target: &SshTarget,
         command: &str,
         stdin: &[u8],
     ) -> Result<(), DomainError>;

@@ -107,6 +107,17 @@ resource "aws_iam_role_policy" "api" {
         Resource = ["arn:aws:s3:::${var.model_bucket}/comfyui/*"]
       },
       {
+        # S3SshKeys::key (infras/ssh_keys.rs) -> storage.read() of worker/sshkey/<provider>: the private
+        # keys InitSshSvc logs in to a rented machine with. WORKER_BUCKET is the model bucket, WORKER_ROOTDIR
+        # is `worker/` and NOT under comfyui/, so none of the grants above (nor the model endpoints that
+        # read or presign a path under MODEL_ROOTDIR) reach it. Read only: the owner puts the keys there
+        # with the aws cli, and the api never writes, lists or deletes one.
+        Sid      = "SshKeyRead"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject"]
+        Resource = ["arn:aws:s3:::${var.model_bucket}/worker/sshkey/*"]
+      },
+      {
         # var.output_bucket = OUTPUT_BUCKET (ApiClients, output_storage), objects written with PublicRead ACL.
         # DeleteObject: DeleteSvc::run -> storage.delete() (models/delete.rs) also has to clear generated
         # artifacts out of the output bucket.

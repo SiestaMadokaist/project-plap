@@ -59,4 +59,18 @@ pub trait WorkerRepository {
     /// Sets `last_activity` and nothing else, so it can't overwrite another write to the record.
     /// Idempotent. `NotFound` if there is no such worker.
     async fn touch_activity(&self, id: &WorkerId, at: Timestamp) -> Result<(), WorkerError>;
+
+    /// Starts a held slot's lifetime again: `spawned_at` becomes `now`, and `last_activity` too
+    /// (so the idle clock starts again as well), only if the slot is still at `generation` and
+    /// is `Starting` or `Active`. `status`, `generation` and `instance_id` are not touched, so
+    /// the tokens already out stay good and the new one is for the same generation. `false`
+    /// when it is not (freed, or claimed again, since it was read): no error, and nothing is
+    /// written. This is what a second init of the same ssh machine does, so that the owner can
+    /// carry on after a lifetime ended without editing the table.
+    async fn renew(
+        &self,
+        id: &WorkerId,
+        generation: Generation,
+        now: Timestamp,
+    ) -> Result<bool, WorkerError>;
 }

@@ -130,6 +130,11 @@ pub trait HasRemoteShell {
     fn remote_shell(&self) -> &Self::Shell;
 }
 
+pub trait HasSshKeys {
+    type Keys: crate::application::ports::clients::ssh_keys::SshKeys;
+    fn ssh_keys(&self) -> &Self::Keys;
+}
+
 /// where a dash machine gets `start.sh` from, and the api it calls
 pub trait HasDashBootstrap {
     fn dash_bootstrap(&self) -> &domain::worker::startup::DashBootstrap;
