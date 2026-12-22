@@ -91,8 +91,14 @@ pub struct DashBootstrap {
 }
 
 /// The one command run on the machine. It must:
-/// - download `start.sh`, then run it with `PLAP_API_BASE`, `PLAP_WS` (if there is one, quoted as
-///   the rest) and the profile's name;
+/// - read its stdin to the end first (a command that exits before reading it would make the
+///   client's write fail, hiding why), then refuse, with exit status [`START_BUSY_EXIT`], when
+///   an earlier `start.sh` is still running: it is installing, and a second run would work on its
+///   files. The token that came with this one is removed, never kept;
+/// - download `start.sh` under another name and **rename** it over the old one: a script bash is
+///   still reading is not written into, so a run that began earlier is not broken by a repeat;
+/// - then run it with `PLAP_API_BASE`, `PLAP_WS` (if there is one, quoted as the rest) and the
+///   profile's name;
 /// - hand it this command's **stdin** (a `MachineStart` as JSON): a background job of a
 ///   non-interactive shell gets `/dev/null` unless it is redirected;
 /// - run it under `nohup` with its output in a log, and **return at once**: the request that runs
@@ -101,7 +107,12 @@ pub struct DashBootstrap {
 ///
 /// The token is never part of the command (`ps` shows those). Stdin goes through a 0600 file that
 /// is removed as soon as it is opened, so nothing is left on the disk. The output is in
-/// `~/start.log`: what `start.sh` does after this returns is not seen by the api.
+/// `~/start.log`, appended to (a repeat does not cut a run that is writing to it): what `start.sh`
+/// does after this returns is not seen by the api.
+///
+/// Safe to repeat: a machine that is set up is given the new token, and its worker is restarted
+/// with it, without installing again when the files are the same as the last install's
+/// (`start.sh` decides, by a fingerprint of the files it downloads).
 pub fn start_command(bootstrap: &DashBootstrap, profile: DashProfile) -> String {
     let url = shell_quoted(&bootstrap.start_sh_url.0);
     let api = shell_quoted(&bootstrap.api_base.0);
@@ -115,14 +126,23 @@ pub fn start_command(bootstrap: &DashBootstrap, profile: DashProfile) -> String 
         "umask 077".to_string(),
         "cat > .start-input".to_string(),
         "exec 3< .start-input".to_string(),
+        // `start.sh`'s own guard (it is the same pid file), asked here, where the api sees the answer
+        format!(
+            "if [ -f \"${{APPS:-$HOME/apps}}/.start.pid\" ] && kill -0 \"$(cat \"${{APPS:-$HOME/apps}}/.start.pid\")\" 2>/dev/null; then rm -f .start-input; echo 'start.sh is already running' >&2; exit {START_BUSY_EXIT}; fi"
+        ),
         "rm -f .start-input".to_string(),
         // only for that file: what start.sh installs is for the usual readers
         "umask 022".to_string(),
-        format!("curl -fsSL --max-time 10 {url} -o start.sh"),
-        format!("PLAP_API_BASE={api}{ws} nohup bash start.sh {profile} <&3 > start.log 2>&1 &"),
+        format!("curl -fsSL --max-time 10 {url} -o start.sh.part"),
+        "mv -f start.sh.part start.sh".to_string(),
+        format!("PLAP_API_BASE={api}{ws} nohup bash start.sh {profile} <&3 >> start.log 2>&1 &"),
     ]
     .join("\n")
 }
+
+/// The exit status of [`start_command`] when an earlier `start.sh` is still installing: nothing was
+/// started and nothing was kept. The caller sees a failed command, and the owner asks again later.
+pub const START_BUSY_EXIT: u8 = 3;
 
 /// One file the machine downloads, from a presigned url of the private bucket.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -377,5 +397,28 @@ mod tests {
         );
         assert!(command.ends_with('&'));
         assert!(command.find("umask 022") > command.find("cat > .start-input"));
+    }
+
+    #[test]
+    fn a_repeat_does_not_write_into_what_a_running_install_reads() {
+        let bootstrap = DashBootstrap {
+            start_sh_url: URL("https://files.test/start.sh".into()),
+            api_base: URL("https://api.test".into()),
+            ws_url: None,
+        };
+        let command = start_command(&bootstrap, DashProfile::Anima4090);
+        // the input is read before any refusal, and a refusal keeps nothing
+        let read = command.find("cat > .start-input").unwrap();
+        let busy = command.find(&format!("exit {START_BUSY_EXIT}")).unwrap();
+        assert!(read < busy);
+        assert!(command[..busy].contains("rm -f .start-input"));
+        // the busy check is before anything is downloaded or started
+        assert!(busy < command.find("curl").unwrap());
+        // renamed over, never downloaded over, and the log is appended to
+        assert!(command.contains("-o start.sh.part"));
+        assert!(command.contains("mv -f start.sh.part start.sh"));
+        assert!(!command.contains("-o start.sh\n"));
+        assert!(command.contains(">> start.log 2>&1 &"));
+        assert!(!command.contains(" > start.log"));
     }
 }
