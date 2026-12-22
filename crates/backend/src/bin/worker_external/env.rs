@@ -7,6 +7,7 @@ use pkg::{auth::claims::JWT, types::strings::URL, utils::var_or};
 pub struct ExternalEnv {
     sanity_run: String,
     stable_seconds: String,
+    work_poll_seconds: String,
 
     pub sentry_dsn: Option<String>,
     pub sentry_env: String,
@@ -33,6 +34,7 @@ impl ExternalEnv {
         Self {
             sanity_run: var_or("SANITY_RUN", "false"),
             stable_seconds: var_or("STABLE_SECONDS", "1"),
+            work_poll_seconds: var_or("WORK_POLL_SECONDS", "10"),
 
             sentry_dsn: env::var("SENTRY_DSN").ok().filter(|s| !s.is_empty()),
             sentry_env: var_or("SENTRY_ENV", "unknown"),
@@ -61,6 +63,16 @@ impl ExternalEnv {
 
     pub fn sanity_run(&self) -> bool {
         self.sanity_run == "true"
+    }
+
+    /// `WORK_POLL_SECONDS` (default 10): how often work is asked for without being rung
+    pub fn work_poll(&self) -> Duration {
+        let seconds: u64 = self
+            .work_poll_seconds
+            .parse()
+            .expect("WORK_POLL_SECONDS must be an integer");
+        assert!(seconds > 0, "WORK_POLL_SECONDS must be above 0");
+        Duration::from_secs(seconds)
     }
 
     /// how long a file must stay unchanged before it is looked into

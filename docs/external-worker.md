@@ -26,5 +26,6 @@
 | `WORKER_TOKEN` | the token of this machine's slot; a secret |
 | `UPLOAD_PREFIX` | optional, default `outputs` |
 | `STABLE_SECONDS` | optional, default 1 |
+| `WORK_POLL_SECONDS` | optional, default 10: how often work is asked for without being rung (above 0) |
 
 The output bucket must have ACLs enabled (not "bucket owner enforced") for `public-read` to work.

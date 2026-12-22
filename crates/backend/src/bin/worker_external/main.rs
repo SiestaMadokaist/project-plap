@@ -2,8 +2,6 @@
 //! AWS credentials. All it can do, with its worker token, is upload to the urls the api signs and
 //! download the models the api hands it.
 
-use std::time::Duration;
-
 use backend::{
     infras::plap::{doorbell::WsDoorbell, worker_uploads::TOKEN_REFUSED_EXIT},
     trigger::{
@@ -18,9 +16,6 @@ mod env;
 use bootstrap::client::ExternalClients;
 use env::ExternalEnv;
 
-/// how often work is asked for without being rung
-const WORK_POLL: Duration = Duration::from_secs(10);
-
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
     backend::init_env();
@@ -31,6 +26,8 @@ async fn main() -> anyhow::Result<()> {
         std::env::set_var("RUST_LOG", "info");
     }
     backend::init_tracing();
+    // read before the sanity run ends, so a wrong value is found there
+    let work_poll = env.work_poll();
     // make sure no missing env in the build
     tracing::debug!("sanity run: {}", env.sanity_run());
     if env.sanity_run() {
@@ -48,7 +45,7 @@ async fn main() -> anyhow::Result<()> {
     let stopped = match &env.models_dir {
         Some(models_dir) => {
             let doorbell = WsDoorbell::new(env.ws_url.clone(), env.token.clone());
-            let mut work = WorkQ::new(&clients, doorbell, models_dir.clone(), WORK_POLL);
+            let mut work = WorkQ::new(&clients, doorbell, models_dir.clone(), work_poll);
             // the token is one and the same: refused to either, it is refused
             tokio::select! {
                 stopped = output_listener.run() => stopped?,
