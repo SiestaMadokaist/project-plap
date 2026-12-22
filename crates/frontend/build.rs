@@ -12,6 +12,7 @@ const KEYS: &[&str] = &[
     "PLAP_MODEL_BUCKET",
     "PLAP_IO_BUCKET",
     "PLAP_WS",
+    "PLAP_THUMB_BATCH",
 ];
 
 /// Keys a release build can't go without. `PLAP_WS` is not here: empty means "don't listen".
