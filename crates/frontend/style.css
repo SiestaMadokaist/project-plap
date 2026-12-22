@@ -581,6 +581,14 @@ body {
   word-break: break-word;
 }
 
+.evaluated summary {
+  cursor: pointer;
+}
+
+.evaluated[open] summary {
+  margin-bottom: 6px;
+}
+
 .variable-row .cmd-main {
   flex-direction: row;
   align-items: center;

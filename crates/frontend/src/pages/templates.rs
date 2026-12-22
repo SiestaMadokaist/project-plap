@@ -1116,10 +1116,14 @@ fn SceneRow(
                             .map(|text| view! { <p class="muted keyword-preview">"→ " {text}</p> })
                     }}
 
-                    <label class="field-label">"Evaluated (prompt with params filled in)"</label>
-                    <pre class="preview-json tpl-compiled">
-                        {move || evaluated.get().unwrap_or_else(|| "(not evaluated)".to_string())}
-                    </pre>
+                    <details class="evaluated">
+                        <summary class="field-label">"Evaluated (prompt with params filled in)"</summary>
+                        <pre class="preview-json tpl-compiled">
+                            {move || {
+                                evaluated.get().unwrap_or_else(|| "(not evaluated)".to_string())
+                            }}
+                        </pre>
+                    </details>
 
                     <div class="label-row">
                         <label class="field-label">
