@@ -13,8 +13,9 @@ use backend::application::{
                 list_command::ListCommand, queue::QueueInferenceSvc,
             },
             compute::{
-                control::InstanceControlSvc, dash_init::InitDashSvc, list::InstanceListSvc,
-                spawn::SpawnSvc, ssh_init::InitSshSvc,
+                control::InstanceControlSvc, dash_init::InitDashSvc, dash_renew::RenewDashSvc,
+                list::InstanceListSvc, spawn::SpawnSvc, ssh_init::InitSshSvc,
+                ssh_renew::RenewSshSvc,
             },
             models::{list::GetListSvc, preview::PreviewSvc},
             uploads::{
@@ -81,6 +82,8 @@ pub fn router() -> Router<AppState> {
         .route(&R::ComputeControl.to_string(), post(compute_control))
         .route(&R::ComputeDashInit.to_string(), post(compute_dash_init))
         .route(&R::ComputeSshInit.to_string(), post(compute_ssh_init))
+        .route(&R::ComputeDashRenew.to_string(), post(compute_dash_renew))
+        .route(&R::ComputeSshRenew.to_string(), post(compute_ssh_renew))
         .route(&R::CommandList.to_string(), post(command_list))
         .route(&R::CommandDelete.to_string(), post(command_delete))
         .route(&R::TemplateList.to_string(), post(template_list))
@@ -467,6 +470,44 @@ async fn compute_ssh_init(
     let clients = app.clients.start(&ctx);
     reply(
         InitSshSvc::new(
+            app.repos.as_ref(),
+            &clients,
+            &ctx,
+            p.try_into()?,
+            Timestamp::now(),
+        )
+        .exec()
+        .await,
+    )
+}
+
+async fn compute_dash_renew(
+    State(app): State<AppState>,
+    Ctx(ctx): Ctx,
+    Payload(p): Payload,
+) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(
+        RenewDashSvc::new(
+            app.repos.as_ref(),
+            &clients,
+            &ctx,
+            p.try_into()?,
+            Timestamp::now(),
+        )
+        .exec()
+        .await,
+    )
+}
+
+async fn compute_ssh_renew(
+    State(app): State<AppState>,
+    Ctx(ctx): Ctx,
+    Payload(p): Payload,
+) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(
+        RenewSshSvc::new(
             app.repos.as_ref(),
             &clients,
             &ctx,
