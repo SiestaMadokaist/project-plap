@@ -527,10 +527,17 @@ body {
   min-height: 52px;
 }
 
-/* the latest result of a scene */
+/* the latest result of a scene. Waiting, empty and loaded are the same height,
+   so nothing moves as the image arrives */
+.preview-result,
+.preview-empty {
+  height: 420px;
+}
+
 .preview-result {
   display: flex;
   flex-direction: column;
+  justify-content: center;
   align-items: flex-start;
   gap: 4px;
 }
@@ -538,7 +545,6 @@ body {
 .preview-empty {
   display: grid;
   place-items: center;
-  min-height: 200px;
   padding: 8px;
   border: 1px dashed var(--border);
   border-radius: 10px;
@@ -556,6 +562,7 @@ body {
 }
 
 .preview-open img {
+  display: block;
   max-width: 100%;
   max-height: 420px;
   border: 1px solid var(--border);
@@ -2009,13 +2016,19 @@ body {
 }
 
 .compact .preview-result,
+.compact .preview-empty {
+  height: 300px;
+}
+
+.compact .preview-result,
 .compact .preview-open {
   width: 100%;
 }
 
+.compact .preview-open,
 .compact .preview-open img {
   width: 100%;
-  max-height: none;
+  height: 100%;
 }
 
 @media (max-width: 1100px) {
