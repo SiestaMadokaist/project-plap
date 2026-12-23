@@ -2,7 +2,7 @@ use std::net::IpAddr;
 
 use domain::{
     commands::ssh::{HostKey, SshProvider},
-    worker::startup::DashProfile,
+    worker::{startup::DashProfile, WorkerInstanceId},
 };
 use pkg::{auth::claims::WorkerId, json_type, types::time::Timestamp};
 use serde::{Deserialize, Serialize};
@@ -66,3 +66,29 @@ pub struct InitSshResponse {
     pub expires_at: Timestamp,
 }
 impl DTO for InitSshResponse {}
+
+/// Body of `POST /hq/compute/ssh/renew`: give a machine that is set up more time. The login is
+/// asked for again because the api keeps none.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct RenewSshPayload {
+    /// the id the machine holds its slot under (`is_plain_instance_id`)
+    pub instance_id: WorkerInstanceId,
+    /// names the key kept for it, when `login` is a key
+    pub provider: SshProvider,
+    pub ip: IpAddr,
+    pub port: u16,
+    pub login: InitSshLogin,
+    #[serde(default)]
+    pub host_key: Option<HostKey>,
+}
+json_type!(RenewSshPayload);
+
+/// The token is the machine's: it is not in here.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct RenewSshResponse {
+    /// the slot it holds
+    pub worker: WorkerId,
+    /// when the new token stops working, unix seconds
+    pub expires_at: Timestamp,
+}
+impl DTO for RenewSshResponse {}

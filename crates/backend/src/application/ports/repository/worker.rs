@@ -73,4 +73,17 @@ pub trait WorkerRepository {
         generation: Generation,
         now: Timestamp,
     ) -> Result<bool, WorkerError>;
+
+    /// `renew`, and a new generation: `generation` becomes `next()`, `spawned_at` and
+    /// `last_activity` are `now`, only if the slot is still at `generation` and is `Starting` or
+    /// `Active`. `status`, `status_since` and `instance_id` are not touched. **Every token
+    /// already out is refused from this write on**, so the machine has none that works until it
+    /// is given one for the new generation. Gives the row as written; `None` when the slot was
+    /// freed or claimed again since it was read, and nothing is written.
+    async fn renew_generation(
+        &self,
+        id: &WorkerId,
+        generation: Generation,
+        now: Timestamp,
+    ) -> Result<Option<Worker>, WorkerError>;
 }

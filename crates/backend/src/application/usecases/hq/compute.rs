@@ -2,10 +2,12 @@
 
 pub mod control;
 pub mod dash_init;
+pub mod dash_renew;
 pub mod dash_spawn;
 pub mod list;
 pub mod spawn;
 pub mod ssh_init;
+pub mod ssh_renew;
 
 use std::net::IpAddr;
 

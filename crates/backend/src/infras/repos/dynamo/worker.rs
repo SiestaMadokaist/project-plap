@@ -353,4 +353,13 @@ impl WorkerRepository for DDBWorkerRepository {
             )),
         }
     }
+
+    async fn renew_generation(
+        &self,
+        _id: &WorkerId,
+        _generation: Generation,
+        _now: Timestamp,
+    ) -> Result<Option<Worker>, WorkerError> {
+        todo!("renew: conditional update that bumps the generation and returns the new row")
+    }
 }

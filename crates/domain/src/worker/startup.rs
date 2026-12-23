@@ -187,6 +187,37 @@ pub fn token_lifetime(worker: &Worker, now: Timestamp) -> Option<Second> {
     (left > 0).then_some(Second(left))
 }
 
+/// The slot of `platform` that `instance` holds (`Starting` or `Active`), for a renew. Never a
+/// free one: a renew claims nothing, so a mistyped id is refused.
+pub fn held_slot<'a>(
+    _slots: &'a [Worker],
+    _platform: Platform,
+    _instance: &WorkerInstanceId,
+) -> Option<&'a Worker> {
+    todo!("renew: the non-terminated slot of the platform whose instance_id is this one")
+}
+
+/// The exit status of [`renew_command`] when the machine has no uploader and no install running:
+/// there is nothing to give a token to, and it has to be set up by an init.
+pub const RENEW_NOT_SET_UP_EXIT: u8 = 4;
+
+/// The one command a renew runs on the machine. `start.sh` is not involved and nothing is
+/// installed. It must:
+/// - read the new token from **stdin** (the raw JWT, never part of the command) and replace
+///   `${APPS:-$HOME/apps}/.worker-token` with it: 0600 from the start, by rename;
+/// - if pm2 has an `uploader` app: restart it (one stopped by a refused token too), and fail
+///   unless its process is still alive a few seconds later (`pm2 pid`, not `pm2 describe`, which
+///   also succeeds for a stopped app);
+/// - else, if `start.sh` is running (`.start.pid`): succeed, the uploader it installs reads the
+///   file when it starts;
+/// - else exit with [`RENEW_NOT_SET_UP_EXIT`].
+///
+/// ComfyUI is not touched. The whole command has to fit in the request (under 30 s). It only
+/// works for the user the machine was set up as: the file is under that home.
+pub fn renew_command() -> String {
+    todo!("renew: the shell command that swaps the token file and restarts the uploader")
+}
+
 /// What a dash machine downloads before it starts, kept as a JSON file in the model storage at
 /// [`MANIFEST_PATH`] so that adding a file is an upload and not a deploy.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

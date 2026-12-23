@@ -32,3 +32,20 @@ pub struct InitDashResponse {
     pub expires_at: Timestamp,
 }
 impl DTO for InitDashResponse {}
+
+/// Body of `POST /hq/compute/dash/renew`: give a machine that is set up more time.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct RenewDashPayload {
+    pub instance_id: DashInstanceId,
+}
+json_type!(RenewDashPayload);
+
+/// The token is the machine's: it is not in here.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct RenewDashResponse {
+    /// the slot it holds
+    pub worker: WorkerId,
+    /// when the new token stops working, unix seconds
+    pub expires_at: Timestamp,
+}
+impl DTO for RenewDashResponse {}
