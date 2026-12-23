@@ -190,11 +190,15 @@ pub fn token_lifetime(worker: &Worker, now: Timestamp) -> Option<Second> {
 /// The slot of `platform` that `instance` holds (`Starting` or `Active`), for a renew. Never a
 /// free one: a renew claims nothing, so a mistyped id is refused.
 pub fn held_slot<'a>(
-    _slots: &'a [Worker],
-    _platform: Platform,
-    _instance: &WorkerInstanceId,
+    slots: &'a [Worker],
+    platform: Platform,
+    instance: &WorkerInstanceId,
 ) -> Option<&'a Worker> {
-    todo!("renew: the non-terminated slot of the platform whose instance_id is this one")
+    slots.iter().find(|w| {
+        w.platform == platform
+            && w.status != WorkerStatus::Terminated
+            && w.instance_id.as_ref() == Some(instance)
+    })
 }
 
 /// The exit status of [`renew_command`] when the machine has no uploader and no install running:
@@ -215,7 +219,31 @@ pub const RENEW_NOT_SET_UP_EXIT: u8 = 4;
 /// ComfyUI is not touched. The whole command has to fit in the request (under 30 s). It only
 /// works for the user the machine was set up as: the file is under that home.
 pub fn renew_command() -> String {
-    todo!("renew: the shell command that swaps the token file and restarts the uploader")
+    [
+        "set -e",
+        "apps=\"${APPS:-$HOME/apps}\"",
+        "umask 077",
+        "mkdir -p \"$apps\"",
+        // a name of its own: `start.sh` writes `.worker-token.part`
+        "new=\"$apps/.worker-token.renew.$$\"",
+        "cat > \"$new\"",
+        "if [ ! -s \"$new\" ]; then rm -f \"$new\"; echo 'no token on stdin' >&2; exit 1; fi",
+        "mv -f \"$new\" \"$apps/.worker-token\"",
+        "umask 022",
+        "if command -v pm2 >/dev/null 2>&1 && pm2 describe uploader >/dev/null 2>&1; then",
+        "  pm2 restart uploader >/dev/null",
+        // one that dies at once is waiting out pm2's restart delay (5 s) by now, with no pid
+        "  sleep 3",
+        "  pid=\"$(pm2 pid uploader)\"",
+        "  case \"$pid\" in ''|0) echo 'the uploader did not stay up' >&2; exit 1 ;; esac",
+        "elif [ -f \"$apps/.start.pid\" ] && kill -0 \"$(cat \"$apps/.start.pid\")\" 2>/dev/null; then",
+        "  echo 'start.sh is running: its uploader will read the token'",
+        "else",
+        "  echo 'this machine is not set up: init it' >&2",
+        &format!("  exit {RENEW_NOT_SET_UP_EXIT}"),
+        "fi",
+    ]
+    .join("\n")
 }
 
 /// What a dash machine downloads before it starts, kept as a JSON file in the model storage at
@@ -331,6 +359,32 @@ mod tests {
             Some(InitSlot::Free(WorkerId("dash1".into())))
         );
         assert_eq!(init_slot(&slots[1..], Platform::Dash, &other), None);
+    }
+
+    #[test]
+    fn only_a_held_slot_of_the_platform_is_found_for_a_renew() {
+        let slot = |platform, status| Worker {
+            instance_id: Some(id("box")),
+            ..worker(platform, status, 0)
+        };
+        for status in [WorkerStatus::Starting, WorkerStatus::Active] {
+            let slots = [slot(Platform::Ssh, status)];
+            assert!(held_slot(&slots, Platform::Ssh, &id("box")).is_some());
+            assert!(held_slot(&slots, Platform::Ssh, &id("other")).is_none());
+            assert!(held_slot(&slots, Platform::Dash, &id("box")).is_none());
+        }
+        let freed = [slot(Platform::Ssh, WorkerStatus::Terminated)];
+        assert!(held_slot(&freed, Platform::Ssh, &id("box")).is_none());
+    }
+
+    #[test]
+    fn a_renew_takes_the_token_on_stdin_and_installs_nothing() {
+        let command = renew_command();
+        assert!(command.contains("cat > \"$new\""));
+        assert!(command.contains("pm2 restart uploader"));
+        assert!(command.contains(&format!("exit {RENEW_NOT_SET_UP_EXIT}")));
+        assert!(!command.contains("start.sh '"));
+        assert!(!command.contains("comfyui"));
     }
 
     #[test]

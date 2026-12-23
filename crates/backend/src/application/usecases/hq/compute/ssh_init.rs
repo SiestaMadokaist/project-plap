@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use domain::{
-    commands::ssh::{ssh_instance_id, SshLogin, SshTarget},
+    commands::ssh::{ssh_instance_id, SshTarget},
     ctx::Context,
     errors::DomainError,
     storage::StoragePath,
@@ -13,27 +13,25 @@ use domain::{
         Platform, Worker, WorkerInstanceId, WorkerStatus,
     },
 };
-use dto::resources::ssh::{InitSshLogin, InitSshPayload, InitSshResponse};
+use dto::resources::ssh::{InitSshPayload, InitSshResponse};
 use pkg::{
     macros::{trait_clients, trait_repos},
     types::time::Timestamp,
 };
 
-use super::assert_owner;
+use super::{assert_owner, assert_public_address, conflict, ssh_target};
 use crate::application::ports::{
     clients::{
         container::{
             HasDashBootstrap, HasModelStorage, HasRemoteShell, HasSshKeys, HasWorkerTokenIssuer,
         },
         remote_shell::RemoteShell,
-        ssh_keys::SshKeys,
         storage::StorageClient,
         worker_token::WorkerTokenIssuer,
     },
     repository::{
         container::{HasUser, HasWorker},
-        error::RepositoryError,
-        worker::{WorkerError, WorkerRepository},
+        worker::WorkerRepository,
     },
     usecase::UsecaseAPI,
 };
@@ -123,55 +121,6 @@ impl<'a, R: InitSshRepos, C: InitSshClients> InitSshSvc<'a, R, C> {
 }
 
 impl<R: InitSshRepos, C: InitSshClients> InitSshSvc<'_, R, C> {
-    /// Steps 2: the payload's login as the one `RemoteShell` takes, reading the key if it needs one.
-    async fn target(&self) -> Result<SshTarget, DomainError> {
-        let login = match &self.payload.login {
-            InitSshLogin::Password { username, password } => SshLogin::Password {
-                username: username.clone(),
-                password: password.clone(),
-            },
-            InitSshLogin::Key { username } => {
-                let provider = &self.payload.provider;
-                let privkey = self
-                    .clients
-                    .ssh_keys()
-                    .key(provider)
-                    .await
-                    .map_err(|e| match e {
-                        DomainError::NotFound => DomainError::Prerequisite(format!(
-                            "no ssh key for {provider}: upload it to worker/sshkey/{provider}"
-                        )),
-                        e => e,
-                    })?;
-                SshLogin::Key {
-                    username: username.clone(),
-                    privkey,
-                }
-            }
-        };
-        Ok(SshTarget {
-            ip: self.payload.ip,
-            port: self.payload.port,
-            login,
-            host_key: self.payload.host_key.clone(),
-        })
-    }
-
-    /// Refuses an address that is not public, before the login is looked at.
-    fn assert_public(&self) -> Result<(), DomainError> {
-        // the check is the target's, and only reads the address: no login yet
-        SshTarget {
-            ip: self.payload.ip,
-            port: self.payload.port,
-            login: SshLogin::Password {
-                username: String::new(),
-                password: String::new(),
-            },
-            host_key: None,
-        }
-        .assert_public()
-    }
-
     /// Steps 3 and 4: the slot the machine is in, and whether it was claimed here (a claimed
     /// one is given back on failure; a held one never).
     async fn slot(&self, instance: &WorkerInstanceId) -> Result<(Worker, bool), DomainError> {
@@ -251,18 +200,21 @@ impl<R: InitSshRepos, C: InitSshClients> InitSshSvc<'_, R, C> {
     }
 }
 
-fn conflict(message: String) -> DomainError {
-    let error: WorkerError = RepositoryError::Conflict(message);
-    error.into()
-}
-
 impl<R: InitSshRepos, C: InitSshClients> UsecaseAPI<InitSshResponse> for InitSshSvc<'_, R, C> {
     async fn exec(&self) -> Result<InitSshResponse, DomainError> {
         assert_owner(self.repos, self.ctx).await?;
         let instance = ssh_instance_id(&self.payload.provider, self.payload.ip, self.payload.port)?;
-        self.assert_public()?;
+        assert_public_address(self.payload.ip, self.payload.port)?;
         // before anything is written: a missing key takes no slot
-        let target = self.target().await?;
+        let target = ssh_target(
+            self.clients.ssh_keys(),
+            &self.payload.provider,
+            self.payload.ip,
+            self.payload.port,
+            &self.payload.login,
+            &self.payload.host_key,
+        )
+        .await?;
         let (slot, claimed) = self.slot(&instance).await?;
         let expires_at = match self.start(&slot, &target).await {
             Ok(expires_at) => expires_at,

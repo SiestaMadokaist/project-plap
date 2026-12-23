@@ -356,10 +356,38 @@ impl WorkerRepository for DDBWorkerRepository {
 
     async fn renew_generation(
         &self,
-        _id: &WorkerId,
-        _generation: Generation,
-        _now: Timestamp,
+        id: &WorkerId,
+        generation: Generation,
+        now: Timestamp,
     ) -> Result<Option<Worker>, WorkerError> {
-        todo!("renew: conditional update that bumps the generation and returns the new row")
+        let result = self
+            .client
+            .update_item()
+            .table_name(&self.table)
+            .key("id", s(&id.0))
+            .condition_expression("#generation = :generation AND #status IN (:starting, :active)")
+            .update_expression("SET #generation = :next, spawnedAt = :now, lastActivity = :now")
+            .expression_attribute_names("#status", "status")
+            .expression_attribute_names("#generation", "generation")
+            .expression_attribute_values(":generation", n(generation.0))
+            .expression_attribute_values(":next", n(generation.next().0))
+            .expression_attribute_values(":starting", s(WorkerStatus::Starting))
+            .expression_attribute_values(":active", s(WorkerStatus::Active))
+            .expression_attribute_values(":now", n(to_ms(now)))
+            .return_values(ReturnValue::AllNew)
+            .send()
+            .await;
+        match result {
+            Ok(out) => {
+                let item = out
+                    .attributes
+                    .ok_or_else(|| serialize("update returned no attributes"))?;
+                worker_of(&item).map(Some)
+            }
+            Err(e) if is_condition_failed(&e) => Ok(None),
+            Err(e) => Err(RepositoryError::Disconnected(
+                DisplayErrorContext(e).to_string(),
+            )),
+        }
     }
 }
