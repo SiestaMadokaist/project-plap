@@ -43,6 +43,26 @@ impl Frame {
     }
 }
 
+/// Where a picture sits in its scene.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Slot {
+    Frame(Frame),
+    /// the result of a still
+    Preview,
+}
+
+/// The pictures the full size view steps through, and the one it starts on.
+#[derive(Clone, Default)]
+pub(super) struct Gallery {
+    images: Vec<String>,
+    at: usize,
+}
+
+/// The position `by` away from `at` among `count`, stopping at either end.
+fn step(at: usize, count: usize, by: isize) -> usize {
+    at.saturating_add_signed(by).min(count.saturating_sub(1))
+}
+
 /// What this session knows about a scene's image, beyond the stored url.
 #[derive(Default)]
 pub(super) struct ImageState {
@@ -113,17 +133,69 @@ impl Doc {
 
     /// What scene `key`'s first image shows: the file picked here, else the stored one.
     pub(super) fn first_image(&self, key: usize) -> Option<String> {
+        self.frame_image(key, Frame::First)
+    }
+
+    /// What scene `key`'s `frame` shows: the file picked here, else the stored one.
+    fn frame_image(&self, key: usize, frame: Frame) -> Option<String> {
         let picked = self
             .images
-            .get(&(key, Frame::First))
+            .get(&(key, frame))
             .and_then(|image| image.preview.clone());
         picked.or_else(|| match &self.scene(key)?.args {
-            InferenceArgs::LTX(i2v) => Frame::First
+            InferenceArgs::LTX(i2v) => frame
                 .url(i2v)
                 .map(|url| url.0.clone())
                 .filter(|url| !url.is_empty()),
             _ => None,
         })
+    }
+
+    /// Every picture of the storyboard, in scene order: the images a video starts and ends
+    /// on, and the result of a still. It starts on scene `key`'s `slot`, shown from `shown`,
+    /// which may not be the address the scene has for it.
+    pub(super) fn gallery(&self, key: usize, slot: Slot, shown: String) -> Gallery {
+        let ends_on_image = self.meta.as_ref().is_some_and(|m| m.last_frame.is_some());
+        let mut images = Vec::new();
+        let mut at = None;
+        for (&scene, draft) in self.keys.iter().zip(&self.storyline.scenes) {
+            let slots = match draft.args {
+                InferenceArgs::LTX(_) if ends_on_image => vec![
+                    (
+                        Slot::Frame(Frame::First),
+                        self.frame_image(scene, Frame::First),
+                    ),
+                    (
+                        Slot::Frame(Frame::Last),
+                        self.frame_image(scene, Frame::Last),
+                    ),
+                ],
+                InferenceArgs::LTX(_) => vec![(
+                    Slot::Frame(Frame::First),
+                    self.frame_image(scene, Frame::First),
+                )],
+                InferenceArgs::Anima(_) => vec![(
+                    Slot::Preview,
+                    draft.preview.as_ref().map(|url| url.0.clone()),
+                )],
+            };
+            for (here, image) in slots {
+                if scene == key && here == slot {
+                    at = Some(images.len());
+                    images.push(shown.clone());
+                } else if let Some(image) = image {
+                    images.push(image);
+                }
+            }
+        }
+        // not found: it is shown on its own
+        match at {
+            Some(at) => Gallery { images, at },
+            None => Gallery {
+                images: vec![shown],
+                at: 0,
+            },
+        }
     }
 
     pub(super) fn is_uploading(&self, key: usize) -> bool {
@@ -293,6 +365,7 @@ fn SceneImage(
     // what the full size view can show: an image that is there and loads
     let viewable = move || source().filter(|s| broken.get().as_ref() != Some(s));
     let viewing = RwSignal::new(false);
+    let gallery = StoredValue::new(Gallery::default());
 
     let thumbnail = move || {
         let Some(source) = source() else {
@@ -333,12 +406,20 @@ fn SceneImage(
             {move || {
                 viewable()
                     .map(|source| {
+                        let open = move |_| {
+                            let found = doc
+                                .with_untracked(|d| {
+                                    d.gallery(scene, Slot::Frame(frame), source.clone())
+                                });
+                            gallery.set_value(found);
+                            viewing.set(true);
+                        };
                         view! {
-                            <button class="link-btn" on:click=move |_| viewing.set(true)>
+                            <button class="link-btn" on:click=open>
                                 "View full size"
                             </button>
                             <Show when=move || viewing.get()>
-                                <ImageModal source=source.clone() alt open=viewing />
+                                <ImageModal gallery=gallery.get_value() alt open=viewing />
                             </Show>
                         }
                     })
@@ -348,17 +429,41 @@ fn SceneImage(
     }
 }
 
-/// `source` as large as the screen allows, over everything else. Click outside
-/// the image, the ✕ or Esc closes it.
+/// A picture of `gallery` as large as the screen allows, over everything else. ← and →
+/// step to the one before or after. Click outside the image, the ✕ or Esc closes it.
 #[component]
-pub(super) fn ImageModal(source: String, alt: &'static str, open: RwSignal<bool>) -> impl IntoView {
+pub(super) fn ImageModal(
+    gallery: Gallery,
+    alt: &'static str,
+    open: RwSignal<bool>,
+) -> impl IntoView {
+    let count = gallery.images.len();
+    let at = RwSignal::new(gallery.at);
+    let images = StoredValue::new(gallery.images);
+    let go = move |by: isize| at.update(|at| *at = step(*at, count, by));
+    // computed here: a `>` inside the view's attributes would end the tag early
+    let at_last = move || at.get() + 1 >= count;
+
     // removed together with the modal
-    let esc = window_event_listener(leptos::ev::keydown, move |ev| {
-        if ev.key() == "Escape" {
-            open.set(false);
+    let keys = window_event_listener(leptos::ev::keydown, move |ev| {
+        if ev.ctrl_key() || ev.alt_key() || ev.meta_key() {
+            return;
+        }
+        match ev.key().as_str() {
+            "Escape" => open.set(false),
+            // the page behind would otherwise scroll as well
+            "ArrowLeft" => {
+                ev.prevent_default();
+                go(-1);
+            }
+            "ArrowRight" => {
+                ev.prevent_default();
+                go(1);
+            }
+            _ => {}
         }
     });
-    on_cleanup(move || esc.remove());
+    on_cleanup(move || keys.remove());
 
     view! {
         <div class="lightbox" on:click=move |_| open.set(false)>
@@ -366,11 +471,28 @@ pub(super) fn ImageModal(source: String, alt: &'static str, open: RwSignal<bool>
                 "✕"
             </button>
             <img
-                src=source
+                src=move || images.with_value(|images| images.get(at.get()).cloned())
                 alt=alt
                 // the image itself isn't a place to close from
                 on:click=|ev| ev.stop_propagation()
             />
+            <Show when=move || { count > 1 }>
+                // neither is this
+                <div class="lightbox-nav" on:click=|ev| ev.stop_propagation()>
+                    <button
+                        class="ghost-btn"
+                        title="Previous (←)"
+                        disabled=move || at.get() == 0
+                        on:click=move |_| go(-1)
+                    >
+                        "‹"
+                    </button>
+                    <span>{move || format!("{} / {count}", at.get() + 1)}</span>
+                    <button class="ghost-btn" title="Next (→)" disabled=at_last on:click=move |_| go(1)>
+                        "›"
+                    </button>
+                </div>
+            </Show>
         </div>
     }
 }
@@ -379,7 +501,15 @@ pub(super) fn ImageModal(source: String, alt: &'static str, open: RwSignal<bool>
 mod tests {
     use pkg::types::strings::Filename;
 
-    use super::storage_name;
+    use super::{step, storage_name};
+
+    #[test]
+    fn stepping_stops_at_either_end() {
+        assert_eq!(step(1, 3, 1), 2);
+        assert_eq!(step(2, 3, 1), 2);
+        assert_eq!(step(1, 3, -1), 0);
+        assert_eq!(step(0, 3, -1), 0);
+    }
 
     #[test]
     fn storage_names_are_valid_filenames() {
