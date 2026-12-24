@@ -2100,6 +2100,7 @@ dependencies = [
 name = "frontend"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "console_error_panic_hook",
  "domain",

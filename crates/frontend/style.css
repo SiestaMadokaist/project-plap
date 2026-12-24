@@ -2084,3 +2084,86 @@ body {
   margin: 0 0 10px;
   font-size: 13px;
 }
+
+/* ---------- ollama ---------- */
+
+.ollama-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* what is asked on the left, the answer on the right */
+.ollama-split {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
+  align-items: start;
+}
+
+.ollama-col {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.ollama-col p {
+  margin: 0;
+}
+
+@media (max-width: 800px) {
+  .ollama-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.ollama-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* one image, centred, and never shown larger than the box */
+.dropzone.ollama-drop {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 360px;
+}
+
+.dropzone.ollama-drop img {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
+}
+
+/* as wide as the column, giving up room to Stop while it shows */
+.ollama-send .primary-btn {
+  flex: 1;
+}
+
+/* the same height with or without the button, so the answer doesn't move */
+.ollama-output-head {
+  justify-content: space-between;
+  min-height: 36px;
+}
+
+.ollama-flag {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.ollama-answer {
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

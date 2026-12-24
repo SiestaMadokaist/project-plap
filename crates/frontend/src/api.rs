@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod ollama;
 pub mod plap;
 pub mod preset;
 pub mod template;
