@@ -119,12 +119,12 @@ resource "aws_iam_role_policy" "api" {
       },
       {
         # S3RecipeRepository (infras/repos/multi/recipe.rs): a user's Ollama recipes. RECIPE_BUCKET is the
-        # model bucket for now, RECIPE_ROOTDIR is `users/`, outside comfyui/. Change this with either.
+        # model bucket for now, RECIPE_ROOTDIR is `recipes/`, outside comfyui/. Change this with either.
         # Listing is ModelBucketList's; these three are read, write and delete.
         Sid      = "RecipeObjects"
         Effect   = "Allow"
         Action   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
-        Resource = ["arn:aws:s3:::${var.model_bucket}/users/*"]
+        Resource = ["arn:aws:s3:::${var.model_bucket}/recipes/*"]
       },
       {
         # var.output_bucket = OUTPUT_BUCKET (ApiClients, output_storage), objects written with PublicRead ACL.

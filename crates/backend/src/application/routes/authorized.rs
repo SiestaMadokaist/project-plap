@@ -62,7 +62,7 @@ pub enum AuthorizedRoute {
     /// owner only: free ssh slots
     #[serde(rename = "/hq/compute/ssh/reset")]
     ComputeSshReset,
-    /// the caller's Ollama recipes. Not in the router until the usecases are written
+    /// the caller's Ollama recipes
     #[serde(rename = "/hq/ollama/recipes")]
     RecipeList,
     #[serde(rename = "/hq/ollama/recipes/read")]

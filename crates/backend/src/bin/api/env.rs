@@ -73,6 +73,12 @@ pub struct ApiEnv {
     pub template_bucket: String,
     pub template_rootdir: StoragePrefix,
 
+    /// Where the users' Ollama recipes are: the model bucket for now, but a root that is not under
+    /// `MODEL_ROOTDIR`.
+    pub recipe_region: ComputeRegion,
+    pub recipe_bucket: String,
+    pub recipe_rootdir: StoragePrefix,
+
     /// Secret the output attribution macs are made with. Only the api holds it.
     pub user_salt: String,
 
@@ -254,6 +260,14 @@ impl ApiEnv {
             template_rootdir: env::var("TEMPLATE_ROOTDIR")
                 .map(StoragePrefix)
                 .expect("TEMPLATE_ROOTDIR must be set"),
+
+            recipe_region: env::var("RECIPE_REGION")
+                .and_then(ComputeRegion::from_env)
+                .expect("RECIPE_REGION must be set"),
+            recipe_bucket: env::var("RECIPE_BUCKET").expect("RECIPE_BUCKET must be set"),
+            recipe_rootdir: env::var("RECIPE_ROOTDIR")
+                .map(StoragePrefix)
+                .expect("RECIPE_ROOTDIR must be set"),
 
             prompts_region: env::var("PROMPTS_REGION")
                 .and_then(ComputeRegion::from_env)

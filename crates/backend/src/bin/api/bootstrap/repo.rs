@@ -3,8 +3,8 @@ use std::sync::Arc;
 use aws_config::SdkConfig;
 use backend::{
     application::ports::repository::container::{
-        HasAgentCommand, HasBillingCache, HasHotReload, HasPreset, HasStoryTemplate, HasUser,
-        HasWorker, HasWorkerRoom, HasWsConnection,
+        HasAgentCommand, HasBillingCache, HasHotReload, HasPreset, HasRecipe, HasStoryTemplate,
+        HasUser, HasWorker, HasWorkerRoom, HasWsConnection,
     },
     constant::ddb::DDBTable,
     infras::{
@@ -15,7 +15,8 @@ use backend::{
                 ws_connection::DDBWsConnectionRepository,
             },
             multi::{
-                billing::S3BillingCache, preset::S3PresetRepository, story::S3StoryRepository,
+                billing::S3BillingCache, preset::S3PresetRepository, recipe::S3RecipeRepository,
+                story::S3StoryRepository,
             },
         },
         storage::s3::S3Storage,
@@ -33,6 +34,7 @@ pub struct ApiRepos {
     worker: DDBWorkerRepository,
     story: S3StoryRepository,
     preset: S3PresetRepository,
+    recipe: S3RecipeRepository,
     billing: S3BillingCache,
     ws_connection: DDBWsConnectionRepository,
 }
@@ -68,6 +70,15 @@ impl ApiRepos {
             worker: DDBWorkerRepository::new(client.clone(), DDBTable::Workers.table_name(stage)),
             story: S3StoryRepository::new(storage.clone()),
             preset: S3PresetRepository::new(storage),
+            recipe: S3RecipeRepository::new(S3Storage::new(
+                config.clone(),
+                env.recipe_region,
+                env.recipe_bucket.clone(),
+                env.recipe_rootdir.clone(),
+                "tmp/".into(),
+                1024 * 1024,
+                None,
+            )),
             // its own bucket and folder, in the region Cost Explorer is in
             billing: S3BillingCache::new(S3Storage::new(
                 config.clone(),
@@ -136,6 +147,13 @@ impl HasPreset for ApiRepos {
     type Preset = S3PresetRepository;
     fn preset(&self) -> &Self::Preset {
         &self.preset
+    }
+}
+
+impl HasRecipe for ApiRepos {
+    type Recipe = S3RecipeRepository;
+    fn recipe(&self) -> &Self::Recipe {
+        &self.recipe
     }
 }
 

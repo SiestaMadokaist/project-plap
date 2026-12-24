@@ -30,6 +30,10 @@ use backend::application::{
             delete::PresetDeleteSvc, list::PresetListSvc, read::PresetReadSvc,
             write::PresetWriteSvc,
         },
+        recipe::{
+            delete::RecipeDeleteSvc, list::RecipeListSvc, read::RecipeReadSvc,
+            write::RecipeWriteSvc,
+        },
         refiner::refine::RefineSvc,
         template::{
             delete::TemplateDeleteSvc, list::TemplateListSvc, read::TemplateReadSvc,
@@ -96,6 +100,10 @@ pub fn router() -> Router<AppState> {
         .route(&R::PresetRead.to_string(), post(preset_read))
         .route(&R::PresetWrite.to_string(), post(preset_write))
         .route(&R::PresetDelete.to_string(), post(preset_delete))
+        .route(&R::RecipeList.to_string(), post(recipe_list))
+        .route(&R::RecipeRead.to_string(), post(recipe_read))
+        .route(&R::RecipeWrite.to_string(), post(recipe_write))
+        .route(&R::RecipeDelete.to_string(), post(recipe_delete))
         .route(&R::HQUploadPresign.to_string(), post(upload_presign))
         .route(&R::HQWorkerToken.to_string(), post(worker_token))
         .route(&R::HQUploadList.to_string(), post(upload_list))
@@ -339,6 +347,34 @@ async fn preset_write(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Pa
 async fn preset_delete(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
     reply(
         PresetDeleteSvc::new(app.repos.as_ref(), &ctx, p.try_into()?)
+            .exec()
+            .await,
+    )
+}
+
+async fn recipe_list(State(app): State<AppState>, Ctx(ctx): Ctx) -> Reply {
+    reply(RecipeListSvc::new(app.repos.as_ref(), &ctx).exec().await)
+}
+
+async fn recipe_read(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    reply(
+        RecipeReadSvc::new(app.repos.as_ref(), &ctx, p.try_into()?)
+            .exec()
+            .await,
+    )
+}
+
+async fn recipe_write(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    reply(
+        RecipeWriteSvc::new(app.repos.as_ref(), &ctx, p.try_into()?)
+            .exec()
+            .await,
+    )
+}
+
+async fn recipe_delete(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    reply(
+        RecipeDeleteSvc::new(app.repos.as_ref(), &ctx, p.try_into()?)
             .exec()
             .await,
     )
