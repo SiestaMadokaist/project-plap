@@ -1764,6 +1764,10 @@ body {
   color: var(--text);
 }
 
+.preset-text {
+  min-height: 320px;
+}
+
 .tab-alert {
   display: inline-block;
   min-width: 16px;

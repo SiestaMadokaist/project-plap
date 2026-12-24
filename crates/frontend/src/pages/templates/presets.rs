@@ -16,10 +16,11 @@ use domain::{
     },
     user::AllowedModel,
 };
+use gloo_storage::{LocalStorage, Storage};
 use leptos::prelude::*;
 use pkg::{
     comfy::workflow::template::Loader,
-    prompt::base::Params,
+    prompt::base::{Params, VarName, VarValue},
     types::{
         error::FormatError,
         range::{RangeError, RangeSlice},
@@ -224,6 +225,52 @@ impl LoraRow {
     }
 }
 
+/// Whether the params are edited as text, kept so that saving doesn't switch back.
+const AS_TEXT_KEY: &str = "plap.preset_params_as_text";
+
+/// The key a line names, when the whole line is `%(key)`.
+fn header(line: &str) -> Option<&str> {
+    let key = line.trim().strip_prefix("%(")?.strip_suffix(')')?;
+    // `%(a) and %(b)` is text that uses two params
+    (!key.contains(['(', ')'])).then_some(key.trim())
+}
+
+/// `params` as text: a `%(key)` line, the value under it, a blank line between params.
+fn params_text(params: &Params) -> String {
+    let mut pairs: Vec<(&VarName, &VarValue)> = params.iter().collect();
+    pairs.sort_by(|a, b| a.0 .0.cmp(&b.0 .0));
+    pairs
+        .into_iter()
+        .map(|(key, value)| format!("%({})\n{}", key.0, value.0))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// Reads [`params_text`] back. A value is every line up to the next `%(key)` line, without
+/// the blank space around it. Refuses what would otherwise be dropped without a word.
+fn parse_params(text: &str) -> Result<Params, String> {
+    let mut entries: Vec<(&str, Vec<&str>)> = Vec::new();
+    for line in text.lines() {
+        match (header(line), entries.last_mut()) {
+            (Some(""), _) => return Err("%() needs a key between the brackets".to_string()),
+            (Some(key), _) => entries.push((key, Vec::new())),
+            (None, Some((_, value))) => value.push(line),
+            (None, None) if line.trim().is_empty() => {}
+            (None, None) => {
+                return Err(format!("{:?} has no %(key) line above it", line.trim()));
+            }
+        }
+    }
+    let mut params = Params::new();
+    for (key, lines) in entries {
+        let value = VarValue(lines.join("\n").trim().to_string());
+        if params.insert(VarName(key.to_string()), value).is_some() {
+            return Err(format!("%({key}) is there twice"));
+        }
+    }
+    Ok(params)
+}
+
 /// A preset while it is being edited: the name, the params as rows (they keep their order and
 /// may be half typed, like the scene's), and the LoRA changes. `to_preset` is what is saved.
 #[derive(Clone)]
@@ -232,6 +279,8 @@ pub(super) struct PresetForm {
     pub category: RwSignal<String>,
     pub name: RwSignal<String>,
     pub params: RwSignal<Vec<ParamRow>>,
+    /// the params as text while they are edited that way, and then the rows are out of date
+    pub text: RwSignal<Option<String>>,
     pub loras: RwSignal<Vec<LoraRow>>,
 }
 
@@ -242,6 +291,7 @@ impl PresetForm {
             category: RwSignal::new(category.map(|c| c.0.clone()).unwrap_or_default()),
             name: RwSignal::new(String::new()),
             params: RwSignal::new(Vec::new()),
+            text: RwSignal::new(as_text().then(String::new)),
             loras: RwSignal::new(Vec::new()),
         }
     }
@@ -251,6 +301,7 @@ impl PresetForm {
             category: RwSignal::new(preset.id.category.0.clone()),
             name: RwSignal::new(preset.id.name.0.clone()),
             params: RwSignal::new(super::to_rows(&preset.params)),
+            text: RwSignal::new(as_text().then(|| params_text(&preset.params))),
             loras: RwSignal::new(
                 preset
                     .loras
@@ -279,9 +330,12 @@ impl PresetForm {
     /// editor does.
     pub fn to_preset(&self) -> Result<Preset, String> {
         let id = self.id()?;
-        let params = self
-            .params
-            .with_untracked(|rows| super::to_params(rows, &Params::new()));
+        let params = match self.text.get_untracked() {
+            Some(text) => parse_params(&text)?,
+            None => self
+                .params
+                .with_untracked(|rows| super::to_params(rows, &Params::new())),
+        };
         let loras = self.loras.with_untracked(|rows| {
             rows.iter()
                 .filter_map(|row| {
@@ -296,6 +350,83 @@ impl PresetForm {
         let preset = Preset { id, params, loras };
         preset.validate().map_err(|e| e.to_string())?;
         Ok(preset)
+    }
+}
+
+fn as_text() -> bool {
+    LocalStorage::get(AS_TEXT_KEY).unwrap_or(false)
+}
+
+/// The params of a preset, as rows of key and value or as one text, whichever is picked.
+#[component]
+fn PresetParams(rows: RwSignal<Vec<ParamRow>>, text: RwSignal<Option<String>>) -> impl IntoView {
+    // why the text can't be turned into rows, or saved
+    let problem = move || text.with(|t| t.as_ref().and_then(|t| parse_params(t).err()));
+    let show_text = move |wanted: bool| {
+        match (wanted, text.get_untracked()) {
+            (true, None) => {
+                let params = rows.with_untracked(|r| super::to_params(r, &Params::new()));
+                text.set(Some(params_text(&params)));
+            }
+            // stays as text while it can't be read, with the reason under it
+            (false, Some(typed)) => match parse_params(&typed) {
+                Ok(params) => {
+                    rows.set(super::to_rows(&params));
+                    text.set(None);
+                }
+                Err(_) => return,
+            },
+            _ => return,
+        }
+        // storage can be full or blocked, and then the choice just isn't kept
+        let _ = LocalStorage::set(AS_TEXT_KEY, wanted);
+    };
+    let is_text = Memo::new(move |_| text.with(Option::is_some));
+
+    view! {
+        <div class="scene-column">
+            <div class="tpl-tabs">
+                {[(false, "Key-value"), (true, "Text")]
+                    .into_iter()
+                    .map(|(this, label)| {
+                        view! {
+                            <button
+                                type="button"
+                                class="tpl-tab"
+                                aria-pressed=move || (is_text.get() == this).to_string()
+                                on:click=move |_| show_text(this)
+                            >
+                                {label}
+                            </button>
+                        }
+                    })
+                    .collect_view()}
+            </div>
+            <Show
+                when=move || is_text.get()
+                fallback=move || {
+                    view! {
+                        <ParamEditor
+                            label="Params (put on each scene; the scene's other params stay)"
+                            rows
+                            on_change=Callback::new(|_| ())
+                        />
+                    }
+                }
+            >
+                <label class="field-label">
+                    "Params (put on each scene; the scene's other params stay)"
+                </label>
+                <textarea
+                    class="panel-input tpl-textarea preset-text"
+                    placeholder="%(character)\nDark Magician Girl, yugioh\n\n%(character:hair)\nlong blonde hair"
+                    spellcheck="false"
+                    prop:value=move || text.get().unwrap_or_default()
+                    on:input=move |ev| text.set(Some(event_target_value(&ev)))
+                />
+                {move || problem().map(|e| view! { <p class="auth-error">{e}</p> })}
+            </Show>
+        </div>
     }
 }
 
@@ -547,6 +678,7 @@ fn PresetEditor(
         category,
         name,
         params,
+        text,
         loras,
     } = form.clone();
 
@@ -591,11 +723,7 @@ fn PresetEditor(
                 prop:value=move || name.get()
                 on:input=move |ev| name.set(event_target_value(&ev))
             />
-            <ParamEditor
-                label="Params (put on each scene; the scene's other params stay)"
-                rows=params
-                on_change=Callback::new(|_| ())
-            />
+            <PresetParams rows=params text />
             <div class="scene-column">
                 <label class="field-label">"LoRA changes"</label>
                 <For
@@ -767,7 +895,42 @@ pub(super) fn ApplyPreset(
 mod tests {
     use domain::storyboard::preset::{PresetCategory, PresetId, PresetName};
 
-    use super::categories;
+    use pkg::prompt::base::{Params, VarName, VarValue};
+
+    use super::{categories, params_text, parse_params};
+
+    fn params(pairs: &[(&str, &str)]) -> Params {
+        pairs
+            .iter()
+            .map(|(k, v)| (VarName((*k).into()), VarValue((*v).into())))
+            .collect()
+    }
+
+    #[test]
+    fn params_are_read_from_text() {
+        let text = "\n%(fmc)\nDark Magician Girl, yugioh\n\n%(fmc:hair)\nlong blonde hair\n%(a), tied\n\n%(empty)\n";
+        assert_eq!(
+            parse_params(text),
+            Ok(params(&[
+                ("fmc", "Dark Magician Girl, yugioh"),
+                ("fmc:hair", "long blonde hair\n%(a), tied"),
+                ("empty", ""),
+            ]))
+        );
+    }
+
+    #[test]
+    fn text_that_would_be_lost_is_refused() {
+        assert!(parse_params("loose\n%(a)\nb").is_err());
+        assert!(parse_params("%(a)\nb\n%(a)\nc").is_err());
+        assert!(parse_params("%()\nb").is_err());
+    }
+
+    #[test]
+    fn the_text_reads_back_as_it_was() {
+        let kept = params(&[("b", "two\nlines"), ("a", "###"), ("c", "")]);
+        assert_eq!(parse_params(&params_text(&kept)), Ok(kept));
+    }
 
     fn id(category: &str, name: &str) -> PresetId {
         PresetId {
