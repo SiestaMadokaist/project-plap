@@ -59,6 +59,9 @@ pub enum AuthorizedRoute {
     /// owner only: the same for a machine set up over ssh
     #[serde(rename = "/hq/compute/ssh/renew")]
     ComputeSshRenew,
+    /// owner only: free ssh slots
+    #[serde(rename = "/hq/compute/ssh/reset")]
+    ComputeSshReset,
     /// owner only: a token for a `local` slot
     #[serde(rename = "/hq/workers/token")]
     HQWorkerToken,

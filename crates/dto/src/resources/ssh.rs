@@ -92,3 +92,19 @@ pub struct RenewSshResponse {
     pub expires_at: Timestamp,
 }
 impl DTO for RenewSshResponse {}
+
+/// Body of `POST /hq/compute/ssh/reset`: free ssh slots, so another machine can be set up.
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+pub struct ResetSshPayload {
+    /// the slot to free; `None` (`{}`) is every held ssh slot
+    #[serde(default)]
+    pub worker: Option<WorkerId>,
+}
+json_type!(ResetSshPayload);
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct ResetSshResponse {
+    /// the slots this call freed; empty when there was nothing held
+    pub freed: Vec<WorkerId>,
+}
+impl DTO for ResetSshResponse {}

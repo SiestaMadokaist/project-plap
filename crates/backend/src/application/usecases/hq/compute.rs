@@ -8,6 +8,7 @@ pub mod list;
 pub mod spawn;
 pub mod ssh_init;
 pub mod ssh_renew;
+pub mod ssh_reset;
 
 use std::net::IpAddr;
 

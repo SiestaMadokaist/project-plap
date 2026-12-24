@@ -15,7 +15,7 @@ use backend::application::{
             compute::{
                 control::InstanceControlSvc, dash_init::InitDashSvc, dash_renew::RenewDashSvc,
                 list::InstanceListSvc, spawn::SpawnSvc, ssh_init::InitSshSvc,
-                ssh_renew::RenewSshSvc,
+                ssh_renew::RenewSshSvc, ssh_reset::ResetSshSvc,
             },
             models::{list::GetListSvc, preview::PreviewSvc},
             uploads::{
@@ -84,6 +84,7 @@ pub fn router() -> Router<AppState> {
         .route(&R::ComputeSshInit.to_string(), post(compute_ssh_init))
         .route(&R::ComputeDashRenew.to_string(), post(compute_dash_renew))
         .route(&R::ComputeSshRenew.to_string(), post(compute_ssh_renew))
+        .route(&R::ComputeSshReset.to_string(), post(compute_ssh_reset))
         .route(&R::CommandList.to_string(), post(command_list))
         .route(&R::CommandDelete.to_string(), post(command_delete))
         .route(&R::TemplateList.to_string(), post(template_list))
@@ -516,6 +517,18 @@ async fn compute_ssh_renew(
         )
         .exec()
         .await,
+    )
+}
+
+async fn compute_ssh_reset(
+    State(app): State<AppState>,
+    Ctx(ctx): Ctx,
+    Payload(p): Payload,
+) -> Reply {
+    reply(
+        ResetSshSvc::new(app.repos.as_ref(), &ctx, p.try_into()?, Timestamp::now())
+            .exec()
+            .await,
     )
 }
 
