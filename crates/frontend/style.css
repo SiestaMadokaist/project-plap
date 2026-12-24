@@ -2169,6 +2169,33 @@ body {
   min-height: 36px;
 }
 
+.ollama-recipes {
+  flex-wrap: wrap;
+}
+
+.ollama-recipe-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.ollama-recipe-card .auth-error {
+  margin: 0;
+}
+
+.ollama-recipes .panel-input {
+  flex: 1 1 200px;
+  width: auto;
+}
+
+.ollama-form .field > p {
+  margin: 0;
+}
+
 .ollama-flag {
   display: flex;
   align-items: center;

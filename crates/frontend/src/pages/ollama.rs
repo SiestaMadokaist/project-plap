@@ -1,21 +1,30 @@
-//! Try a model on an Ollama server: a system prompt, a user prompt, and an image.
+//! Try a model on an Ollama server: a system prompt, a user prompt, and an image. All but the
+//! image can be saved as a recipe.
+
+mod recipes;
 
 use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
+use domain::recipe::Recipe;
 use gloo_storage::{LocalStorage, Storage};
 use leptos::prelude::*;
-use pkg::auth::claims::JWT;
+use pkg::{auth::claims::JWT, types::strings::URL};
 use serde::{de::DeserializeOwned, Serialize};
 use wasm_bindgen_futures::{spawn_local, JsFuture};
 use web_sys::{File, FileList, HtmlInputElement};
 
+use self::recipes::{Form, RecipeBar};
 use crate::{
-    api::ollama::{self, Generate, DEFAULT_HOST},
+    api::{
+        ollama::{self, Generate, DEFAULT_HOST},
+        recipe::RecipeApi,
+    },
     cancel::Cancel,
     clipboard,
     components::{dash_bar::DashBar, page_title::use_page_title},
     debounce::debounced,
+    env::ENV,
     session,
     stored::use_stored,
 };
@@ -47,6 +56,17 @@ fn keep<T: Serialize + Send + Sync + 'static>(key: &str, value: RwSignal<T>, new
 /// the developer tools.
 fn user_key(username: &str, key: &str) -> String {
     format!("{username}.{key}")
+}
+
+/// Why nothing can be sent yet, in words for under the button.
+fn missing(model: &str, prompt: &str, has_image: bool) -> Option<&'static str> {
+    if model.is_empty() {
+        Some("Pick a model to send.")
+    } else if prompt.trim().is_empty() && !has_image {
+        Some("Type a user prompt or add an image to send.")
+    } else {
+        None
+    }
 }
 
 #[derive(Clone)]
@@ -105,6 +125,19 @@ pub fn Ollama(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView 
     let reading = RwSignal::new(false);
     let over = RwSignal::new(false);
 
+    let recipe_api = StoredValue::new(RecipeApi::new(jwt.clone(), URL(ENV.api_local.into())));
+    // the recipe the form was filled from
+    let loaded = RwSignal::new(None::<Recipe>);
+    let form = Form {
+        model,
+        system,
+        prompt,
+        think,
+        stream,
+        system_key,
+        prompt_key,
+    };
+
     let running = RwSignal::new(None::<Cancel>);
     let answer = RwSignal::new(String::new());
     // whether the last request was answered to the end
@@ -122,11 +155,16 @@ pub fn Ollama(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView 
             if latest.try_get_value() != Some(id) {
                 return;
             }
+            // a recipe's model stays picked, whether or not this host has it
+            let wanted = loaded
+                .try_get_untracked()
+                .flatten()
+                .map(|recipe| recipe.model_name);
             match reply {
                 Ok(listed) => {
                     let kept = model
                         .try_get_untracked()
-                        .filter(|chosen| listed.contains(chosen))
+                        .filter(|chosen| listed.contains(chosen) || wanted.as_ref() == Some(chosen))
                         .or_else(|| listed.first().cloned())
                         .unwrap_or_default();
                     models.try_set(listed);
@@ -134,7 +172,7 @@ pub fn Ollama(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView 
                 }
                 Err(e) => {
                     models.try_set(Vec::new());
-                    model.try_set(String::new());
+                    model.try_set(wanted.unwrap_or_default());
                     list_error.try_set(Some(format!("Failed to list the models: {e}")));
                 }
             }
@@ -209,12 +247,9 @@ pub fn Ollama(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView 
         attach(ev.data_transfer().and_then(|t| t.files()));
     };
 
-    let can_send = move || {
-        running.with(Option::is_none)
-            && !reading.get()
-            && !model.with(String::is_empty)
-            && (!prompt.with(|p| p.trim().is_empty()) || image.with(Option::is_some))
-    };
+    let why_not =
+        move || model.with(|model| prompt.with(|p| missing(model, p, image.with(Option::is_some))));
+    let can_send = move || running.with(Option::is_none) && !reading.get() && why_not().is_none();
 
     let copied = RwSignal::new(false);
     let on_copied_expired = debounced(COPIED_FOR, move || {
@@ -294,13 +329,14 @@ pub fn Ollama(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView 
     };
     on_cleanup(stop);
 
-    // Ctrl+Enter (⌘+Enter) sends from either prompt
-    let on_key = move |ev: leptos::ev::KeyboardEvent| {
+    // Ctrl+Enter (⌘+Enter) sends from anywhere on the page
+    let keys = window_event_listener(leptos::ev::keydown, move |ev| {
         if ev.key() == "Enter" && (ev.ctrl_key() || ev.meta_key()) {
             ev.prevent_default();
             send();
         }
-    };
+    });
+    on_cleanup(move || keys.remove());
 
     view! {
         <main class="dash">
@@ -310,6 +346,8 @@ pub fn Ollama(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView 
                 <h1>"Ollama"</h1>
 
                 <div class="ollama-form">
+                    <RecipeBar api=recipe_api form loaded />
+
                     <label class="field">
                         <span class="field-label">"Host"</span>
                         <input
@@ -330,6 +368,20 @@ pub fn Ollama(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView 
                                         aria-label="Model"
                                         on:change=move |ev| model.set(event_target_value(&ev))
                                     >
+                                        // such as a recipe's, saved on another host
+                                        {move || {
+                                            let chosen = model.get();
+                                            let missing = !chosen.is_empty()
+                                                && !models.with(|m| m.contains(&chosen));
+                                            missing
+                                                .then(|| {
+                                                    view! {
+                                                        <option value=chosen.clone() prop:selected=true>
+                                                            {format!("{chosen} (not on this host)")}
+                                                        </option>
+                                                    }
+                                                })
+                                        }}
                                         <For
                                             each=move || models.get()
                                             key=|name| name.clone()
@@ -403,6 +455,12 @@ pub fn Ollama(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView 
                                 </Show>
                             </div>
 
+                            <p class="muted key-hint">
+                                {move || {
+                                    why_not().unwrap_or("Ctrl+Enter sends · Ctrl+S saves the recipe")
+                                }}
+                            </p>
+
                             <label class="field">
                                 <span class="field-label">"System prompt"</span>
                                 <textarea
@@ -412,7 +470,6 @@ pub fn Ollama(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView 
                                         system_key
                                             .with_value(|key| keep(key, system, event_target_value(&ev)))
                                     }
-                                    on:keydown=on_key
                                 />
                             </label>
 
@@ -425,7 +482,6 @@ pub fn Ollama(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView 
                                         prompt_key
                                             .with_value(|key| keep(key, prompt, event_target_value(&ev)))
                                     }
-                                    on:keydown=on_key
                                 />
                             </label>
 
@@ -488,7 +544,15 @@ pub fn Ollama(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView 
 
 #[cfg(test)]
 mod tests {
-    use super::{payload_of, user_key};
+    use super::{missing, payload_of, user_key};
+
+    #[test]
+    fn what_is_missing_is_said() {
+        assert!(missing("", "hi", false).is_some());
+        assert!(missing("m", " ", false).is_some());
+        assert_eq!(missing("m", "", true), None);
+        assert_eq!(missing("m", "hi", false), None);
+    }
 
     #[test]
     fn each_user_has_their_own_key() {
