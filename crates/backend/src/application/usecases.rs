@@ -3,6 +3,7 @@ pub mod billing;
 pub mod hq;
 pub mod preset;
 pub mod reaper;
+pub mod recipe;
 pub mod refiner;
 pub mod template;
 pub mod translations;

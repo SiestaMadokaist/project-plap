@@ -118,6 +118,15 @@ resource "aws_iam_role_policy" "api" {
         Resource = ["arn:aws:s3:::${var.model_bucket}/worker/sshkey/*"]
       },
       {
+        # S3RecipeRepository (infras/repos/multi/recipe.rs): a user's Ollama recipes. RECIPE_BUCKET is the
+        # model bucket for now, RECIPE_ROOTDIR is `users/`, outside comfyui/. Change this with either.
+        # Listing is ModelBucketList's; these three are read, write and delete.
+        Sid      = "RecipeObjects"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+        Resource = ["arn:aws:s3:::${var.model_bucket}/users/*"]
+      },
+      {
         # var.output_bucket = OUTPUT_BUCKET (ApiClients, output_storage), objects written with PublicRead ACL.
         # DeleteObject: DeleteSvc::run -> storage.delete() (models/delete.rs) also has to clear generated
         # artifacts out of the output bucket.

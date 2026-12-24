@@ -4,6 +4,7 @@ pub mod ctx;
 pub mod errors;
 pub mod hot_reload;
 pub mod prompts;
+pub mod recipe;
 pub mod storage;
 pub mod storyboard;
 pub mod translation;

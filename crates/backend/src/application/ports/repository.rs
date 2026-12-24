@@ -5,6 +5,7 @@ pub mod error;
 pub mod hot_reload;
 pub mod preset;
 pub mod prompt_history;
+pub mod recipe;
 pub mod story;
 pub mod translation;
 pub mod user;

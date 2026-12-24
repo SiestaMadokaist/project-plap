@@ -9,6 +9,7 @@ pub mod login;
 pub mod models;
 pub mod presets;
 pub mod reaper;
+pub mod recipes;
 pub mod refiner;
 pub mod ssh;
 pub mod templates;

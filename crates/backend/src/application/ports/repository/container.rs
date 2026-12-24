@@ -1,6 +1,6 @@
 use crate::application::ports::repository::{
     agent_command::AgentCommandRepository, billing::BillingCache, hot_reload::HotReloadRepository,
-    preset::PresetRepository, prompt_history::PromptHistoryRepository,
+    preset::PresetRepository, prompt_history::PromptHistoryRepository, recipe::RecipeRepository,
     story::StoryTemplateRepository, translation::TranslationRepository, user::UserRepository,
     ws_connection::WsConnectionRepository,
 };
@@ -32,6 +32,11 @@ pub trait HasPromptHistory {
 pub trait HasStoryTemplate {
     type StoryTemplate: StoryTemplateRepository;
     fn story_template(&self) -> &Self::StoryTemplate;
+}
+
+pub trait HasRecipe {
+    type Recipe: RecipeRepository;
+    fn recipe(&self) -> &Self::Recipe;
 }
 
 pub trait HasPreset {
