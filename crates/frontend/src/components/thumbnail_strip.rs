@@ -1,4 +1,4 @@
-//! A scrollable row of image thumbnails, loaded a batch at a time as they come into view.
+//! A scrollable column of image thumbnails, newest at the top, loaded a batch at a time as they come into view.
 
 use std::{collections::HashSet, ops::Range, time::Duration};
 
@@ -23,20 +23,25 @@ fn batch_size(raw: &str) -> usize {
         .unwrap_or(DEFAULT_BATCH)
 }
 
-/// The positions in view, of `count` equal tiles filling `scroll_width`, both ends
-/// included. `None` when there is nothing to see, or it isn't laid out yet.
-fn visible(left: i32, width: i32, scroll_width: i32, count: usize) -> Option<(usize, usize)> {
-    if count == 0 || width <= 0 || scroll_width <= 0 {
+/// The tiles in view, of `count` equal ones filling `scroll_height`, counted from the
+/// top, both ends included. `None` when there is nothing to see, or it isn't laid out yet.
+fn visible(top: i32, height: i32, scroll_height: i32, count: usize) -> Option<(usize, usize)> {
+    if count == 0 || height <= 0 || scroll_height <= 0 {
         return None;
     }
-    let pitch = f64::from(scroll_width) / count as f64;
+    let pitch = f64::from(scroll_height) / count as f64;
     // float to int saturates, and a negative position becomes 0
-    let at = |x: i32| ((f64::from(x) / pitch) as usize).min(count - 1);
-    Some((at(left), at(left.saturating_add(width))))
+    let at = |y: i32| ((f64::from(y) / pitch) as usize).min(count - 1);
+    Some((at(top), at(top.saturating_add(height))))
+}
+
+/// Turns a file's position (oldest first) into its tile's (newest at the top), and back.
+fn flipped(at: usize, count: usize) -> usize {
+    count.saturating_sub(at.saturating_add(1))
 }
 
 /// The whole batches holding `first..=last`. Batches are counted from the newest
-/// (last) file, which is where the strip starts.
+/// (last) file, which is at the top of the strip.
 fn batches(first: usize, last: usize, count: usize, batch: usize) -> Range<usize> {
     let from_end = |at: usize| count.saturating_sub(at + 1) / batch;
     let start = count.saturating_sub((from_end(first) + 1).saturating_mul(batch));
@@ -44,14 +49,14 @@ fn batches(first: usize, last: usize, count: usize, batch: usize) -> Range<usize
     start..end
 }
 
-/// The scroll position that puts tile `at` in the middle.
-fn centered(at: usize, width: i32, scroll_width: i32, count: usize) -> i32 {
+/// The scroll position that puts tile `at`, counted from the top, in the middle.
+fn centered(at: usize, height: i32, scroll_height: i32, count: usize) -> i32 {
     if count == 0 {
         return 0;
     }
-    let pitch = f64::from(scroll_width) / count as f64;
-    let left = (at as f64 + 0.5) * pitch - f64::from(width) / 2.0;
-    (left as i32).clamp(0, (scroll_width - width).max(0))
+    let pitch = f64::from(scroll_height) / count as f64;
+    let top = (at as f64 + 0.5) * pitch - f64::from(height) / 2.0;
+    (top as i32).clamp(0, (scroll_height - height).max(0))
 }
 
 /// Thumbnails of `files`, the one at `index` marked and kept in the middle.
@@ -65,14 +70,16 @@ pub fn ThumbnailStrip(
     let strip = NodeRef::<html::Div>::new();
     // by path, so what was loaded stays loaded when the list is fetched again
     let loaded = RwSignal::new(HashSet::<StoragePath>::new());
-    // off for the first placement, which would otherwise sweep from the oldest
+    // off for the first placement, which would otherwise sweep from the newest
     let smooth = RwSignal::new(false);
 
-    let load = move |left: i32, width: i32, scroll_width: i32| {
+    let load = move |top: i32, height: i32, scroll_height: i32| {
         files.with_untracked(|files| {
-            let Some((first, last)) = visible(left, width, scroll_width, files.len()) else {
+            let Some((upper, lower)) = visible(top, height, scroll_height, files.len()) else {
                 return;
             };
+            // the lowest tile in view is the oldest
+            let (first, last) = (flipped(lower, files.len()), flipped(upper, files.len()));
             let new: Vec<StoragePath> = loaded.with_untracked(|loaded| {
                 files
                     .get(batches(first, last, files.len(), batch))
@@ -90,7 +97,7 @@ pub fn ThumbnailStrip(
 
     let on_scroll_settled = debounced(SCROLL_DELAY, move || {
         if let Some(el) = strip.get_untracked() {
-            load(el.scroll_left(), el.client_width(), el.scroll_width());
+            load(el.scroll_top(), el.client_height(), el.scroll_height());
         }
     });
 
@@ -101,6 +108,7 @@ pub fn ThumbnailStrip(
     let count = Memo::new(move |_| files.with(Vec::len));
     // moves to the file on show when it changes, and not for a newer file that
     // arrives meanwhile, which would take the strip away from where it was scrolled
+    // (it goes in at the top: the browser's scroll anchoring holds the view still)
     Effect::new(move |before: Option<Option<StoragePath>>| {
         let path = current.get();
         count.track();
@@ -110,23 +118,26 @@ pub fn ThumbnailStrip(
             let Some(el) = strip.try_get_untracked().flatten() else {
                 return;
             };
-            let (width, scroll_width) = (el.client_width(), el.scroll_width());
+            let (height, scroll_height) = (el.client_height(), el.scroll_height());
             let (Some(at), Some(count)) = (index.try_get_untracked(), count.try_get_untracked())
             else {
                 return;
             };
-            let left = if moved {
-                let left = centered(at, width, scroll_width, count);
-                el.set_scroll_left(left);
+            let top = if moved {
+                let top = centered(flipped(at, count), height, scroll_height, count);
+                el.set_scroll_top(top);
                 smooth.set(true);
-                left
+                top
             } else {
-                el.scroll_left()
+                el.scroll_top()
             };
-            load(left, width, scroll_width);
+            load(top, height, scroll_height);
         });
         path
     });
+
+    // built here: a `>` inside the view's attributes would end the tag early
+    let newest_first = move || files.get().into_iter().rev().collect::<Vec<_>>();
 
     view! {
         <div
@@ -136,7 +147,7 @@ pub fn ThumbnailStrip(
             on:scroll=move |_| on_scroll_settled()
         >
             <For
-                each=move || files.get()
+                each=newest_first
                 key=|file| file.path.clone()
                 children=move |file| {
                     let path = StoredValue::new(file.path);
@@ -175,7 +186,7 @@ pub fn ThumbnailStrip(
 
 #[cfg(test)]
 mod tests {
-    use super::{batch_size, batches, centered, visible};
+    use super::{batch_size, batches, centered, flipped, visible};
 
     #[test]
     fn a_batch_size_that_is_no_use_is_the_default() {
@@ -195,6 +206,14 @@ mod tests {
         assert_eq!(visible(0, 1000, 1000, 3), Some((0, 2)));
         assert_eq!(visible(0, 0, 0, 3), None);
         assert_eq!(visible(0, 480, 480, 0), None);
+    }
+
+    #[test]
+    fn the_newest_is_the_top_tile() {
+        assert_eq!(flipped(99, 100), 0);
+        assert_eq!(flipped(0, 100), 99);
+        assert_eq!(flipped(flipped(42, 100), 100), 42);
+        assert_eq!(flipped(0, 0), 0);
     }
 
     #[test]

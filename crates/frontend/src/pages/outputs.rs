@@ -383,58 +383,63 @@ pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView
                         }}
                     </p>
 
-                    <div class="out-viewer">
-                        <button
-                            class="ghost-btn"
-                            title="First"
-                            disabled=move || index.get() == 0
-                            on:click=move |_| go(0)
-                        >
-                            "«"
-                        </button>
-                        <button
-                            class="ghost-btn"
-                            title="Previous (←)"
-                            disabled=move || index.get() == 0
-                            on:click=move |_| go(index.get_untracked().saturating_sub(1))
-                        >
-                            "‹"
-                        </button>
-                        <div class="out-stage">{media}</div>
-                        <button
-                            class="ghost-btn"
-                            title="Next (→)"
-                            disabled=at_last
-                            on:click=move |_| go(index.get_untracked() + 1)
-                        >
-                            "›"
-                        </button>
-                        <button
-                            class="ghost-btn"
-                            title="Last"
-                            disabled=at_last
-                            on:click=move |_| go(usize::MAX)
-                        >
-                            "»"
-                        </button>
+                    <div class="out-body" class:with-strip=move || medium.get() == Medium::Image>
+                        <Show when=move || medium.get() == Medium::Image>
+                            <div class="out-side">
+                                <ThumbnailStrip files index on_pick=Callback::new(go) />
+                            </div>
+                        </Show>
+                        <div class="out-main">
+                            <div class="out-viewer">
+                                <button
+                                    class="ghost-btn"
+                                    title="First"
+                                    disabled=move || index.get() == 0
+                                    on:click=move |_| go(0)
+                                >
+                                    "«"
+                                </button>
+                                <button
+                                    class="ghost-btn"
+                                    title="Previous (←)"
+                                    disabled=move || index.get() == 0
+                                    on:click=move |_| go(index.get_untracked().saturating_sub(1))
+                                >
+                                    "‹"
+                                </button>
+                                <div class="out-stage">{media}</div>
+                                <button
+                                    class="ghost-btn"
+                                    title="Next (→)"
+                                    disabled=at_last
+                                    on:click=move |_| go(index.get_untracked() + 1)
+                                >
+                                    "›"
+                                </button>
+                                <button
+                                    class="ghost-btn"
+                                    title="Last"
+                                    disabled=at_last
+                                    on:click=move |_| go(usize::MAX)
+                                >
+                                    "»"
+                                </button>
+                            </div>
+
+                            <input
+                                class="out-slider"
+                                type="range"
+                                min="0"
+                                max=move || count().saturating_sub(1).to_string()
+                                prop:value=move || index.get().to_string()
+                                on:input=move |ev| {
+                                    if let Ok(to) = event_target_value(&ev).parse::<usize>() {
+                                        go(to);
+                                    }
+                                }
+                            />
+                        </div>
                     </div>
-
-                    <input
-                        class="out-slider"
-                        type="range"
-                        min="0"
-                        max=move || count().saturating_sub(1).to_string()
-                        prop:value=move || index.get().to_string()
-                        on:input=move |ev| {
-                            if let Ok(to) = event_target_value(&ev).parse::<usize>() {
-                                go(to);
-                            }
-                        }
-                    />
-
-                    <Show when=move || medium.get() == Medium::Image>
-                        <ThumbnailStrip files index on_pick=Callback::new(go) />
-                    </Show>
                 </Show>
             </section>
         </main>
