@@ -1,7 +1,8 @@
+use crate::infras::aws_error::aws_error;
 use std::collections::HashMap;
 
 use aws_sdk_dynamodb::{
-    error::{DisplayErrorContext, SdkError},
+    error::{ProvideErrorMetadata, SdkError},
     operation::update_item::UpdateItemError,
     types::{AttributeValue, ReturnValue},
     Client,
@@ -84,8 +85,8 @@ fn is_condition_failed(e: &SdkError<UpdateItemError>) -> bool {
         .is_some_and(|se| se.is_conditional_check_failed_exception())
 }
 
-fn disconnected(e: impl std::error::Error) -> WorkerError {
-    RepositoryError::Disconnected(DisplayErrorContext(e).to_string())
+fn disconnected(e: impl std::error::Error + ProvideErrorMetadata) -> WorkerError {
+    RepositoryError::Disconnected(aws_error(e))
 }
 
 /// a string that may be absent

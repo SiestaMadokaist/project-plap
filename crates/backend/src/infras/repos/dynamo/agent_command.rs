@@ -1,3 +1,4 @@
+use crate::infras::aws_error::aws_error;
 use aws_sdk_dynamodb::{
     operation::{put_item::builders::PutItemFluentBuilder, query::builders::QueryFluentBuilder},
     types::{AttributeValue, ReturnValue},
@@ -69,17 +70,17 @@ impl AgentCommandRepository for DDBAgentCommandRepository {
             .key("action_id", AttributeValue::S(id.clone().into()))
             .send()
             .await
-            .map_err(|x| AgentCommandError::Disconnected(x.to_string()))?;
+            .map_err(|x| AgentCommandError::Disconnected(aws_error(x)))?;
         tracing::debug!("deleted: {}", id);
         Ok(())
     }
 
     async fn insert(&self, command: CommandDomain) -> Result<ActionId, AgentCommandError> {
         let action_id = command.action_id.clone();
-        self.put(command)?.send().await.map_err(|e| {
-            tracing::error!(error = %e, debug = ?e, "put_item failed");
-            RepositoryError::Disconnected(e.to_string())
-        })?;
+        self.put(command)?
+            .send()
+            .await
+            .map_err(|e| RepositoryError::Disconnected(aws_error(e)))?;
         Ok(action_id)
     }
 
@@ -96,8 +97,7 @@ impl AgentCommandRepository for DDBAgentCommandRepository {
                 if taken {
                     return RepositoryError::Conflict(format!("{} already exists", action_id));
                 }
-                tracing::error!(error = %e, debug = ?e, "put_item failed");
-                RepositoryError::Disconnected(e.to_string())
+                RepositoryError::Disconnected(aws_error(e))
             })?;
         Ok(action_id)
     }
@@ -119,9 +119,10 @@ impl AgentCommandRepository for DDBAgentCommandRepository {
             .expression_attribute_values(":stage", AttributeValue::S(stage.into()))
             .index_name(GSI::StagePriority)
             .limit(limit);
-        let result = query.send().await.map_err(|e| {
-            RepositoryError::Disconnected(["it fails here".to_string(), e.to_string()].join("\n"))
-        })?;
+        let result = query
+            .send()
+            .await
+            .map_err(|e| RepositoryError::Disconnected(aws_error(e)))?;
         let items = result.items.unwrap_or_default();
         let serialized = items.iter().map(|item| {
             from_item::<CommandDomain>(item.clone()).map_err(|e| {
@@ -143,7 +144,7 @@ impl AgentCommandRepository for DDBAgentCommandRepository {
             .limit(1)
             .send()
             .await
-            .map_err(|e| RepositoryError::Disconnected(e.to_string()))?
+            .map_err(|e| RepositoryError::Disconnected(aws_error(e)))?
             .items
             .unwrap_or_default()
             .into_iter()
@@ -190,8 +191,7 @@ impl AgentCommandRepository for DDBAgentCommandRepository {
                 if gone {
                     return RepositoryError::NotFound(id.clone());
                 }
-                tracing::error!(error = %e, debug = ?e, "update progress failed");
-                RepositoryError::Disconnected(e.to_string())
+                RepositoryError::Disconnected(aws_error(e))
             })?;
         let attributes = output
             .attributes

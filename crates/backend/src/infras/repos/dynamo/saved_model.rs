@@ -1,6 +1,7 @@
+use crate::infras::aws_error::aws_error;
 use std::collections::HashMap;
 
-use aws_sdk_dynamodb::{error::DisplayErrorContext, types::AttributeValue, Client};
+use aws_sdk_dynamodb::{error::ProvideErrorMetadata, types::AttributeValue, Client};
 use domain::{
     errors::DomainError,
     saved_model::{SavedModel, SavedModelId},
@@ -20,8 +21,8 @@ fn serialize(e: impl ToString) -> DomainError {
     DomainError::Serialize(e.to_string())
 }
 
-fn failed(e: impl std::error::Error) -> DomainError {
-    DomainError::ApiError(format!("saved models: {}", DisplayErrorContext(e)))
+fn failed(e: impl std::error::Error + ProvideErrorMetadata) -> DomainError {
+    DomainError::ApiError(format!("saved models: {}", aws_error(e)))
 }
 
 fn key(owner: &Username, id: &SavedModelId) -> Item {

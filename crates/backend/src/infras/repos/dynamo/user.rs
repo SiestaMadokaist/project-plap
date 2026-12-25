@@ -1,3 +1,4 @@
+use crate::infras::aws_error::aws_error;
 use aws_sdk_dynamodb::{
     types::{AttributeValue, ReturnValue},
     Client,
@@ -116,7 +117,7 @@ impl UserRepository for DDBUserRepository {
             .limit(10)
             .send()
             .await
-            .map_err(|e| RepositoryError::Disconnected(format!("{e:?}")))?;
+            .map_err(|e| RepositoryError::Disconnected(aws_error(e)))?;
 
         out.items
             .unwrap_or_default()
@@ -141,7 +142,7 @@ impl UserRepository for DDBUserRepository {
             .key("username", AttributeValue::S(id.0.clone()))
             .send()
             .await
-            .map_err(|e| RepositoryError::Disconnected(e.to_string()))?;
+            .map_err(|e| RepositoryError::Disconnected(aws_error(e)))?;
 
         let item = out
             .item
@@ -160,7 +161,7 @@ impl UserRepository for DDBUserRepository {
             .set_item(Some(av_map))
             .send()
             .await
-            .map_err(|e| RepositoryError::Disconnected(e.to_string()))?;
+            .map_err(|e| RepositoryError::Disconnected(aws_error(e)))?;
 
         Ok(())
     }
@@ -172,7 +173,7 @@ impl UserRepository for DDBUserRepository {
             .key("username", AttributeValue::S(id.0.clone()))
             .send()
             .await
-            .map_err(|e| RepositoryError::Disconnected(e.to_string()))?;
+            .map_err(|e| RepositoryError::Disconnected(aws_error(e)))?;
 
         Ok(())
     }
@@ -189,7 +190,7 @@ impl UserRepository for DDBUserRepository {
             .limit(1)
             .send()
             .await
-            .map_err(|e| RepositoryError::Disconnected(e.to_string()))?
+            .map_err(|e| RepositoryError::Disconnected(aws_error(e)))?
             .items
             .unwrap_or_default()
             .into_iter()
@@ -231,7 +232,7 @@ impl UserRepository for DDBUserRepository {
                         iat.0
                     ))
                 }
-                _ => RepositoryError::Disconnected(e.to_string()),
+                _ => RepositoryError::Disconnected(aws_error(e)),
             })?;
 
         let item = out

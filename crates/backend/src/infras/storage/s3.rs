@@ -1,4 +1,5 @@
 // #[cfg(feature = "datatransfer")]
+use crate::infras::aws_error::{aws_error, aws_text_error};
 use std::path::PathBuf;
 // #[cfg(feature = "datatransfer")]
 use std::{path::Path, process::Stdio};
@@ -98,7 +99,7 @@ impl S3Storage {
             .bucket(&self.bucket)
             .send()
             .await
-            .map_err(|e| DomainError::Disconnected(e.to_string()))?;
+            .map_err(|e| DomainError::Disconnected(aws_error(e)))?;
 
         // an empty/absent constraint means the bucket lives in us-east-1
         let region = out
@@ -169,7 +170,7 @@ impl S3Storage {
             let out = req
                 .send()
                 .await
-                .map_err(|e| DomainError::Disconnected(e.to_string()))?;
+                .map_err(|e| DomainError::Disconnected(aws_error(e)))?;
 
             for obj in out.contents() {
                 count += 1;
@@ -229,7 +230,8 @@ impl S3Storage {
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(DomainError::Disconnected(format!(
-                "aws s3 cp failed: {stderr}"
+                "aws s3 cp failed: {}",
+                aws_text_error(stderr.into_owned())
             )));
         }
         tracing::info!("aws command finished\n({})", args.join(" "));
@@ -346,11 +348,7 @@ impl StorageClient for S3Storage {
                 if e.as_service_error().is_some_and(|se| se.is_no_such_key()) {
                     return DomainError::NotFound;
                 }
-                DomainError::Disconnected(format!(
-                    "reading {}: {}",
-                    self.key(path),
-                    aws_sdk_s3::error::DisplayErrorContext(e)
-                ))
+                DomainError::Disconnected(format!("reading {path}: {}", aws_error(e)))
             })?;
         let bytes = out
             .body
@@ -375,7 +373,7 @@ impl StorageClient for S3Storage {
             .key(self.key(path))
             .presigned(config)
             .await
-            .map_err(|e| DomainError::Disconnected(e.to_string()))?;
+            .map_err(|e| DomainError::Disconnected(aws_error(e)))?;
         Ok(req.uri().to_string())
     }
 
@@ -406,7 +404,7 @@ impl StorageClient for S3Storage {
         let req = builder
             .presigned(config)
             .await
-            .map_err(|e| DomainError::Disconnected(e.to_string()))?;
+            .map_err(|e| DomainError::Disconnected(aws_error(e)))?;
         // the client sets these two itself, from the url and the body
         let headers = req
             .headers()
@@ -452,7 +450,7 @@ impl StorageClient for S3Storage {
         }
         let result = builder.send().await;
         let vs = match result {
-            Err(x) => Err(DomainError::HttpConnectionFailed(x.to_string())),
+            Err(x) => Err(DomainError::HttpConnectionFailed(aws_error(x))),
             Ok(items) => {
                 let vecs = {
                     let paths: Vec<StoragePath> = items
@@ -488,7 +486,7 @@ impl StorageClient for S3Storage {
             .key(self.key(path))
             .send()
             .await
-            .map_err(|e| DomainError::Disconnected(e.to_string()))?;
+            .map_err(|e| DomainError::Disconnected(aws_error(e)))?;
         tracing::debug!("file deleted at {path}");
         Ok(())
     }
@@ -507,7 +505,7 @@ impl StorageClient for S3Storage {
         builder
             .send()
             .await
-            .map_err(|e| DomainError::Disconnected(e.to_string()))?;
+            .map_err(|e| DomainError::Disconnected(aws_error(e)))?;
         tracing::debug!("file written into {path}");
         Ok(())
     }

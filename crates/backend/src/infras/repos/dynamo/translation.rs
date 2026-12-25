@@ -1,4 +1,5 @@
 use crate::application::ports::repository::translation::TranslationRepository;
+use crate::infras::aws_error::aws_error;
 use aws_sdk_dynamodb::{types::AttributeValue, Client};
 use domain::{
     errors::DomainError,
@@ -84,10 +85,7 @@ impl DDBTranslationRepository {
             .set_item(Some(av_map))
             .send()
             .await
-            .map_err(|e| {
-                tracing::error!(error = %e, debug = ?e, "put_item failed");
-                DomainError::Disconnected(e.to_string())
-            })?;
+            .map_err(|e| DomainError::Disconnected(aws_error(e)))?;
 
         Ok(())
     }
@@ -105,7 +103,7 @@ impl TranslationRepository for DDBTranslationRepository {
             .limit(1)
             .send()
             .await
-            .map_err(|e| DomainError::Disconnected(e.to_string()))?;
+            .map_err(|e| DomainError::Disconnected(aws_error(e)))?;
 
         let item = match out.items.and_then(|mut v| v.drain(..).next()) {
             None => return Ok(None),
