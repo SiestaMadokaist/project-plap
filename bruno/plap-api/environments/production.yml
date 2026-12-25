@@ -2,3 +2,5 @@ name: production
 variables:
   - name: baseUrl
     value: https://plap-api.ramadoka.com
+  - name: token
+    value: xxx-xxx-xxx

@@ -1,0 +1,27 @@
+info:
+  name: Free slots
+  type: http
+  seq: 5
+
+http:
+  method: POST
+  url: "{{baseUrl}}/hq/workers/reset"
+  body:
+    type: json
+    data: |-
+      {
+        "worker": "b6000-1"
+      }
+  auth:
+    type: bearer
+    token: "{{token}}"
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: true
+
+docs: |-
+  Owner only. Not routed yet: it answers 404. `{}` frees every held slot. No machine is stopped.

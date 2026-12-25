@@ -16,9 +16,6 @@ http:
     type: bearer
     token: "{{token}}"
 
-runtime:
-  variables:
-    - name: token
 settings:
   encodeUrl: true
   timeout: 0

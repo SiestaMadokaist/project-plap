@@ -1,0 +1,29 @@
+info:
+  name: Init a dash machine
+  type: http
+  seq: 2
+
+http:
+  method: POST
+  url: "{{baseUrl}}/hq/workers/init"
+  body:
+    type: json
+    data: |-
+      {
+        "profile": "anima-4090",
+        "vendor": "dash",
+        "instance_id": "i-00000000-0000-0000-0000-000000000000"
+      }
+  auth:
+    type: bearer
+    token: "{{token}}"
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: true
+
+docs: |-
+  Owner only. Not routed yet: it answers 404. No `ssh`: the login comes from dash's API.
