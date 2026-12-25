@@ -6,9 +6,8 @@ use serde::{Deserialize, Serialize};
 // A machine's id, in dash's words.
 id_type!(DashInstanceId);
 
-/// A machine on dash, as dash tells it. The fields are what the reaper needs; fill in the rest
-/// from dash's API when it is known. Dash's own words stay here and in `infras::dash`: nothing
-/// outside maps from them but `infras::platforms::dash`.
+/// A machine on dash, as dash tells it. The fields are what a reaper would need; fill in the rest
+/// from dash's API when it is known. Dash's own words stay here and in `infras::dash`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DashInstance {
     pub id: DashInstanceId,
@@ -16,18 +15,6 @@ pub struct DashInstance {
     pub owner: Option<String>,
     /// dash's own word for it; see `DashClient::list`, which only gives running ones
     pub status: String,
-}
-
-/// What it takes to start a machine on dash. Dash's own parameters (the offer or GPU, the template,
-/// the region) go here once its API is known; for now, only what is ours.
-///
-/// Dash takes no startup script and no custom image, so nothing here can carry the worker's
-/// token: that is pushed over ssh once the machine is reachable (see `DashSshEndpoint`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DashSpawn {
-    /// the worker (slot) it is for, as dash can carry it (a label or a name), so that `DashInstance::owner`
-    /// can tell it back. A machine dash can't label is an orphan to the reaper.
-    pub owner: String,
 }
 
 /// How to ssh into one dash machine, as dash's endpoint tells it (`DashClient::ssh_endpoint`).

@@ -1,7 +1,6 @@
 pub mod billing;
 pub mod commands;
 pub mod computes;
-pub mod dash;
 pub mod health;
 pub mod inference;
 pub mod list;

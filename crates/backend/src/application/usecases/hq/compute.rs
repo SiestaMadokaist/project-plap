@@ -1,7 +1,6 @@
 //! The GPU instances, for the people who run them: through plap-ec2, as the api.
 
 pub mod control;
-pub mod dash_spawn;
 pub mod list;
 pub mod spawn;
 

@@ -1,8 +1,7 @@
-//! dash over HTTP (`bruno/dash`). Listing and the ssh details work; creating and ending a machine
-//! are not written.
+//! dash over HTTP (`bruno/dash`): listing machines, and the ssh details of one.
 
 use domain::{
-    commands::dash::{DashInstance, DashInstanceId, DashSpawn, DashSshEndpoint},
+    commands::dash::{DashInstance, DashInstanceId, DashSshEndpoint},
     errors::DomainError,
     worker::{startup::is_plain_instance_id, WorkerInstanceId},
 };
@@ -99,16 +98,8 @@ fn running(body: &str) -> Result<Vec<DashInstance>, DomainError> {
 }
 
 impl DashClient for DashHttp {
-    async fn spawn(&self, _spawn: &DashSpawn) -> Result<DashInstance, DomainError> {
-        todo!("dash: create a machine labelled with the owner")
-    }
-
     async fn list(&self) -> Result<Vec<DashInstance>, DomainError> {
         running(&self.get("/instances").await?)
-    }
-
-    async fn terminate(&self, _id: &DashInstanceId) -> Result<(), DomainError> {
-        todo!("dash: terminate an instance")
     }
 
     async fn ssh_endpoint(&self, id: &DashInstanceId) -> Result<DashSshEndpoint, DomainError> {
