@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::str::FromStr;
 
 use crate::{
     displayable,
@@ -34,6 +35,12 @@ impl TryFrom<&str> for EthSign {
         Ok(Self(z))
     }
 }
+impl FromStr for EthSign {
+    type Err = FormatError;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        value.try_into()
+    }
+}
 
 impl TryFrom<&str> for EthPriv {
     type Error = FormatError;
@@ -42,12 +49,24 @@ impl TryFrom<&str> for EthPriv {
         Ok(Self(z))
     }
 }
+impl FromStr for EthPriv {
+    type Err = FormatError;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        value.try_into()
+    }
+}
 
 impl TryFrom<&str> for EthPub {
     type Error = FormatError;
     fn try_from(value: &str) -> Result<Self, Self::Error> {
         let z = zx(value)?;
         Ok(Self(z))
+    }
+}
+impl FromStr for EthPub {
+    type Err = FormatError;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        value.try_into()
     }
 }
 

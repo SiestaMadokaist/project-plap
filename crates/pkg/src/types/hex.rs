@@ -1,4 +1,5 @@
 use std::marker::PhantomData;
+use std::str::FromStr;
 
 use crate::types::{error::FormatError, strings::StringFormat};
 use serde::{Deserialize, Serialize};
@@ -124,6 +125,12 @@ impl TryFrom<&str> for Hex<Zx> {
         })
     }
 }
+impl FromStr for Hex<Zx> {
+    type Err = FormatError;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        value.try_into()
+    }
+}
 impl TryFrom<&str> for Hex<Plain> {
     type Error = FormatError;
     fn try_from(value: &str) -> Result<Self, Self::Error> {
@@ -132,5 +139,11 @@ impl TryFrom<&str> for Hex<Plain> {
             s: value.to_lowercase(),
             p: std::marker::PhantomData,
         })
+    }
+}
+impl FromStr for Hex<Plain> {
+    type Err = FormatError;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        value.try_into()
     }
 }
