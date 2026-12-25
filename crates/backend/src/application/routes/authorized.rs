@@ -56,6 +56,9 @@ pub enum AuthorizedRoute {
     WorkerReset,
     #[serde(rename = "/hq/workers/list")]
     WorkerList,
+    /// GET: the running dash machines, to pick one for init
+    #[serde(rename = "/hq/workers/dash/instances")]
+    WorkerDashInstances,
     /// saved models, of any vendor: add is POST, list GET, delete DELETE (with a JSON body).
     #[serde(rename = "/hq/models/saved/add")]
     SavedModelAdd,

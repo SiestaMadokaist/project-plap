@@ -126,6 +126,27 @@ pub struct ListWorkerResponse {
 }
 impl DTO for ListWorkerResponse {}
 
+/// A running dash machine, for the owner to pick. All but the id is `None` when dash doesn't say.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct DashMachine {
+    pub instance_id: WorkerInstanceId,
+    pub name: Option<String>,
+    /// the product it was rented as, e.g. its GPU
+    pub product: Option<String>,
+    /// dash's word for how it is billed
+    pub billing: Option<String>,
+    pub gpu_count: Option<u32>,
+    pub vram_gb: Option<u32>,
+    pub hourly_cents: Option<u64>,
+}
+
+/// `GET /hq/workers/dash/instances`.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct ListDashMachinesResponse {
+    pub machines: Vec<DashMachine>,
+}
+impl DTO for ListDashMachinesResponse {}
+
 /// Body of `POST /hq/workers/token`: the owner asks for a token of one of their own machines.
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct MintWorkerTokenPayload {

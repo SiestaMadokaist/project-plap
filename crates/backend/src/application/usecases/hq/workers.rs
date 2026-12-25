@@ -1,5 +1,6 @@
 //! The workers' slots: rented machines are set up and renewed here (`/hq/workers/*`).
 
+pub mod dash_instances;
 pub mod init;
 pub mod list;
 pub mod mint_token;

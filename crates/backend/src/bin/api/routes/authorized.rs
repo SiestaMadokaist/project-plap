@@ -27,8 +27,8 @@ use backend::application::{
             },
             users::models::UserModelsSvc,
             workers::{
-                init::InitWorkerSvc, list::ListWorkerSvc, mint_token::MintWorkerTokenSvc,
-                renew::RenewWorkerSvc, reset::ResetWorkerSvc,
+                dash_instances::DashInstancesSvc, init::InitWorkerSvc, list::ListWorkerSvc,
+                mint_token::MintWorkerTokenSvc, renew::RenewWorkerSvc, reset::ResetWorkerSvc,
             },
             workflows::{expand::WorkflowExpandSvc, list::WorkflowListSvc, meta::WorkflowMetaSvc},
         },
@@ -94,6 +94,10 @@ pub fn router() -> Router<AppState> {
         .route(&R::WorkerRenew.to_string(), post(worker_renew))
         .route(&R::WorkerReset.to_string(), post(worker_reset))
         .route(&R::WorkerList.to_string(), post(worker_list))
+        .route(
+            &R::WorkerDashInstances.to_string(),
+            get(worker_dash_instances),
+        )
         .route(&R::CommandList.to_string(), post(command_list))
         .route(&R::CommandDelete.to_string(), post(command_delete))
         .route(&R::TemplateList.to_string(), post(template_list))
@@ -550,6 +554,15 @@ async fn worker_renew(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Pa
 async fn worker_reset(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
     reply(
         ResetWorkerSvc::new(app.repos.as_ref(), &ctx, p.try_into()?, Timestamp::now())
+            .exec()
+            .await,
+    )
+}
+
+async fn worker_dash_instances(State(app): State<AppState>, Ctx(ctx): Ctx) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(
+        DashInstancesSvc::new(app.repos.as_ref(), &clients, &ctx)
             .exec()
             .await,
     )
