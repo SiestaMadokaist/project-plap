@@ -31,6 +31,9 @@ pub fn DashBar(
                 <a class="ghost-btn" href="/hq/controls" on:click=guard>
                     "Controls"
                 </a>
+                <a class="ghost-btn" href="/hq/models" on:click=guard>
+                    "Models"
+                </a>
                 <a class="ghost-btn" href="/hq/templates">
                     "Storyboard"
                 </a>
