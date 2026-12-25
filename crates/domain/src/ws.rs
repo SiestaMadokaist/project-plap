@@ -12,3 +12,18 @@ pub struct WsConnection {
     /// nothing is sent to it from this moment on: its token has run out by then
     pub expire_at: Timestamp,
 }
+
+/// The room every worker listens in. Not a `Username` (they can't hold a `#`), so no user's
+/// connection can be in it, and a ring for workers reaches no browser.
+///
+/// PARKED(single-worker): one room for all of them, and whoever asks first gets the job, with no
+/// lease. Two workers would download the same thing.
+pub const WORKER_ROOM: &str = "#workers";
+
+/// A worker's websocket connection, listening in `WORKER_ROOM`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerConnection {
+    pub connection_id: ConnectionId,
+    /// as `WsConnection::expire_at`
+    pub expire_at: Timestamp,
+}

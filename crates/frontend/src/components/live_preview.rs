@@ -12,6 +12,7 @@ use leptos::prelude::*;
 use pkg::{auth::claims::JWT, types::strings::URL};
 use wasm_bindgen_futures::{spawn_local, JsFuture};
 
+use crate::stored::use_stored;
 use crate::{
     api::upload::UploadApi,
     components::connection_light::ConnectionLight,
@@ -102,7 +103,10 @@ pub fn LivePreview(
     let unseen = RwSignal::new(false);
     // counts the announcements, so that each one loads afresh, from the start
     let arrivals = RwSignal::new(0_u32);
-    let autoplay = RwSignal::new(LocalStorage::get(AUTOPLAY_KEY).unwrap_or(true));
+    // switched in one tab, switched in all of them
+    let autoplay = use_stored(AUTOPLAY_KEY, || {
+        LocalStorage::get(AUTOPLAY_KEY).unwrap_or(true)
+    });
 
     // the public url of an announced file that isn't listed yet
     let awaited = StoredValue::new(None::<String>);

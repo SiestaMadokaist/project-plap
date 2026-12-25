@@ -288,6 +288,8 @@ mod tests {
     fn every_sample_is_a_workflow_file() {
         for name in [
             "t2i-anima.json",
+            "t2i-anima-highres.json",
+            "t2i-anima-sgm-highres.json",
             "i2v-ltx.json",
             "i2v-minimax.json",
             "i2v-minimax-flf.json",

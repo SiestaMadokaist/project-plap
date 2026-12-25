@@ -12,7 +12,7 @@ use bootstrap::{client::ApiClients, repo::ApiRepos};
 use env::ApiEnv;
 use http::{
     app::AppState,
-    middleware::{authorize, guest},
+    middleware::{authorize, authorize_worker, guest},
 };
 
 fn cors(env: &ApiEnv) -> Result<CorsLayer, Error> {
@@ -50,9 +50,12 @@ async fn main() -> Result<(), Error> {
     let public = routes::public::router().route_layer(from_fn_with_state(state.clone(), guest));
     let authorized =
         routes::authorized::router().route_layer(from_fn_with_state(state.clone(), authorize));
+    let worker = routes::authorized::worker_router()
+        .route_layer(from_fn_with_state(state.clone(), authorize_worker));
     let app = Router::new()
         .merge(public)
         .merge(authorized)
+        .merge(worker)
         .layer(cors(env)?)
         .with_state(state);
     if env.is_lambda() {

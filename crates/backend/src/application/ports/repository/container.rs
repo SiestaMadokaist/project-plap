@@ -1,6 +1,6 @@
 use crate::application::ports::repository::{
     agent_command::AgentCommandRepository, billing::BillingCache, hot_reload::HotReloadRepository,
-    preset::PresetRepository, prompt_history::PromptHistoryRepository,
+    preset::PresetRepository, prompt_history::PromptHistoryRepository, recipe::RecipeRepository,
     story::StoryTemplateRepository, translation::TranslationRepository, user::UserRepository,
     ws_connection::WsConnectionRepository,
 };
@@ -34,6 +34,11 @@ pub trait HasStoryTemplate {
     fn story_template(&self) -> &Self::StoryTemplate;
 }
 
+pub trait HasRecipe {
+    type Recipe: RecipeRepository;
+    fn recipe(&self) -> &Self::Recipe;
+}
+
 pub trait HasPreset {
     type Preset: PresetRepository;
     fn preset(&self) -> &Self::Preset;
@@ -52,4 +57,9 @@ pub trait HasWsConnection {
 pub trait HasWorker {
     type Worker: crate::application::ports::repository::worker::WorkerRepository;
     fn worker(&self) -> &Self::Worker;
+}
+
+pub trait HasWorkerRoom {
+    type WorkerRoom: crate::application::ports::repository::worker_room::WorkerRoomRepository;
+    fn worker_room(&self) -> &Self::WorkerRoom;
 }

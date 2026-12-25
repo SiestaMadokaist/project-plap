@@ -1,0 +1,28 @@
+info:
+  name: Worker token (owner only)
+  type: http
+  seq: 5
+
+http:
+  method: POST
+  url: "{{baseUrl}}/hq/workers/token"
+  body:
+    type: json
+    data: |-
+      {
+        "name": "<id of a local slot>"
+      }
+  auth:
+    type: bearer
+    token: "{{token}}"
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  A token for a machine of yours that is not spawned, to put in its `WORKER_TOKEN`. Good for 30 days.
+  Only the owner's login may ask, and only for a slot of the `local` platform (403 otherwise; 404 for no such slot).
+  Revoke it by changing the slot's `generation` by hand. Don't commit or save the response: it holds the token.

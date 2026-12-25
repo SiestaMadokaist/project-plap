@@ -61,7 +61,7 @@ impl ReapBudget {
 /// 1. `platform.active()`, the platform's complete list of what bills. If it fails, the run
 ///    fails here: **nothing is changed**, because a machine missing from a partial list would
 ///    have its slot freed while it lives.
-/// 2. `worker().list_by_platform(..)`: every slot. If it fails, the run fails, nothing ended.
+/// 2. `worker().list()`: every slot (the plan ignores other platforms'). If it fails, the run fails, nothing ended.
 /// 3. `domain::worker::plan::plan(..)` decides, with no I/O: what to end, which slots to set
 ///    right, which machines are nobody's (the two tables are on `plan`).
 /// 4. Ends the machines in parallel (`platform.terminate`), then applies the heals in parallel
@@ -189,13 +189,7 @@ impl<R: ReapRepos, C: ReapClients, P: WorkerPlatform> UsecaseAPI<ReapResponse>
         // 1 and 2: a failure of either ends the run with nothing changed
         let active = self.within(self.platform.active()).await?;
         let slots = self
-            .within(async {
-                self.repos
-                    .worker()
-                    .list_by_platform(target)
-                    .await
-                    .map_err(DomainError::from)
-            })
+            .within(async { self.repos.worker().list().await.map_err(DomainError::from) })
             .await?;
 
         // 3: the decision
@@ -309,6 +303,7 @@ mod tests {
         clients::{notification::MockNotificationClient, worker_platform::MockWorkerPlatform},
         repository::{error::RepositoryError, worker::MockWorkerRepository},
     };
+    use domain::worker::Engine;
 
     const NOW: Timestamp = Timestamp(1_800_000_000);
     const HOUR: i64 = 3_600;
@@ -406,7 +401,8 @@ mod tests {
     fn slot(id: &str, status: WorkerStatus, since_ago: i64) -> Worker {
         Worker {
             id: WorkerId(id.into()),
-            platform: Platform::Ec2,
+            engine: Engine::Ec2,
+            vendor: None,
             status,
             generation: Generation(7),
             status_since: Timestamp(NOW.0 - since_ago),
@@ -415,6 +411,7 @@ mod tests {
             maximum_lifetime: None,
             inactivity_tolerance: None,
             last_activity: Some(Timestamp(NOW.0 - 60)),
+            instance_id: None,
         }
     }
 
@@ -429,9 +426,7 @@ mod tests {
 
     fn slots(found: Vec<Worker>) -> MockWorkerRepository {
         let mut repo = MockWorkerRepository::new();
-        repo.expect_list_by_platform()
-            .withf(|p| *p == Platform::Ec2)
-            .returning(move |_| Ok(found.clone()));
+        repo.expect_list().returning(move || Ok(found.clone()));
         repo
     }
 
@@ -528,9 +523,9 @@ mod tests {
     #[tokio::test]
     async fn the_slots_are_read_in_one_call_and_not_one_by_one() {
         let mut repo = MockWorkerRepository::new();
-        repo.expect_list_by_platform()
+        repo.expect_list()
             .times(1)
-            .returning(|_| Ok(vec![slot("w1", WorkerStatus::Active, HOUR)]));
+            .returning(|| Ok(vec![slot("w1", WorkerStatus::Active, HOUR)]));
         repo.expect_get().never();
         let p = platform(vec![machine("i-1", Some("w1"))]);
         run(repo, p, says_nothing()).await.unwrap();
@@ -665,8 +660,8 @@ mod tests {
     async fn slots_that_cannot_be_read_fail_the_run_and_end_nothing() {
         let p = platform(vec![machine("i-1", Some("w1"))]);
         let mut repo = MockWorkerRepository::new();
-        repo.expect_list_by_platform()
-            .returning(|_| Err(RepositoryError::Database("throttled".into())));
+        repo.expect_list()
+            .returning(|| Err(RepositoryError::Database("throttled".into())));
         // no terminate expected: not knowing the rules, the machine is left for the next run
         let result = run(repo, p, says_nothing()).await;
         assert!(result.is_err());

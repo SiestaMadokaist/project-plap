@@ -1,7 +1,10 @@
-//! API Gateway's websocket: joins connections to their user's room, and removes them again.
+//! API Gateway's websocket: joins connections to their user's room (a worker's to the workers'),
+//! and removes them again.
 //! Nothing a client sends is acted on; the pushing is done by the api.
 
-use backend::application::usecases::ws::{connect::ConnectSvc, disconnect::DisconnectSvc};
+use backend::application::usecases::ws::{
+    connect::ConnectSvc, connect_worker::ConnectWorkerSvc, disconnect::DisconnectSvc,
+};
 use domain::{errors::DomainError, ws::ConnectionId};
 use dto::resources::ws::WS_PROTOCOL;
 use lambda_runtime::{run, service_fn, Error, LambdaEvent};
@@ -48,10 +51,18 @@ async fn handle(repos: &WsRepos, clients: &WsClients, event: Value) -> Result<Va
             let Some(token) = offered_token(&event) else {
                 return Ok(status(401));
             };
-            match ConnectSvc::new(repos, clients, id, token, Timestamp::now())
-                .exec()
-                .await
-            {
+            let now = Timestamp::now();
+            let user = ConnectSvc::new(repos, clients, id.clone(), token.clone(), now);
+            let joined = match user.exec().await {
+                // not a user's token: it may be a worker's
+                Err(DomainError::NotAllowed(_)) => {
+                    ConnectWorkerSvc::new(repos, clients, id, token, now)
+                        .exec()
+                        .await
+                }
+                other => other,
+            };
+            match joined {
                 // the browser drops the connection unless a protocol it offered is chosen
                 Ok(()) => Ok(json!({
                     "statusCode": 200,

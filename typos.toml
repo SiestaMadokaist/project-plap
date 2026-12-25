@@ -10,3 +10,5 @@ extend-exclude = [
 [default.extend-words] 
 tipe = "tipe"
 dashs = "dashs"
+# half of "three": a line that is not whole yet, in a test
+thr = "thr"

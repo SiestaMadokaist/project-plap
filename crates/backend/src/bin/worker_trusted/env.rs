@@ -1,5 +1,6 @@
 use domain::{storage::StoragePrefix, storyboard::workflow::WorkflowKind};
 use pkg::{
+    auth::claims::JWT,
     enums::stage::Stage,
     types::{crypto::EthPriv, strings::URL},
     utils::var_or,
@@ -12,12 +13,12 @@ pub struct DiscordEnv {
     pub webhook_url: URL,
 }
 
-/// Uploading finished outputs through the api. No `Debug`: it holds the wallet key.
+/// Uploading finished outputs through the api. No `Debug`: it holds the worker token.
 pub struct UploadEnv {
     /// base url of the PLAP api
     pub api_base: URL,
-    /// key of the wallet to sign in with: a `worker` user's
-    pub wallet_privkey: EthPriv,
+    /// `WORKER_TOKEN`: this PC's `local` slot token, from `mint-worker-token`. Good for a day
+    pub token: JWT,
     /// ComfyUI's output folder
     pub watch_dir: PathBuf,
     /// folder inside the user's storage the files go to
@@ -71,7 +72,7 @@ impl UploadEnv {
             .map_or(1, |v| v.parse().expect("STABLE_SECONDS must be an integer"));
         Some(Self {
             api_base: url(need("PLAP_API_BASE")),
-            wallet_privkey: wallet(need("WALLET_PRIVKEY")),
+            token: JWT(need("WORKER_TOKEN").trim().to_string()),
             watch_dir: PathBuf::from(need("WATCH_DIR")),
             upload_prefix: StoragePrefix(set(&get, "UPLOAD_PREFIX").unwrap_or("outputs".into())),
             stable: Duration::from_secs(seconds),
@@ -125,6 +126,10 @@ pub struct DiffusionEnv {
     /// ComfyUI server image to video prompts go to; the same as `t2i_host` on a box that does both
     pub i2v_host: URL,
 
+    /// `PLAP_WS`: the websocket the queue is rung on, with the upload's worker token. Unset: it
+    /// only polls
+    pub ws_url: Option<URL>,
+
     /// absent with `UPLOAD_OUTPUT=false`: outputs stay where ComfyUI saved them
     pub upload: Option<UploadEnv>,
     pub remote: Option<RemoteEnv>,
@@ -160,6 +165,8 @@ impl DiffusionEnv {
             t2i_host: env::var("T2I_HOST").map(URL).expect("T2I_HOST must be set"),
             i2v_host: env::var("I2V_HOST").map(URL).expect("I2V_HOST must be set"),
 
+            ws_url: env::var("PLAP_WS").ok().filter(|s| !s.is_empty()).map(URL),
+
             upload: UploadEnv::read(|name| env::var(name).ok()),
             remote: RemoteEnv::read(|name| env::var(name).ok()),
         }
@@ -194,7 +201,7 @@ mod tests {
 
     const UPLOAD: [(&str, &str); 3] = [
         ("PLAP_API_BASE", "https://api.test/"),
-        ("WALLET_PRIVKEY", KEY),
+        ("WORKER_TOKEN", "a-token"),
         ("WATCH_DIR", "/out"),
     ];
 

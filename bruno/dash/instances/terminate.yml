@@ -1,0 +1,21 @@
+info:
+  name: Terminate instance (DESTROYS)
+  type: http
+  seq: 5
+
+http:
+  method: DELETE
+  url: "{{baseUrl}}/instances/{{destroyId}}"
+  auth:
+    type: bearer
+    token: "{{apiKey}}"
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **Not tried. Destroys the machine.** Set `destroyId` to the one to destroy; empty it afterwards.
+  To find out: the answer for one already gone, and whether it stays in the list.

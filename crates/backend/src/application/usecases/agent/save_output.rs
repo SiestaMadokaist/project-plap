@@ -38,11 +38,15 @@ pub enum SaveError {
     Changed,
     /// it stopped changing, but its content isn't all there
     Incomplete(String),
+    /// the api refused the worker's token (`DomainError::NotAllowed`): nothing more can be
+    /// uploaded by this process, so it is neither retried nor the file's fault
+    TokenRefused,
 }
 
 impl From<DomainError> for SaveError {
     fn from(e: DomainError) -> Self {
         match e {
+            DomainError::NotAllowed(_) => SaveError::TokenRefused,
             // the api would refuse it every time
             DomainError::TransferTooLarge { .. } | DomainError::ValidationError(_) => {
                 SaveError::Permanent(e.to_string())
@@ -107,8 +111,9 @@ impl<'a, C: SaveOutputClients> SaveOutput<'a, C> {
     }
 
     /// A file named after a proof from the api goes to the folder of the user that asked for
-    /// it. One with no proof, or one the api doesn't take (it expired, say), goes to the
-    /// worker's own folder.
+    /// it. One with no proof, or one the api answers `ValidationError` to (it expired, say),
+    /// goes to the worker's own folder (`UploadClient::presign`). Every other error is passed
+    /// on: `NotAllowed` is the token refused, not the proof.
     async fn presign(
         &self,
         name: &str,

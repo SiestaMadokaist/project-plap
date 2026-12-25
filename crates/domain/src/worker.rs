@@ -1,6 +1,6 @@
 use pkg::{
     auth::claims::WorkerClaims,
-    macros::{displayable, id_type},
+    macros::displayable,
     types::{
         time::{Second, Timestamp},
         unit::Generation,
@@ -8,9 +8,11 @@ use pkg::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::user::DEFAULT_ATTRIBUTION_TTL;
+use crate::{commands::ssh::SshProvider, user::DEFAULT_ATTRIBUTION_TTL};
 
+pub mod gate;
 pub mod plan;
+pub mod startup;
 
 /// how long a worker's machine may run, counted from the slot's `spawned_at` (not from the
 /// platform's launch time), when the worker has no `maximum_lifetime`
@@ -21,7 +23,25 @@ pub const DEFAULT_INACTIVITY_TOLERANCE: Second = Second(1_800);
 /// has no machine is taken to be dead. A little over one call's timeout.
 pub const DEFAULT_SLOT_GRACE: Second = Second(300);
 
-/// Where a worker's machine runs.
+/// The one vendor whose api gives a login and can list and end machines. Any other is a name.
+pub const DASH_VENDOR: &str = "dash";
+
+/// What a slot is a quota of: how many rows an engine has is how many of it can run at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Engine {
+    /// a machine of ours that we don't spawn (the one on a PC): never claimed, never reaped
+    Local,
+    /// what the api spawns on EC2
+    Ec2,
+    Rtx4090,
+    B6000,
+    H200,
+}
+
+/// Who runs a worker's machine, for the reaper: it follows from the engine and the vendor
+/// (`Worker::platform`) and is stored nowhere.
+///
 ///
 /// `Local` is a machine of ours that we don't spawn (the one on a PC): its row is made by hand,
 /// no spawn ever claims it, and no reaper run looks at it.
@@ -31,14 +51,18 @@ pub enum Platform {
     Local,
     Ec2,
     Dash,
+    /// A machine rented by hand anywhere, set up over ssh with a login the owner gives
+    /// (`InitWorkerSvc`). Its rows are made by hand, like dash's. **Nothing here can stop it**: no
+    /// platform client lists or terminates it, so the reaper only ends its slot and says so
+    /// (Discord), and the owner destroys the machine where it was rented.
+    Ssh,
 }
 displayable!(Platform);
 
 // Who a worker is: the name in its token (`pkg::auth::claims::WorkerClaims`), and the key of its row.
 pub use pkg::auth::claims::WorkerId;
 
-// A machine, in the words of the platform it runs on: an EC2 instance id, a dash instance id.
-id_type!(WorkerInstanceId);
+pub use pkg::auth::claims::WorkerInstanceId;
 
 /// Where a worker's slot is. The rows are made by hand, once: how many there are is how many
 /// machines can run at once.
@@ -64,7 +88,7 @@ displayable!(WorkerStatus);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Worker {
     pub id: WorkerId,
-    pub platform: Platform,
+    pub engine: Engine,
     pub status: WorkerStatus,
     /// Bumped by every claim. A token is good for one generation of one slot, and a change of the
     /// status that is not from the generation it was read at is refused (a late write can't free,
@@ -82,6 +106,12 @@ pub struct Worker {
     pub inactivity_tolerance: Option<Second>,
     /// set at the claim, then by every upload, and by a start or a reboot
     pub last_activity: Option<Timestamp>,
+    /// who a rented machine was rented from, set at the claim; it also names the ssh key.
+    /// `None` for `Local` and `Ec2`.
+    pub vendor: Option<SshProvider>,
+    /// The machine this slot was claimed for, when it was set up for one over ssh. With `vendor`
+    /// it is how a held slot is found. Kept after the slot is freed, as a record.
+    pub instance_id: Option<WorkerInstanceId>,
 }
 
 impl Worker {
@@ -98,9 +128,25 @@ impl Worker {
             .unwrap_or(DEFAULT_INACTIVITY_TOLERANCE)
     }
 
+    /// `Local` and `Ec2` by the engine; a rented one is dash's or ssh's by its vendor (a slot
+    /// nobody has claimed yet counts as ssh).
+    pub fn platform(&self) -> Platform {
+        match self.engine {
+            Engine::Local => Platform::Local,
+            Engine::Ec2 => Platform::Ec2,
+            Engine::Rtx4090 | Engine::B6000 | Engine::H200 => {
+                if self.vendor.as_ref().is_some_and(|v| v.0 == DASH_VENDOR) {
+                    Platform::Dash
+                } else {
+                    Platform::Ssh
+                }
+            }
+        }
+    }
+
     /// Whether a spawn may claim it: `Terminated`, and not `Local`.
     pub fn is_free(&self) -> bool {
-        self.status == WorkerStatus::Terminated && self.platform != Platform::Local
+        self.status == WorkerStatus::Terminated && self.engine != Engine::Local
     }
 
     /// Whether this token opens this worker. For the machines we spawn: the generation is the
@@ -111,7 +157,7 @@ impl Worker {
         if claims.worker != self.id || claims.generation != self.generation {
             return false;
         }
-        self.platform == Platform::Local || self.status != WorkerStatus::Terminated
+        self.engine == Engine::Local || self.status != WorkerStatus::Terminated
     }
 
     /// Whether its machine has to go at `now`, and why. Pure: the reaper decides with this and
@@ -233,7 +279,7 @@ mod tests {
     pub(crate) fn worker() -> Worker {
         Worker {
             id: WorkerId("dash-1".into()),
-            platform: Platform::Dash,
+            engine: Engine::Rtx4090,
             status: WorkerStatus::Active,
             generation: Generation(4),
             status_since: START,
@@ -242,6 +288,8 @@ mod tests {
             maximum_lifetime: None,
             inactivity_tolerance: None,
             last_activity: None,
+            vendor: Some(SshProvider(DASH_VENDOR.into())),
+            instance_id: None,
         }
     }
 
@@ -282,6 +330,23 @@ mod tests {
     // ---- the slot ----
 
     #[test]
+    fn the_platform_follows_the_engine_and_the_vendor() {
+        let of = |engine, vendor: Option<&str>| {
+            Worker {
+                engine,
+                vendor: vendor.map(|v| SshProvider(v.into())),
+                ..worker()
+            }
+            .platform()
+        };
+        assert_eq!(of(Engine::Local, None), Platform::Local);
+        assert_eq!(of(Engine::Ec2, None), Platform::Ec2);
+        assert_eq!(of(Engine::B6000, Some(DASH_VENDOR)), Platform::Dash);
+        assert_eq!(of(Engine::B6000, Some("rackloom")), Platform::Ssh);
+        assert_eq!(of(Engine::B6000, None), Platform::Ssh);
+    }
+
+    #[test]
     fn only_a_terminated_slot_of_ours_is_free() {
         let free = Worker {
             status: WorkerStatus::Terminated,
@@ -300,7 +365,7 @@ mod tests {
     #[test]
     fn the_local_worker_is_never_free_to_claim() {
         let local = Worker {
-            platform: Platform::Local,
+            engine: Engine::Local,
             status: WorkerStatus::Terminated,
             ..worker()
         };
@@ -343,7 +408,7 @@ mod tests {
     #[test]
     fn the_local_worker_is_let_in_by_its_generation_whatever_its_status() {
         let local = Worker {
-            platform: Platform::Local,
+            engine: Engine::Local,
             status: WorkerStatus::Terminated,
             ..worker()
         };

@@ -1,6 +1,7 @@
 use aws_config::SdkConfig;
 use backend::{
-    application::ports::repository::container::HasWsConnection, constant::ddb::DDBTable,
+    application::ports::repository::container::{HasWorkerRoom, HasWsConnection},
+    constant::ddb::DDBTable,
     infras::repos::dynamo::ws_connection::DDBWsConnectionRepository,
 };
 
@@ -23,6 +24,14 @@ impl WsRepos {
 impl HasWsConnection for WsRepos {
     type WsConnection = DDBWsConnectionRepository;
     fn ws_connection(&self) -> &Self::WsConnection {
+        &self.ws_connection
+    }
+}
+
+/// the same table as the users' rooms
+impl HasWorkerRoom for WsRepos {
+    type WorkerRoom = DDBWsConnectionRepository;
+    fn worker_room(&self) -> &Self::WorkerRoom {
         &self.ws_connection
     }
 }

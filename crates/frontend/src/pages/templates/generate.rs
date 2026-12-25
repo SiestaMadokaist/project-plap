@@ -18,7 +18,7 @@ use pkg::{
 };
 
 use super::Doc;
-use crate::{api::plap::PlapApi, components::range_slider::RangeSlider, i2v_host::I2vHost};
+use crate::{api::plap::PlapApi, api_host::ApiHost, components::range_slider::RangeSlider};
 
 /// How scenes reach the GPU: queued for the worker, or sent straight to it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -34,15 +34,15 @@ enum Delivery {
 pub(super) struct Senders {
     pub t2i: PlapApi,
     pub i2v: PlapApi,
-    pub i2v_host: I2vHost,
+    pub i2v_host: ApiHost,
 }
 
 impl Senders {
     fn route(&self, tipe: StorylineType) -> (&PlapApi, Delivery) {
         match (tipe, self.i2v_host) {
             (StorylineType::T2I, _) => (&self.t2i, Delivery::Queue),
-            (StorylineType::I2V, I2vHost::Remote) => (&self.i2v, Delivery::Queue),
-            (StorylineType::I2V, I2vHost::Local) => (&self.i2v, Delivery::Call),
+            (StorylineType::I2V, ApiHost::Remote) => (&self.i2v, Delivery::Queue),
+            (StorylineType::I2V, ApiHost::Local) => (&self.i2v, Delivery::Call),
         }
     }
 }
@@ -284,6 +284,14 @@ pub(super) fn shared_range(doc: RwSignal<Doc>) -> (Signal<RangeSlice>, Callback<
     (range, Callback::new(move |r| picked.set(Some(r))))
 }
 
+fn scenes(count: i32) -> &'static str {
+    if count == 1 {
+        "scene"
+    } else {
+        "scenes"
+    }
+}
+
 /// Picks a run of scenes with one slider (`range`, shared with the preset buttons), and sends
 /// them together.
 #[component]
@@ -330,13 +338,13 @@ pub(super) fn QueueRange(
                     value=range
                     on_change=on_pick
                 />
-                <button class="ghost-btn" disabled=sending on:click=on_queue>
+                <button class="primary-btn" disabled=sending on:click=on_queue>
                     {move || {
                         let size = range.get().to().0 - range.get().from().0 + 1;
                         let tipe = doc.with(|d| d.storyline.tipe);
                         match senders.with_value(|s| s.route(tipe).1) {
-                            Delivery::Queue => format!("Queue {size}"),
-                            Delivery::Call => format!("Send {size}"),
+                            Delivery::Queue => format!("Queue {size} {}", scenes(size)),
+                            Delivery::Call => format!("Send {size} {}", scenes(size)),
                         }
                     }}
                 </button>
@@ -365,7 +373,7 @@ pub(super) fn GenerateButton(
 
     view! {
         <button
-            class="ghost-btn"
+            class="primary-btn"
             title="Ctrl+Enter"
             disabled=move || sending() || refining()
             on:click=move |_| on_generate.run(())

@@ -15,6 +15,7 @@ use crate::{
     api::upload::UploadApi,
     components::{
         connection_light::ConnectionLight, dash_bar::DashBar, page_title::use_page_title,
+        thumbnail_strip::ThumbnailStrip,
     },
     debounce::debounced,
     env::ENV,
@@ -43,6 +44,15 @@ fn landing(previous: Option<&Previous>, files: &[UploadedFile]) -> usize {
     }
 }
 
+/// The medium a value of the images/videos dropdown stands for.
+fn medium_of(value: &str) -> Medium {
+    if value == "image" {
+        Medium::Image
+    } else {
+        Medium::Video
+    }
+}
+
 /// Whether the keyboard focus is somewhere that uses the arrow keys itself.
 fn typing(ev: &leptos::ev::KeyboardEvent) -> bool {
     let tag = ev
@@ -68,6 +78,7 @@ pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView
     let api = StoredValue::new(UploadApi::new(jwt.clone(), URL(ENV.api_local.into())));
     let dates = RwSignal::new(Vec::<NaiveDate>::new());
     let selected = RwSignal::new(None::<NaiveDate>);
+    let medium = RwSignal::new(Medium::Video);
     let files = RwSignal::new(Vec::<UploadedFile>::new());
     let index = RwSignal::new(0usize);
     let loading = RwSignal::new(false);
@@ -89,8 +100,9 @@ pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView
         selected.set(Some(date));
         loading.set(true);
         error.set(None);
+        let shown = medium.get_untracked();
         spawn_local(async move {
-            let reply = api.get_value().list(date, Medium::Video).await;
+            let reply = api.get_value().list(date, shown).await;
             if !is_latest(id) {
                 return;
             }
@@ -243,6 +255,17 @@ pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView
         release_dropdown(&ev);
     };
 
+    let on_medium = move |ev: leptos::ev::Event| {
+        medium.set(medium_of(&event_target_value(&ev)));
+        // the other kind's files are not left on show while these are fetched
+        files.set(Vec::new());
+        // with no day yet, the fetch of the days lists this kind when it arrives
+        if let Some(date) = selected.get_untracked() {
+            load_files(date, None);
+        }
+        release_dropdown(&ev);
+    };
+
     let on_jump = move |ev: leptos::ev::Event| {
         if let Ok(to) = event_target_value(&ev).parse::<usize>() {
             go(to);
@@ -270,6 +293,18 @@ pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView
                 <h1>"Outputs"</h1>
 
                 <div class="out-toolbar">
+                    <select
+                        class="panel-input tpl-select"
+                        aria-label="Images or videos"
+                        on:change=on_medium
+                    >
+                        <option value="video" prop:selected=move || medium.get() == Medium::Video>
+                            "Videos"
+                        </option>
+                        <option value="image" prop:selected=move || medium.get() == Medium::Image>
+                            "Images"
+                        </option>
+                    </select>
                     <select class="panel-input tpl-select" on:change=on_date>
                         <option value="" disabled=true prop:selected=move || selected.get().is_none()>
                             "— choose a day —"
@@ -304,7 +339,13 @@ pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView
 
                 {move || {
                     (!loading.get() && selected.get().is_some() && count() == 0)
-                        .then(|| view! { <p class="muted">"No generated files on this day."</p> })
+                        .then(|| {
+                            let kind = match medium.get() {
+                                Medium::Image => "images",
+                                Medium::Video => "videos",
+                            };
+                            view! { <p class="muted">{format!("No generated {kind} on this day.")}</p> }
+                        })
                 }}
 
                 <Show when=has_files>
@@ -342,54 +383,63 @@ pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView
                         }}
                     </p>
 
-                    <div class="out-viewer">
-                        <button
-                            class="ghost-btn"
-                            title="First"
-                            disabled=move || index.get() == 0
-                            on:click=move |_| go(0)
-                        >
-                            "«"
-                        </button>
-                        <button
-                            class="ghost-btn"
-                            title="Previous (←)"
-                            disabled=move || index.get() == 0
-                            on:click=move |_| go(index.get_untracked().saturating_sub(1))
-                        >
-                            "‹"
-                        </button>
-                        <div class="out-stage">{media}</div>
-                        <button
-                            class="ghost-btn"
-                            title="Next (→)"
-                            disabled=at_last
-                            on:click=move |_| go(index.get_untracked() + 1)
-                        >
-                            "›"
-                        </button>
-                        <button
-                            class="ghost-btn"
-                            title="Last"
-                            disabled=at_last
-                            on:click=move |_| go(usize::MAX)
-                        >
-                            "»"
-                        </button>
-                    </div>
+                    <div class="out-body" class:with-strip=move || medium.get() == Medium::Image>
+                        <Show when=move || medium.get() == Medium::Image>
+                            <div class="out-side">
+                                <ThumbnailStrip files index on_pick=Callback::new(go) />
+                            </div>
+                        </Show>
+                        <div class="out-main">
+                            <div class="out-viewer">
+                                <button
+                                    class="ghost-btn"
+                                    title="First"
+                                    disabled=move || index.get() == 0
+                                    on:click=move |_| go(0)
+                                >
+                                    "«"
+                                </button>
+                                <button
+                                    class="ghost-btn"
+                                    title="Previous (←)"
+                                    disabled=move || index.get() == 0
+                                    on:click=move |_| go(index.get_untracked().saturating_sub(1))
+                                >
+                                    "‹"
+                                </button>
+                                <div class="out-stage">{media}</div>
+                                <button
+                                    class="ghost-btn"
+                                    title="Next (→)"
+                                    disabled=at_last
+                                    on:click=move |_| go(index.get_untracked() + 1)
+                                >
+                                    "›"
+                                </button>
+                                <button
+                                    class="ghost-btn"
+                                    title="Last"
+                                    disabled=at_last
+                                    on:click=move |_| go(usize::MAX)
+                                >
+                                    "»"
+                                </button>
+                            </div>
 
-                    <input
-                        class="out-slider"
-                        type="range"
-                        min="0"
-                        max=move || count().saturating_sub(1).to_string()
-                        prop:value=move || index.get().to_string()
-                        on:input=move |ev| {
-                            if let Ok(to) = event_target_value(&ev).parse::<usize>() {
-                                go(to);
-                            }
-                        }
-                    />
+                            <input
+                                class="out-slider"
+                                type="range"
+                                min="0"
+                                max=move || count().saturating_sub(1).to_string()
+                                prop:value=move || index.get().to_string()
+                                on:input=move |ev| {
+                                    if let Ok(to) = event_target_value(&ev).parse::<usize>() {
+                                        go(to);
+                                    }
+                                }
+                            />
+                        </div>
+                    </div>
                 </Show>
             </section>
         </main>

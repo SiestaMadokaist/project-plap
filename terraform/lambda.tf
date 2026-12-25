@@ -3,12 +3,13 @@ locals {
 }
 
 resource "aws_lambda_function" "api" {
-  function_name    = "${var.service_name}-${var.stage}-api"
-  role             = aws_iam_role.api.arn
-  runtime          = "provided.al2023"
-  architectures    = ["arm64"]
-  handler          = "bootstrap"
-  timeout          = 10
+  function_name = "${var.service_name}-${var.stage}-api"
+  role          = aws_iam_role.api.arn
+  runtime       = "provided.al2023"
+  architectures = ["arm64"]
+  handler       = "bootstrap"
+  # api gateway gives up at 29 s. Setting up a dash machine logs in to it over ssh (up to 15 s)
+  timeout          = 29
   memory_size      = var.memory_size
   filename         = "${local.dist_dir}/api.zip"
   source_code_hash = filebase64sha256("${local.dist_dir}/api.zip")

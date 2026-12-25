@@ -1,0 +1,21 @@
+info:
+  name: List instances
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{baseUrl}}/instances"
+  auth:
+    type: bearer
+    token: "{{apiKey}}"
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  Tried. `{"instances": [{id, name, display_name, state, region, vgpus, created_at, product_id, hourly_cents, ...}]}`.
+  Only `state: running` has been seen.

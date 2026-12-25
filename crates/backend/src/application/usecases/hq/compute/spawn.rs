@@ -20,7 +20,7 @@ trait_clients!(SpawnClients, HasCompute, HasGpuPreset);
 /// Launches a GPU instance, from what the api is set up to launch, and lets the caller's address
 /// in the firewall first. Without an address to let in, nothing is launched.
 ///
-/// # Spec: the slot it takes (not built yet; see `planning/worker-split.md`, step 6)
+/// # Spec: the slot it takes (not built yet; see `todos/feats/workers-are-slots.md`, step 6)
 ///
 /// A spawn takes one of the workers' slots, rows made by hand in the workers table: how many there
 /// are is how many machines can run at once. One spawn is one machine in one slot. The machine is
@@ -44,7 +44,7 @@ trait_clients!(SpawnClients, HasCompute, HasGpuPreset);
 ///    gone from opening this slot's next one (`Worker::accepts`).
 /// 4. **Hand both to the control plane.** `SpawnRequest` gains the token and the worker id (and the
 ///    `Market` for `spot`); plap-ec2 owns the user-data text, builds it from the token (see
-///    `planning/worker-split.md`, "EC2 bootstrap") and tags the instance with the id, which is how
+///    `todos/feats/workers-are-slots.md`, "EC2 bootstrap") and tags the instance with the id, which is how
 ///    the reaper maps a machine back to its slot (`ComputeInstance::owner`). The api sends the token
 ///    and the id, never a script. user-data is
 ///    readable from the instance and the console, which is accepted because the token is scoped to

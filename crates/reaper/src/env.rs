@@ -33,12 +33,10 @@ pub struct ReaperEnv {
     /// The reaper's **own** wallet for plap-ec2 (`REAPER_PRIVKEY` and `REAPER_ADDRESS`), not the
     /// api's: so it can be revoked, or found in a log, on its own. plap-ec2 lets in the address of
     /// any user of the users table with the role `api` or `worker`, so this wallet needs a user row
-    /// made by hand with the role `api` (`planning/worker-split.md`, step 2). `Role::Worker` is
+    /// made by hand with the role `api` (`todos/feats/workers-are-slots.md`, step 2). `Role::Worker` is
     /// being retired from the Rust side, so `api` is the one to use.
     pub ec2_privkey: EthPriv,
     pub ec2_address: Eth0x,
-    // + dash's credentials, when its API is known
-    pub dash_url: URL,
 }
 
 impl ReaperEnv {
@@ -69,8 +67,6 @@ impl ReaperEnv {
                 .expect("REAPER_PRIVKEY must be valid"),
             ec2_address: Eth0x::eth(&must("REAPER_ADDRESS").to_lowercase())
                 .expect("REAPER_ADDRESS must be an address"),
-            // dash is not run yet
-            dash_url: URL(var_or("DASH_URL", "")),
         }
     }
 
@@ -112,7 +108,6 @@ mod tests {
             )
             .unwrap(),
             ec2_address: Eth0x::eth("0x14791697260E4c9A71f18484C9f997B308e59325").unwrap(),
-            dash_url: URL("https://dash.invalid".into()),
         }
     }
 

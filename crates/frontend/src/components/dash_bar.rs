@@ -37,6 +37,9 @@ pub fn DashBar(
                 <a class="ghost-btn" href="/hq/outputs" on:click=guard>
                     "Outputs"
                 </a>
+                <a class="ghost-btn" href="/hq/ollama" on:click=guard>
+                    "Ollama"
+                </a>
             </nav>
             <Account jwt set_session />
         </header>

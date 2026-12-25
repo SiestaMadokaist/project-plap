@@ -18,7 +18,7 @@ trait_clients!(InstanceControlClients, HasCompute);
 /// lets the caller's address in the firewall first (it may have changed since the last time), and
 /// is refused if that address can't be read.
 ///
-/// # Spec: a start or a reboot counts as activity (not built yet; `planning/worker-split.md`)
+/// # Spec: a start or a reboot counts as activity (not built yet; `todos/feats/workers-are-slots.md`)
 ///
 /// Both refresh the worker's `last_activity`, after the control plane has accepted the call:
 /// `worker().touch_activity(owner, now)`, with the worker taken from the instance's `owner` tag

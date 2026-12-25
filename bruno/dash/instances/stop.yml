@@ -1,0 +1,21 @@
+info:
+  name: Stop instance
+  type: http
+  seq: 6
+
+http:
+  method: POST
+  url: "{{baseUrl}}/instances/{{destroyId}}/stop"
+  auth:
+    type: bearer
+    token: "{{apiKey}}"
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **Not tried.** Uses `destroyId`, as it interrupts the machine.
+  `stopped_hourly_cents` equals `hourly_cents`, so a stopped one seems to bill the same.

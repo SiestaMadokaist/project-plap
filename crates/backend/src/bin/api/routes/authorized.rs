@@ -5,6 +5,7 @@ use backend::application::{
     ports::usecase::UsecaseAPI,
     routes::authorized::AuthorizedRoute,
     usecases::{
+        agent::{finish_work::FinishWorkSvc, next_work::NextWorkSvc},
         billing::bill::BillSvc,
         hq::{
             commands::{
@@ -15,21 +16,29 @@ use backend::application::{
             models::{list::GetListSvc, preview::PreviewSvc},
             uploads::{
                 dates::ListUploadDatesSvc, list::ListUploadsSvc, presign::PresignUploadSvc,
-                presign_attributed::PresignAttributedSvc,
+                presign_attributed::PresignAttributedSvc, presign_worker::PresignWorkerSvc,
             },
             users::models::UserModelsSvc,
-            workflows::{list::WorkflowListSvc, meta::WorkflowMetaSvc},
+            workers::{
+                init::InitWorkerSvc, list::ListWorkerSvc, mint_token::MintWorkerTokenSvc,
+                renew::RenewWorkerSvc, reset::ResetWorkerSvc,
+            },
+            workflows::{expand::WorkflowExpandSvc, list::WorkflowListSvc, meta::WorkflowMetaSvc},
         },
         preset::{
             delete::PresetDeleteSvc, list::PresetListSvc, read::PresetReadSvc,
             write::PresetWriteSvc,
+        },
+        recipe::{
+            delete::RecipeDeleteSvc, list::RecipeListSvc, read::RecipeReadSvc,
+            write::RecipeWriteSvc,
         },
         refiner::refine::RefineSvc,
         template::{
             delete::TemplateDeleteSvc, list::TemplateListSvc, read::TemplateReadSvc,
             themes::TemplateThemesSvc, write::TemplateWriteSvc,
         },
-        ws::notify::NotifyNewFile,
+        ws::{notify::NotifyNewFile, ring::RingWorkers},
     },
 };
 use domain::{ctx::Context, errors::DomainError, storyboard::draft::DraftID};
@@ -42,6 +51,23 @@ use pkg::{
 };
 
 use crate::http::app::{reply, AppState, ClientIp, Ctx, Payload, Reply};
+
+/// The routes a worker's token is let in on. Apart from `router`, so they get their own gate.
+pub fn worker_router() -> Router<AppState> {
+    use AuthorizedRoute as R;
+    Router::new()
+        .route(
+            &R::HQUploadPresignAttributed.to_string(),
+            post(upload_presign_attributed),
+        )
+        .route(
+            &R::HQUploadPresignWorker.to_string(),
+            post(upload_presign_worker),
+        )
+        .route(&R::WorkflowExpand.to_string(), post(workflow_expand))
+        .route(&R::HQWorkNext.to_string(), post(work_next))
+        .route(&R::HQWorkFinish.to_string(), post(work_finish))
+}
 
 pub fn router() -> Router<AppState> {
     use AuthorizedRoute as R;
@@ -57,6 +83,10 @@ pub fn router() -> Router<AppState> {
         .route(&R::ComputeList.to_string(), post(compute_list))
         .route(&R::ComputeSpawn.to_string(), post(compute_spawn))
         .route(&R::ComputeControl.to_string(), post(compute_control))
+        .route(&R::WorkerInit.to_string(), post(worker_init))
+        .route(&R::WorkerRenew.to_string(), post(worker_renew))
+        .route(&R::WorkerReset.to_string(), post(worker_reset))
+        .route(&R::WorkerList.to_string(), post(worker_list))
         .route(&R::CommandList.to_string(), post(command_list))
         .route(&R::CommandDelete.to_string(), post(command_delete))
         .route(&R::TemplateList.to_string(), post(template_list))
@@ -68,11 +98,12 @@ pub fn router() -> Router<AppState> {
         .route(&R::PresetRead.to_string(), post(preset_read))
         .route(&R::PresetWrite.to_string(), post(preset_write))
         .route(&R::PresetDelete.to_string(), post(preset_delete))
+        .route(&R::RecipeList.to_string(), post(recipe_list))
+        .route(&R::RecipeRead.to_string(), post(recipe_read))
+        .route(&R::RecipeWrite.to_string(), post(recipe_write))
+        .route(&R::RecipeDelete.to_string(), post(recipe_delete))
         .route(&R::HQUploadPresign.to_string(), post(upload_presign))
-        .route(
-            &R::HQUploadPresignAttributed.to_string(),
-            post(upload_presign_attributed),
-        )
+        .route(&R::HQWorkerToken.to_string(), post(worker_token))
         .route(&R::HQUploadList.to_string(), post(upload_list))
         .route(&R::HQUploadDates.to_string(), post(upload_dates))
         .route(&R::Billing.to_string(), post(billing))
@@ -94,6 +125,15 @@ async fn workflow_meta(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): P
     reply(WorkflowMetaSvc::new(&clients, p.try_into()?).exec().await)
 }
 
+async fn workflow_expand(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(
+        WorkflowExpandSvc::new(&clients, &ctx, p.try_into()?)
+            .exec()
+            .await,
+    )
+}
+
 async fn user_models(State(app): State<AppState>, Ctx(ctx): Ctx) -> Reply {
     reply(UserModelsSvc::new(app.repos.as_ref(), &ctx).exec().await)
 }
@@ -103,9 +143,39 @@ async fn model_preview(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): P
     reply(PreviewSvc::new(&clients, p.try_into()?).exec().await)
 }
 
-async fn agent_model_cp(State(app): State<AppState>, Payload(p): Payload) -> Reply {
+async fn agent_model_cp(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    let queued = CPModelSvc::new(app.repos.as_ref(), p.try_into()?)
+        .exec()
+        .await;
+    if queued.is_ok() {
+        ring_workers(&app, &ctx).await;
+    }
+    reply(queued)
+}
+
+/// Best effort: the command is queued already, and the workers poll.
+async fn ring_workers(app: &AppState, ctx: &Context) {
+    let clients = app.clients.start(ctx);
+    let ring = RingWorkers::new(app.repos.as_ref(), &clients, Timestamp::now());
+    match tokio::time::timeout(NOTIFY_TIMEOUT, ring.exec()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!("could not ring the workers: {e}"),
+        Err(_) => tracing::warn!("ringing the workers took too long"),
+    }
+}
+
+async fn work_next(State(app): State<AppState>, Ctx(ctx): Ctx) -> Reply {
+    let clients = app.clients.start(&ctx);
     reply(
-        CPModelSvc::new(app.repos.as_ref(), p.try_into()?)
+        NextWorkSvc::new(app.repos.as_ref(), &clients, &ctx, TimestampMS::now())
+            .exec()
+            .await,
+    )
+}
+
+async fn work_finish(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    reply(
+        FinishWorkSvc::new(app.repos.as_ref(), &ctx, p.try_into()?, TimestampMS::now())
             .exec()
             .await,
     )
@@ -113,17 +183,19 @@ async fn agent_model_cp(State(app): State<AppState>, Payload(p): Payload) -> Rep
 
 async fn command_queue(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
     let clients = app.clients.start(&ctx);
-    reply(
-        QueueInferenceSvc::new(
-            app.repos.as_ref(),
-            &clients,
-            &ctx,
-            p.try_into()?,
-            Timestamp::now(),
-        )
-        .exec()
-        .await,
+    let queued = QueueInferenceSvc::new(
+        app.repos.as_ref(),
+        &clients,
+        &ctx,
+        p.try_into()?,
+        Timestamp::now(),
     )
+    .exec()
+    .await;
+    if queued.is_ok() {
+        ring_workers(&app, &ctx).await;
+    }
+    reply(queued)
 }
 
 async fn command_call(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
@@ -278,6 +350,34 @@ async fn preset_delete(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): P
     )
 }
 
+async fn recipe_list(State(app): State<AppState>, Ctx(ctx): Ctx) -> Reply {
+    reply(RecipeListSvc::new(app.repos.as_ref(), &ctx).exec().await)
+}
+
+async fn recipe_read(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    reply(
+        RecipeReadSvc::new(app.repos.as_ref(), &ctx, p.try_into()?)
+            .exec()
+            .await,
+    )
+}
+
+async fn recipe_write(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    reply(
+        RecipeWriteSvc::new(app.repos.as_ref(), &ctx, p.try_into()?)
+            .exec()
+            .await,
+    )
+}
+
+async fn recipe_delete(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    reply(
+        RecipeDeleteSvc::new(app.repos.as_ref(), &ctx, p.try_into()?)
+            .exec()
+            .await,
+    )
+}
+
 /// How long telling the user's websockets about an upload may hold up its url.
 const NOTIFY_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -342,6 +442,82 @@ async fn upload_presign_attributed(
     .await;
     announce(&app, &ctx, &username, draft_id, &signed).await;
     reply(signed)
+}
+
+async fn upload_presign_worker(
+    State(app): State<AppState>,
+    Ctx(ctx): Ctx,
+    Payload(p): Payload,
+) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(
+        PresignWorkerSvc::new(
+            app.repos.as_ref(),
+            &clients,
+            &ctx,
+            p.try_into()?,
+            TimestampMS::now(),
+        )
+        .exec()
+        .await,
+    )
+}
+
+async fn worker_token(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(
+        MintWorkerTokenSvc::new(
+            app.repos.as_ref(),
+            &clients,
+            &ctx,
+            p.try_into()?,
+            TimestampMS::now(),
+        )
+        .exec()
+        .await,
+    )
+}
+
+async fn worker_init(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(
+        InitWorkerSvc::new(
+            app.repos.as_ref(),
+            &clients,
+            &ctx,
+            p.try_into()?,
+            Timestamp::now(),
+        )
+        .exec()
+        .await,
+    )
+}
+
+async fn worker_renew(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(
+        RenewWorkerSvc::new(
+            app.repos.as_ref(),
+            &clients,
+            &ctx,
+            p.try_into()?,
+            Timestamp::now(),
+        )
+        .exec()
+        .await,
+    )
+}
+
+async fn worker_reset(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    reply(
+        ResetWorkerSvc::new(app.repos.as_ref(), &ctx, p.try_into()?, Timestamp::now())
+            .exec()
+            .await,
+    )
+}
+
+async fn worker_list(State(app): State<AppState>, Ctx(ctx): Ctx) -> Reply {
+    reply(ListWorkerSvc::new(app.repos.as_ref(), &ctx).exec().await)
 }
 
 async fn upload_list(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {

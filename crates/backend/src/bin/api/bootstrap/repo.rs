@@ -3,18 +3,20 @@ use std::sync::Arc;
 use aws_config::SdkConfig;
 use backend::{
     application::ports::repository::container::{
-        HasAgentCommand, HasBillingCache, HasHotReload, HasPreset, HasStoryTemplate, HasUser,
-        HasWsConnection,
+        HasAgentCommand, HasBillingCache, HasHotReload, HasPreset, HasRecipe, HasStoryTemplate,
+        HasUser, HasWorker, HasWorkerRoom, HasWsConnection,
     },
     constant::ddb::DDBTable,
     infras::{
         repos::{
             dynamo::{
                 agent_command::DDBAgentCommandRepository, hotreload::DDBHotReloadRepository,
-                user::DDBUserRepository, ws_connection::DDBWsConnectionRepository,
+                user::DDBUserRepository, worker::DDBWorkerRepository,
+                ws_connection::DDBWsConnectionRepository,
             },
             multi::{
-                billing::S3BillingCache, preset::S3PresetRepository, story::S3StoryRepository,
+                billing::S3BillingCache, preset::S3PresetRepository, recipe::S3RecipeRepository,
+                story::S3StoryRepository,
             },
         },
         storage::s3::S3Storage,
@@ -29,8 +31,10 @@ pub struct ApiRepos {
     agent_command: DDBAgentCommandRepository,
     hotreload: DDBHotReloadRepository,
     user: DDBUserRepository,
+    worker: DDBWorkerRepository,
     story: S3StoryRepository,
     preset: S3PresetRepository,
+    recipe: S3RecipeRepository,
     billing: S3BillingCache,
     ws_connection: DDBWsConnectionRepository,
 }
@@ -63,8 +67,18 @@ impl ApiRepos {
                 DDBTable::HotReloads.table_name(stage),
             ),
             user: DDBUserRepository::new(client.clone(), DDBTable::Users.table_name(stage)),
+            worker: DDBWorkerRepository::new(client.clone(), DDBTable::Workers.table_name(stage)),
             story: S3StoryRepository::new(storage.clone()),
             preset: S3PresetRepository::new(storage),
+            recipe: S3RecipeRepository::new(S3Storage::new(
+                config.clone(),
+                env.recipe_region,
+                env.recipe_bucket.clone(),
+                env.recipe_rootdir.clone(),
+                "tmp/".into(),
+                1024 * 1024,
+                None,
+            )),
             // its own bucket and folder, in the region Cost Explorer is in
             billing: S3BillingCache::new(S3Storage::new(
                 config.clone(),
@@ -133,5 +147,27 @@ impl HasPreset for ApiRepos {
     type Preset = S3PresetRepository;
     fn preset(&self) -> &Self::Preset {
         &self.preset
+    }
+}
+
+impl HasRecipe for ApiRepos {
+    type Recipe = S3RecipeRepository;
+    fn recipe(&self) -> &Self::Recipe {
+        &self.recipe
+    }
+}
+
+impl HasWorker for ApiRepos {
+    type Worker = DDBWorkerRepository;
+    fn worker(&self) -> &Self::Worker {
+        &self.worker
+    }
+}
+
+/// the same table as the users' rooms
+impl HasWorkerRoom for ApiRepos {
+    type WorkerRoom = DDBWsConnectionRepository;
+    fn worker_room(&self) -> &Self::WorkerRoom {
+        &self.ws_connection
     }
 }

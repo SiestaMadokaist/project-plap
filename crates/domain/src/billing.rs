@@ -1,5 +1,5 @@
 //! The month's AWS bill (EC2 and everything else on the account: it is the whole account's), as
-//! the owner's dashboard shows it. See `planning/todo.md`, "Monthly bill".
+//! the owner's dashboard shows it.
 //!
 //! Everything here is pure. Where the figures come from (Cost Explorer), how they are kept (one
 //! file in S3, see [`COST_FILE`]) and when they are asked for again is the usecase's.

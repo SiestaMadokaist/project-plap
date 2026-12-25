@@ -57,6 +57,13 @@ impl TryFrom<&str> for ComputeRegion {
     }
 }
 
+impl std::str::FromStr for ComputeRegion {
+    type Err = ComputeError;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        value.try_into()
+    }
+}
+
 /// A launch template, by id, and the version of it to use (`"$Latest"`, `"$Default"` or a number).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchTemplate {
@@ -83,7 +90,7 @@ pub struct GpuPreset {
 ///   with `NoCapacity` and the slot is given back.
 ///
 /// It replaces `SpawnRequest::spot` and `SpawnPayload::spot` when the spawn usecase is migrated
-/// (`planning/worker-split.md`, step 6). A spot instance is a persistent request that stops on
+/// (`todos/feats/workers-are-slots.md`, step 6). A spot instance is a persistent request that stops on
 /// interruption, so it can be stopped and started (a quick break costs a disk, not a machine).
 ///
 /// **For the frontend session:** the user must be told, wherever this is chosen, that spot is
@@ -130,6 +137,18 @@ pub enum ComputeCommand {
     Reboot,
 }
 
+/// Per-region provisioning inputs for [`EC2::launch`]. The launch template
+/// (created in terraform) carries the AMI, instance type, key pair, IAM profile,
+/// security groups and spot-market options; only `user_data` is overridden.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LaunchConfig {
+    pub region: ComputeRegion,
+    pub template_id: String,
+    pub image_id: String,
+    /// `None` resolves to the template's default version.
+    pub template_version: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use crate::commands::compute::{ComputeArgs, ComputeCommand, ComputeRegion, Market};
@@ -158,16 +177,4 @@ mod tests {
         assert_eq!(command.region, ComputeRegion::AWSUsEast1);
         assert_eq!(command.instance_id.0, "test123");
     }
-}
-
-/// Per-region provisioning inputs for [`EC2::launch`]. The launch template
-/// (created in terraform) carries the AMI, instance type, key pair, IAM profile,
-/// security groups and spot-market options; only `user_data` is overridden.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LaunchConfig {
-    pub region: ComputeRegion,
-    pub template_id: String,
-    pub image_id: String,
-    /// `None` resolves to the template's default version.
-    pub template_version: Option<String>,
 }

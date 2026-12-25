@@ -342,7 +342,16 @@ impl StorageClient for S3Storage {
             .key(self.key(path))
             .send()
             .await
-            .map_err(|e| DomainError::Disconnected(e.to_string()))?;
+            .map_err(|e| {
+                if e.as_service_error().is_some_and(|se| se.is_no_such_key()) {
+                    return DomainError::NotFound;
+                }
+                DomainError::Disconnected(format!(
+                    "reading {}: {}",
+                    self.key(path),
+                    aws_sdk_s3::error::DisplayErrorContext(e)
+                ))
+            })?;
         let bytes = out
             .body
             .collect()

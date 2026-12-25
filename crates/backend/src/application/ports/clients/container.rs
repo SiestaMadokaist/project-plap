@@ -102,8 +102,8 @@ pub trait HasNotification {
     type Notification: NotificationClient;
     fn notification(&self) -> Self::Notification;
 }
-// Doesn't fit impl_has!: no associated type, returns a trait object instead
-// (see the "runtime-chosen A1111 vs ComfyUI" discussion).
+// Doesn't fit impl_has!: no associated type, returns a trait object instead, as which server
+// runs a workflow is chosen at run time.
 pub trait HasDiffusion {
     /// the server that runs the workflows of `kind`: each kind may have a server of its own
     fn diffusion(&self, kind: WorkflowKind) -> Box<dyn DiffusionClient>;
@@ -118,4 +118,52 @@ pub trait HasAuthValidator {
     // for now we can use &Self::Auth bcs we dont need ctx to be passed
     // for authorization client
     fn authorizer(&self) -> &Self::Auth;
+}
+
+pub trait HasDash {
+    type Dash: crate::application::ports::clients::dash::DashClient;
+    fn dash(&self) -> &Self::Dash;
+}
+
+pub trait HasRemoteShell {
+    type Shell: crate::application::ports::clients::remote_shell::RemoteShell;
+    fn remote_shell(&self) -> &Self::Shell;
+}
+
+pub trait HasSshKeys {
+    type Keys: crate::application::ports::clients::ssh_keys::SshKeys;
+    fn ssh_keys(&self) -> &Self::Keys;
+}
+
+/// where a dash machine gets `start.sh` from, and the api it calls
+pub trait HasDashBootstrap {
+    fn dash_bootstrap(&self) -> &domain::worker::startup::DashBootstrap;
+}
+
+pub trait HasModelResolver {
+    type Resolver: crate::application::ports::clients::model_resolver::ModelResolver;
+    fn model_resolver(&self) -> &Self::Resolver;
+}
+
+pub trait HasWorkClient {
+    type Work: crate::application::ports::clients::work::WorkClient;
+    fn work_client(&self) -> &Self::Work;
+}
+
+pub trait HasDownloader {
+    type Downloader: crate::application::ports::clients::downloader::Downloader;
+    fn downloader(&self) -> &Self::Downloader;
+}
+
+pub trait HasWorkflowSource {
+    type Source: crate::application::ports::clients::workflows::WorkflowSource;
+    fn workflow_source(&self) -> &Self::Source;
+}
+
+/// whoever has model storage reads workflows out of it
+impl<T: HasModelStorage> HasWorkflowSource for T {
+    type Source = T::ModelStorage;
+    fn workflow_source(&self) -> &Self::Source {
+        self.model_storage()
+    }
 }

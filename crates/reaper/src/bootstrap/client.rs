@@ -2,17 +2,12 @@ use std::{sync::Arc, time::Duration};
 
 use backend::{
     application::ports::clients::container::HasNotification,
-    infras::{
-        dash::DashHttp,
-        ec2::PlapEc2,
-        notifications::discord::Discord,
-        platforms::{dash::DashPlatform, ec2::Ec2Platform},
-    },
+    infras::{ec2::PlapEc2, notifications::discord::Discord, platforms::ec2::Ec2Platform},
 };
 
 use crate::env::ReaperEnv;
 
-/// Both platforms' clients are built here; a run only uses the one its event names.
+/// The clients of the platforms the reaper runs for: only EC2 so far.
 pub struct ReaperClients {
     pub(crate) env: ReaperEnv,
 }
@@ -44,10 +39,6 @@ impl ReaperClients {
         )
         .expect("EC2_URL, REAPER_PRIVKEY and REAPER_ADDRESS must be valid");
         Ec2Platform::new(client)
-    }
-
-    pub fn dash(&self) -> DashPlatform<DashHttp> {
-        todo!("reaper: DashHttp::new(..), wrapped")
     }
 }
 

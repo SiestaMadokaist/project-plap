@@ -2,17 +2,17 @@ use domain::{errors::DomainError, storyboard::inference::Medium};
 use pkg::types::strings::URL;
 use serde::{Deserialize, Serialize};
 
-use crate::application::ports::clients::refiner::RefinerClient;
+use crate::application::ports::clients::{
+    prompts::{PromptName, PromptSource},
+    refiner::RefinerClient,
+};
 use crate::infras::http_error::reqwest_error;
 
-const IMAGE_PROMPT: &str = include_str!("../../../../../prompts/refine-image.txt");
-const VIDEO_PROMPT: &str = include_str!("../../../../../prompts/refine-video.txt");
-
 /// the instructions telling the model how to rewrite a scene for `medium`
-fn system_prompt(medium: Medium) -> &'static str {
+fn system_prompt(medium: Medium) -> PromptName {
     match medium {
-        Medium::Image => IMAGE_PROMPT,
-        Medium::Video => VIDEO_PROMPT,
+        Medium::Image => PromptName::RefineImage,
+        Medium::Video => PromptName::RefineVideo,
     }
 }
 
@@ -41,26 +41,33 @@ struct ResponseMessage {
 }
 
 #[derive(Debug)]
-pub struct OllamaRefiner {
+pub struct OllamaRefiner<P> {
     client: reqwest::Client,
     url: URL,
     model: String,
+    prompts: P,
 }
 
-impl OllamaRefiner {
-    pub fn new(client: reqwest::Client, url: URL, model: String) -> Self {
-        Self { client, url, model }
+impl<P: PromptSource> OllamaRefiner<P> {
+    pub fn new(client: reqwest::Client, url: URL, model: String, prompts: P) -> Self {
+        Self {
+            client,
+            url,
+            model,
+            prompts,
+        }
     }
 }
 
-impl RefinerClient for OllamaRefiner {
+impl<P: PromptSource> RefinerClient for OllamaRefiner<P> {
     async fn refine(&self, medium: Medium, scene: &str) -> Result<String, DomainError> {
+        let system = self.prompts.prompt(system_prompt(medium)).await?;
         let request = ChatRequest {
             model: &self.model,
             messages: [
                 ChatMessage {
                     role: "system",
-                    content: system_prompt(medium),
+                    content: &system,
                 },
                 ChatMessage {
                     role: "user",
@@ -99,10 +106,7 @@ mod tests {
 
     #[test]
     fn each_medium_has_its_own_prompt() {
-        let (image, video) = (system_prompt(Medium::Image), system_prompt(Medium::Video));
-        assert!(!image.trim().is_empty() && !video.trim().is_empty());
-        assert_ne!(image, video);
-        assert!(image.contains("image prompt"));
-        assert!(video.contains("video prompt"));
+        assert_eq!(system_prompt(Medium::Image), PromptName::RefineImage);
+        assert_eq!(system_prompt(Medium::Video), PromptName::RefineVideo);
     }
 }

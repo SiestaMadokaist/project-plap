@@ -6,9 +6,8 @@ use serde::{Deserialize, Serialize};
 // A machine's id, in dash's words.
 id_type!(DashInstanceId);
 
-/// A machine on dash, as dash tells it. The fields are what the reaper needs; fill in the rest
-/// from dash's API when it is known. Dash's own words stay here and in `infras::dash`: nothing
-/// outside maps from them but `infras::platforms::dash`.
+/// A machine on dash, as dash tells it. The fields are what a reaper would need; fill in the rest
+/// from dash's API when it is known. Dash's own words stay here and in `infras::dash`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DashInstance {
     pub id: DashInstanceId,
@@ -16,18 +15,6 @@ pub struct DashInstance {
     pub owner: Option<String>,
     /// dash's own word for it; see `DashClient::list`, which only gives running ones
     pub status: String,
-}
-
-/// What it takes to start a machine on dash. Dash's own parameters (the offer or GPU, the template,
-/// the region) go here once its API is known; for now, only what is ours.
-///
-/// Dash takes no startup script and no custom image, so nothing here can carry the worker's
-/// token: that is pushed over ssh once the machine is reachable (see `DashSshEndpoint`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DashSpawn {
-    /// the worker (slot) it is for, as dash can carry it (a label or a name), so that `DashInstance::owner`
-    /// can tell it back. A machine dash can't label is an orphan to the reaper.
-    pub owner: String,
 }
 
 /// How to ssh into one dash machine, as dash's endpoint tells it (`DashClient::ssh_endpoint`).
@@ -52,13 +39,19 @@ impl DashSshEndpoint {
     /// Whether it can be connected to now: `unreachable_reason` is absent, `null` or empty. A
     /// machine that is not reachable is not a failure: it is one still booting, to poll again.
     pub fn is_reachable(&self) -> bool {
-        todo!("dash: no unreachable_reason, or an empty one")
+        self.unreachable_reason.as_deref().is_none_or(str::is_empty)
     }
 }
 
 impl std::fmt::Debug for DashSshEndpoint {
-    fn fmt(&self, _f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        todo!("dash: everything but the password")
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DashSshEndpoint")
+            .field("ip", &self.ip)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .field("unreachable_reason", &self.unreachable_reason)
+            .finish()
     }
 }
 
@@ -92,20 +85,17 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "dash: not implemented yet (todo!), see planning/worker-split.md"]
     fn it_is_reachable_with_no_reason_or_an_empty_one() {
         assert!(endpoint("null").is_reachable());
         assert!(endpoint(r#""""#).is_reachable());
     }
 
     #[test]
-    #[ignore = "dash: not implemented yet (todo!), see planning/worker-split.md"]
     fn it_is_not_reachable_while_dash_says_why() {
         assert!(!endpoint(r#""instance is starting""#).is_reachable());
     }
 
     #[test]
-    #[ignore = "dash: not implemented yet (todo!), see planning/worker-split.md"]
     fn the_password_never_shows_in_debug() {
         let text = format!("{:?}", endpoint("null"));
         assert!(!text.contains("hunter2-per-machine"), "{text}");

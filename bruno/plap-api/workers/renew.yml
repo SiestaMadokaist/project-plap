@@ -1,0 +1,27 @@
+info:
+  name: Renew a machine
+  type: http
+  seq: 4
+
+http:
+  method: POST
+  url: "{{baseUrl}}/hq/workers/renew"
+  body:
+    type: json
+    data: |-
+      {
+        "worker": "4090-1"
+      }
+  auth:
+    type: bearer
+    token: "{{token}}"
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: true
+
+docs: |-
+  Owner only. A new full lifetime. `worker` is a held slot, as `list` shows it. A vendor other than dash needs `ssh`, as in init.

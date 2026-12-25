@@ -7,9 +7,10 @@ use backend::{
     application::{
         ports::clients::{
             container::{
-                HasAttributionSigner, HasAuthValidator, HasCompute, HasCostClient, HasDiffusion,
-                HasGpuPreset, HasModelStorage, HasNotification, HasOutputStorage, HasPush,
-                HasRateClient, HasRefiner,
+                HasAttributionSigner, HasAuthValidator, HasCompute, HasCostClient, HasDash,
+                HasDashBootstrap, HasDiffusion, HasGpuPreset, HasModelResolver, HasModelStorage,
+                HasNotification, HasOutputStorage, HasPush, HasRateClient, HasRefiner,
+                HasRemoteShell, HasSshKeys, HasWorkerTokenIssuer, HasWorkerTokenValidator,
             },
             diffusions::DiffusionClient,
         },
@@ -19,26 +20,42 @@ use backend::{
         },
     },
     infras::{
-        attribution::HmacAttribution, authorizer::client::EthAuth, cost_explorer::AwsCostExplorer,
-        diffusions::comfyui::ComfyUI, http::internal_builder, indodax::IndodaxRates,
-        notifications::discord::Discord, refiners::ollama::OllamaRefiner, storage::s3::S3Storage,
+        attribution::HmacAttribution,
+        authorizer::{client::EthAuth, worker_token::WorkerJwt},
+        civitai::client::CivitaiAPI,
+        cost_explorer::AwsCostExplorer,
+        dash::DashHttp,
+        diffusions::comfyui::ComfyUI,
+        http::internal_builder,
+        indodax::IndodaxRates,
+        notifications::discord::Discord,
+        refiners::ollama::OllamaRefiner,
+        ssh::RusshShell,
+        ssh_keys::S3SshKeys,
+        storage::{prompts::StoredPrompts, s3::S3Storage},
     },
 };
-use domain::ctx;
 use domain::storyboard::workflow::WorkflowKind;
+use domain::{ctx, storage::StoragePrefix, worker::startup::DashBootstrap};
 use pkg::types::{strings::URL, unit::Percent};
-use reqwest::header::HeaderMap;
+use reqwest::header::{HeaderMap, HeaderValue};
 
 #[derive(Debug)]
 struct StaticClients {
     output_storage: S3Storage,
     model_storage: S3Storage,
     authorizer: EthAuth,
-    refiner: OllamaRefiner,
+    worker_tokens: WorkerJwt,
+    refiner: OllamaRefiner<StoredPrompts<S3Storage>>,
     attribution: HmacAttribution,
     push: ApiGatewayPush,
     compute: PlapEc2,
     workflows: WorkflowCache,
+    dash: DashHttp,
+    shell: RusshShell,
+    ssh_keys: S3SshKeys<S3Storage>,
+    dash_bootstrap: DashBootstrap,
+    civitai: CivitaiAPI,
     cost: AwsCostExplorer,
     rate: IndodaxRates,
 }
@@ -50,6 +67,9 @@ pub struct ApiClients<'a, C: ClientCtx> {
     statics: Arc<StaticClients>,
 }
 
+const DASH_TIMEOUT: Duration = Duration::from_secs(5);
+/// a resolve is two calls, and both must fit under the api lambda's 29 s
+const CIVITAI_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_SIZE: i64 = 100 * 1024 * 1024;
 /// sending an i2v prompt includes moving its input image
 const I2V_TIMEOUT: Duration = Duration::from_secs(60);
@@ -70,6 +90,38 @@ impl StaticClients {
     pub fn new(env: &ApiEnv, config: &SdkConfig) -> Self {
         Self {
             workflows: WorkflowCache::default(),
+            dash: match &env.dash {
+                Some(dash) => DashHttp::new(
+                    reqwest::Client::builder()
+                        .timeout(DASH_TIMEOUT)
+                        .build()
+                        .expect("build dash http client cannot fail"),
+                    dash.base_url.clone(),
+                    dash.api_key.clone(),
+                ),
+                None => DashHttp::disabled(),
+            },
+            civitai: civitai_api(env),
+            shell: RusshShell::default(),
+            ssh_keys: S3SshKeys::new(S3Storage::new(
+                config.clone(),
+                env.worker_region,
+                env.worker_bucket.clone(),
+                env.worker_rootdir.clone(),
+                "/tmp/".into(),
+                MAX_SIZE,
+                // only read from
+                None,
+            )),
+            dash_bootstrap: match &env.dash {
+                Some(dash) => dash.bootstrap.clone(),
+                // never read: the disabled client refuses first
+                None => DashBootstrap {
+                    start_sh_url: URL(String::new()),
+                    api_base: URL(String::new()),
+                    ws_url: None,
+                },
+            },
             output_storage: S3Storage::new(
                 config.clone(),
                 env.output_region
@@ -83,18 +135,7 @@ impl StaticClients {
                 // uploads signed through this storage are public
                 Some(aws_sdk_s3::types::ObjectCannedAcl::PublicRead),
             ),
-            model_storage: S3Storage::new(
-                config.clone(),
-                env.model_region
-                    .as_str()
-                    .try_into()
-                    .expect("env.model_region must be a valid region"),
-                env.model_bucket.clone(),
-                env.model_rootdir.clone(),
-                "/tmp/".into(),
-                MAX_SIZE,
-                None,
-            ),
+            model_storage: model_storage(env, config),
             authorizer: EthAuth::new(
                 env.auth_secret.clone(),
                 env.auth_privkey.clone(),
@@ -104,6 +145,8 @@ impl StaticClients {
                 env.auth_min_iat,
             )
             .expect("AUTH_PRIVKEY must be a valid secp256k1 scalar"),
+            // same secret as the sessions: the two kinds of token stay apart by their claims
+            worker_tokens: WorkerJwt::new(env.auth_secret.clone()),
             attribution: HmacAttribution::new(&env.user_salt).expect("USER_SALT is not usable"),
             push: ApiGatewayPush::new(config, env.ws_management_endpoint.as_ref()),
             compute: match &env.ec2 {
@@ -126,6 +169,15 @@ impl StaticClients {
                     .expect("build refiner http client cannot fail"),
                 env.refiner_url.clone(),
                 env.refiner_model.clone(),
+                StoredPrompts::new(S3Storage::new(
+                    config.clone(),
+                    env.prompts_region,
+                    env.prompts_bucket.clone(),
+                    env.prompts_rootdir.clone(),
+                    "/tmp/".into(),
+                    MAX_SIZE,
+                    None,
+                )),
             ),
             // Cost Explorer is only in `BILLING_REGION` (us-east-1, checked when the env is read)
             cost: AwsCostExplorer::new(aws_sdk_costexplorer::Client::new(
@@ -143,6 +195,52 @@ impl StaticClients {
                 env.billing.rate_pair.clone(),
             ),
         }
+    }
+}
+
+/// where the models and workflows are
+fn model_storage(env: &ApiEnv, config: &SdkConfig) -> S3Storage {
+    S3Storage::new(
+        config.clone(),
+        env.model_region
+            .as_str()
+            .try_into()
+            .expect("env.model_region must be a valid region"),
+        env.model_bucket.clone(),
+        env.model_rootdir.clone(),
+        "/tmp/".into(),
+        MAX_SIZE,
+        None,
+    )
+}
+
+/// With no civitai set up the host is empty, so every call fails. The api never downloads: the
+/// workdir is unused.
+fn civitai_api(env: &ApiEnv) -> CivitaiAPI {
+    let mut headers = HeaderMap::new();
+    if let Some(civitai) = &env.civitai {
+        let mut bearer = HeaderValue::from_str(&format!("Bearer {}", civitai.api_key))
+            .expect("CIVITAI_APIKEY must be a valid header value");
+        bearer.set_sensitive(true);
+        headers.insert(reqwest::header::AUTHORIZATION, bearer);
+    }
+    let client = reqwest::Client::builder()
+        .timeout(CIVITAI_TIMEOUT)
+        .default_headers(headers)
+        .build()
+        .expect("build civitai http client cannot fail");
+    let host = env.civitai.as_ref().map(|civitai| civitai.host.clone());
+    CivitaiAPI::new(
+        client,
+        host.unwrap_or_else(|| URL(String::new())),
+        StoragePrefix(String::new()),
+    )
+}
+
+impl<A: ClientCtx> HasModelResolver for ApiClients<'_, A> {
+    type Resolver = CivitaiAPI;
+    fn model_resolver(&self) -> &Self::Resolver {
+        &self.statics.civitai
     }
 }
 
@@ -237,7 +335,7 @@ impl<A: ClientCtx> HasWorkflowCache for ApiClients<'_, A> {
 }
 
 impl<A: ClientCtx> HasRefiner for ApiClients<'_, A> {
-    type Refiner = OllamaRefiner;
+    type Refiner = OllamaRefiner<StoredPrompts<S3Storage>>;
     fn refiner(&self) -> &Self::Refiner {
         &self.statics.refiner
     }
@@ -274,5 +372,46 @@ impl<A: ClientCtx> HasAuthValidator for ApiClients<'_, A> {
     type Auth = EthAuth;
     fn authorizer(&self) -> &Self::Auth {
         &self.statics.authorizer
+    }
+}
+
+impl<A: ClientCtx> HasWorkerTokenIssuer for ApiClients<'_, A> {
+    type Issuer = WorkerJwt;
+    fn worker_token_issuer(&self) -> &Self::Issuer {
+        &self.statics.worker_tokens
+    }
+}
+
+impl<A: ClientCtx> HasWorkerTokenValidator for ApiClients<'_, A> {
+    type WorkerValidator = WorkerJwt;
+    fn worker_token_validator(&self) -> &Self::WorkerValidator {
+        &self.statics.worker_tokens
+    }
+}
+
+impl<A: ClientCtx> HasDash for ApiClients<'_, A> {
+    type Dash = DashHttp;
+    fn dash(&self) -> &Self::Dash {
+        &self.statics.dash
+    }
+}
+
+impl<A: ClientCtx> HasRemoteShell for ApiClients<'_, A> {
+    type Shell = RusshShell;
+    fn remote_shell(&self) -> &Self::Shell {
+        &self.statics.shell
+    }
+}
+
+impl<A: ClientCtx> HasSshKeys for ApiClients<'_, A> {
+    type Keys = S3SshKeys<S3Storage>;
+    fn ssh_keys(&self) -> &Self::Keys {
+        &self.statics.ssh_keys
+    }
+}
+
+impl<A: ClientCtx> HasDashBootstrap for ApiClients<'_, A> {
+    fn dash_bootstrap(&self) -> &DashBootstrap {
+        &self.statics.dash_bootstrap
     }
 }

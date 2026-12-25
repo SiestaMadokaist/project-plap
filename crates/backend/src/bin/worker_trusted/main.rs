@@ -1,7 +1,13 @@
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
-use backend::trigger::{commandq::CommandQ, output_listener::NewOutputListener};
-use pkg::id::TraceId;
+use backend::{
+    infras::plap::doorbell::WsDoorbell,
+    trigger::{
+        commandq::CommandQ,
+        output_listener::{NewOutputListener, Stopped},
+    },
+};
+use pkg::{auth::claims::JWT, id::TraceId};
 
 mod bootstrap;
 mod env;
@@ -12,6 +18,10 @@ use bootstrap::{
     repo::EC2DiffusionRepo,
 };
 use env::{DiffusionEnv, UploadEnv};
+
+/// how often the queue is looked at when nothing rings: with a doorbell, and without one
+const RUNG_POLL: Duration = Duration::from_secs(10);
+const LONE_POLL: Duration = Duration::from_secs(1);
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
@@ -32,11 +42,18 @@ async fn main() -> anyhow::Result<()> {
     let trace_id = TraceId::new(pkg::id::TraceFlag::ServerGenerated, uid);
     let context = domain::ctx::Context::guest(trace_id);
     let clients = Rc::new(base_clients.start(&context));
-    let queue_handler = CommandQ::new(
-        clients.as_ref(),
-        repos.as_ref(),
-        pkg::types::time::Second(1),
-    );
+    // rung with the uploads' worker token: without one there is only the poll
+    let (ws_url, token) = match &env.upload {
+        Some(upload) => (env.ws_url.clone(), upload.token.clone()),
+        None => (None, JWT(String::new())),
+    };
+    let poll = if ws_url.is_some() {
+        RUNG_POLL
+    } else {
+        LONE_POLL
+    };
+    let doorbell = WsDoorbell::new(ws_url, token);
+    let mut queue_handler = CommandQ::new(clients.as_ref(), repos.as_ref(), doorbell, poll);
     let upload = async {
         match &env.upload {
             Some(upload) => upload_outputs(upload).await,
@@ -47,7 +64,7 @@ async fn main() -> anyhow::Result<()> {
         }
     };
     // side by side: an upload goes on while the queue runs. The queue never ends, so this
-    // returns only if the uploader can't start (wrong key or address).
+    // returns only if the uploader can't start (the folder can't be read).
     let work = async {
         tokio::select! {
             () = queue_handler.run() => Ok(()),
@@ -70,12 +87,14 @@ async fn main() -> anyhow::Result<()> {
 
 async fn upload_outputs(env: &UploadEnv) -> anyhow::Result<()> {
     let uploader = Uploader::new(env)?;
-    NewOutputListener::new(
+    let mut listener = NewOutputListener::new(
         &uploader,
         env.watch_dir.clone(),
         env.upload_prefix.clone(),
         env.stable,
-    )
-    .run()
-    .await
+    );
+    match listener.run().await? {
+        // only the uploads end: this never returns, so the queue goes on
+        Stopped::TokenRefused => std::future::pending().await,
+    }
 }

@@ -1,4 +1,5 @@
 use backend::infras::cost_explorer::BillingEnv;
+use domain::worker::startup::DashBootstrap;
 use domain::{
     commands::compute::{ComputeRegion, GpuPreset, LaunchTemplate},
     storage::StoragePrefix,
@@ -53,13 +54,30 @@ pub struct ApiEnv {
     pub output_bucket: String,
     pub output_rootdir: StoragePrefix,
 
+    /// the language models' system prompts (infras/storage/prompts.rs)
+    pub prompts_region: ComputeRegion,
+    pub prompts_bucket: String,
+    pub prompts_rootdir: StoragePrefix,
     pub model_region: String,
     pub model_bucket: String,
     pub model_rootdir: StoragePrefix,
 
+    /// where the private keys for `/hq/workers/init` are, as `<WORKER_ROOTDIR>sshkey/<provider>`.
+    /// The model bucket, but a root that is not under `MODEL_ROOTDIR`: no endpoint that reads or
+    /// presigns a model path can reach it.
+    pub worker_region: ComputeRegion,
+    pub worker_bucket: String,
+    pub worker_rootdir: StoragePrefix,
+
     pub template_region: ComputeRegion,
     pub template_bucket: String,
     pub template_rootdir: StoragePrefix,
+
+    /// Where the users' Ollama recipes are: the model bucket for now, but a root that is not under
+    /// `MODEL_ROOTDIR`.
+    pub recipe_region: ComputeRegion,
+    pub recipe_bucket: String,
+    pub recipe_rootdir: StoragePrefix,
 
     /// Secret the output attribution macs are made with. Only the api holds it.
     pub user_salt: String,
@@ -75,6 +93,12 @@ pub struct ApiEnv {
     /// go together; none of them set = no control plane (every compute call is refused).
     pub ec2: Option<Ec2Env>,
 
+    /// Unset: dash calls are refused.
+    pub dash: Option<DashEnv>,
+
+    /// Unset: a worker asking for a download gets an error.
+    pub civitai: Option<CivitaiEnv>,
+
     /// API Gateway's connection management url for the websocket; unset = nothing is pushed.
     pub ws_management_endpoint: Option<URL>,
 
@@ -86,6 +110,85 @@ pub struct ApiEnv {
     /// `BILLING_TAX_PERCENT`, and optionally `BILLING_RATE_PAIR`. Read (and so checked) here, which
     /// runs in `SANITY_RUN`: a wrong one stops the deploy and not the first dashboard open.
     pub billing: BillingEnv,
+}
+
+/// What the api asks civitai with: `CIVITAI_HOST` and `CIVITAI_APIKEY`. No `Debug` derive: the key
+/// stays out of a print.
+pub struct CivitaiEnv {
+    pub host: URL,
+    pub api_key: String,
+}
+
+impl std::fmt::Debug for CivitaiEnv {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CivitaiEnv")
+            .field("host", &self.host)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Both or neither.
+fn civitai_from_env() -> Option<CivitaiEnv> {
+    let get = |name: &str| env::var(name).ok().filter(|s| !s.is_empty());
+    match (get("CIVITAI_HOST"), get("CIVITAI_APIKEY")) {
+        (None, None) => None,
+        (Some(host), Some(api_key)) => Some(CivitaiEnv {
+            host: URL(host),
+            api_key,
+        }),
+        _ => panic!("CIVITAI_HOST and CIVITAI_APIKEY must be set together"),
+    }
+}
+
+/// What setting up a dash machine needs.
+pub struct DashEnv {
+    /// dash's api, with its version: `DASH_BASE_URL`
+    pub base_url: URL,
+    /// `DASH_API_KEY`. It can read every machine's password
+    pub api_key: String,
+    /// `START_SH_URL` (where the public `start.sh` is) and `PLAP_API_BASE` (this api, as the
+    /// machine reaches it)
+    pub bootstrap: DashBootstrap,
+}
+
+/// All four or none, as `ec2_from_env`: a half set up one stops at start.
+fn dash_from_env() -> Option<DashEnv> {
+    let get = |name: &str| env::var(name).ok().filter(|s| !s.is_empty());
+    let (base, key) = (get("DASH_BASE_URL"), get("DASH_API_KEY"));
+    let (start, api) = (get("START_SH_URL"), get("PLAP_API_BASE"));
+    // PLAP_API_BASE alone is not asking for dash
+    if base.is_none() && key.is_none() && start.is_none() {
+        return None;
+    }
+    let (Some(base), Some(api_key), Some(start), Some(api)) = (base, key, start, api) else {
+        panic!("DASH_BASE_URL, DASH_API_KEY, START_SH_URL and PLAP_API_BASE must be set together");
+    };
+    let url = |name: &str, value: String| {
+        assert!(value.starts_with("https://"), "{name} must be https");
+        URL(value.trim_end_matches('/').into())
+    };
+    Some(DashEnv {
+        base_url: url("DASH_BASE_URL", base),
+        api_key,
+        bootstrap: DashBootstrap {
+            start_sh_url: url("START_SH_URL", start),
+            api_base: url("PLAP_API_BASE", api),
+            ws_url: get("PLAP_WS").map(|value| {
+                assert!(value.starts_with("wss://"), "PLAP_WS must be wss");
+                URL(value.trim_end_matches('/').into())
+            }),
+        },
+    })
+}
+
+/// not derived: the key stays out of a print
+impl std::fmt::Debug for DashEnv {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DashEnv")
+            .field("base_url", &self.base_url)
+            .field("bootstrap", &self.bootstrap)
+            .finish_non_exhaustive()
+    }
 }
 
 /// `GPU_LAUNCH_TEMPLATE`, `GPU_LAUNCH_VERSION` and `GPU_IMAGE_ID`; each may be left empty.
@@ -158,6 +261,22 @@ impl ApiEnv {
                 .map(StoragePrefix)
                 .expect("TEMPLATE_ROOTDIR must be set"),
 
+            recipe_region: env::var("RECIPE_REGION")
+                .and_then(ComputeRegion::from_env)
+                .expect("RECIPE_REGION must be set"),
+            recipe_bucket: env::var("RECIPE_BUCKET").expect("RECIPE_BUCKET must be set"),
+            recipe_rootdir: env::var("RECIPE_ROOTDIR")
+                .map(StoragePrefix)
+                .expect("RECIPE_ROOTDIR must be set"),
+
+            prompts_region: env::var("PROMPTS_REGION")
+                .and_then(ComputeRegion::from_env)
+                .expect("PROMPTS_REGION must be set"),
+            prompts_bucket: env::var("PROMPTS_BUCKET").expect("PROMPTS_BUCKET must be set"),
+            prompts_rootdir: env::var("PROMPTS_ROOTDIR")
+                .map(StoragePrefix)
+                .expect("PROMPTS_ROOTDIR must be set"),
+
             output_region: var_or("OUTPUT_REGION", "ap-southeast-1"),
             output_bucket: env::var("OUTPUT_BUCKET").expect("OUTPUT_BUCKET must be set"),
             output_rootdir: env::var("OUTPUT_ROOTDIR")
@@ -170,11 +289,21 @@ impl ApiEnv {
                 .map(StoragePrefix)
                 .expect("MODEL_ROOTDIR must be set"),
 
+            worker_region: env::var("WORKER_REGION")
+                .and_then(ComputeRegion::from_env)
+                .expect("WORKER_REGION must be set"),
+            worker_bucket: env::var("WORKER_BUCKET").expect("WORKER_BUCKET must be set"),
+            worker_rootdir: env::var("WORKER_ROOTDIR")
+                .map(StoragePrefix)
+                .expect("WORKER_ROOTDIR must be set"),
+
             user_salt: env::var("USER_SALT").expect("USER_SALT must be set"),
             i2v_host: env::var("I2V_HOST").map(URL).expect("I2V_HOST must be set"),
 
             gpu: gpu_from_env(),
             ec2: ec2_from_env(),
+            dash: dash_from_env(),
+            civitai: civitai_from_env(),
 
             ws_management_endpoint: env::var("WS_MANAGEMENT_ENDPOINT")
                 .ok()

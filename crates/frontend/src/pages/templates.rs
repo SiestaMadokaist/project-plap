@@ -10,6 +10,7 @@ mod loras;
 mod models;
 mod presets;
 mod preview;
+mod scene_list;
 mod story_dialog;
 mod workflow;
 
@@ -62,6 +63,7 @@ use self::{
     models::{load_user_models, UserModels},
     presets::{ApplyPreset, PresetPanel, Presets},
     preview::DraftPreview,
+    scene_list::{is_marked, neighbour, open_scene, SceneList},
     story_dialog::StoryDialog,
     workflow::WorkflowPicker,
 };
@@ -70,12 +72,12 @@ use crate::{
         plap::PlapApi, preset::PresetApi, template::TemplateApi, upload::UploadApi,
         worker::WorkerApi,
     },
+    api_host::{use_host, ApiHost, Work},
     cancel::Cancel,
     clipboard,
     components::{dash_bar::DashBar, live_preview::LivePreview, page_title::use_page_title},
     debounce::debounced,
     env::ENV,
-    i2v_host::I2vHost,
     session,
 };
 
@@ -101,6 +103,15 @@ fn tipe_attr(tipe: Option<StorylineType>) -> Option<&'static str> {
 }
 
 /// An empty scene with the default args for `tipe`.
+/// The steps the workflow `name` is meant to run with, going by its name.
+fn workflow_steps(name: &str) -> Option<i32> {
+    match name {
+        _ if !name.starts_with("anima") => None,
+        _ if name.split(['-', '_']).any(|part| part == "sgm") => Some(30),
+        _ => Some(8),
+    }
+}
+
 fn blank_draft(tipe: StorylineType) -> Draft {
     let args = match tipe {
         StorylineType::T2I => InferenceArgs::Anima(T2I {
@@ -172,6 +183,9 @@ struct Doc {
     meta: Option<WorkflowMeta>,
     /// who new drafts are made by
     author: Username,
+    /// how many times a preset was put on scenes. It writes their params past the scene
+    /// editors, which then have to read them again
+    presets_applied: u32,
 }
 
 impl Doc {
@@ -195,6 +209,7 @@ impl Doc {
             generations: HashMap::new(),
             meta: None,
             author,
+            presets_applied: 0,
         }
     }
 
@@ -252,6 +267,25 @@ impl Doc {
     /// `None` once the scene has been deleted.
     fn scene(&self, key: usize) -> Option<&Draft> {
         self.storyline.scenes.get(self.position(key)?)
+    }
+
+    /// Whether there are t2i scenes, and every one has `steps`.
+    fn all_have_steps(&self, steps: i32) -> bool {
+        let mut t2i = self.storyline.scenes.iter().filter_map(|d| match &d.args {
+            InferenceArgs::Anima(t2i) => Some(t2i.step.0),
+            _ => None,
+        });
+        t2i.next()
+            .is_some_and(|first| first == steps && t2i.all(|step| step == steps))
+    }
+
+    /// Gives every t2i scene `steps`.
+    fn set_all_steps(&mut self, steps: i32) {
+        for draft in &mut self.storyline.scenes {
+            if let InferenceArgs::Anima(t2i) = &mut draft.args {
+                t2i.step = Counter(steps);
+            }
+        }
     }
 
     fn scene_mut(&mut self, key: usize) -> Option<&mut Draft> {
@@ -634,7 +668,6 @@ fn StorylineSettings(
     doc: RwSignal<Doc>,
     api: StoredValue<WorkerApi>,
     plap: StoredValue<PlapApi>,
-    presets: Presets,
     user_models: UserModels,
 ) -> impl IntoView {
     let progress = Memo::new(move |_| doc.with(|d| d.refine_progress));
@@ -642,27 +675,32 @@ fn StorylineSettings(
     let on_change = Callback::new(move |params| doc.update(|d| d.storyline.params = params));
 
     view! {
-        <div class="scene-columns">
-            <div class="scene-column">
+        <div class="setup-columns">
+            <div class="card scene-column">
+                <h3 class="tpl-subtitle">"Workflow and models"</h3>
                 <WorkflowPicker doc plap user_models />
-                <PresetPanel presets user_models />
             </div>
 
-            <div class="scene-column">
+            <div class="card scene-column">
+                <h3 class="tpl-subtitle">"Shared by every scene"</h3>
                 <ParamEditor label="Storyline params" rows on_change />
-                <button class="ghost-btn" on:click=move |_| doc.update(Doc::evaluate_all)>
-                    "Re-evaluate all scenes"
-                </button>
-                <button
-                    class="ghost-btn"
-                    disabled=move || progress.get().is_some()
-                    on:click=move |_| spawn_local(refine_all(doc, api.get_value()))
-                >
-                    {move || match progress.get() {
-                        Some((done, total)) => format!("Refining {}/{total}…", total.min(done + 1)),
-                        None => "Re-refine all scenes".to_string(),
-                    }}
-                </button>
+                <div class="button-row">
+                    <button class="ghost-btn" on:click=move |_| doc.update(Doc::evaluate_all)>
+                        "Re-evaluate all scenes"
+                    </button>
+                    <button
+                        class="ghost-btn"
+                        disabled=move || progress.get().is_some()
+                        on:click=move |_| spawn_local(refine_all(doc, api.get_value()))
+                    >
+                        {move || match progress.get() {
+                            Some((done, total)) => {
+                                format!("Refining {}/{total}…", total.min(done + 1))
+                            }
+                            None => "Re-refine all scenes".to_string(),
+                        }}
+                    </button>
+                </div>
             </div>
         </div>
     }
@@ -682,6 +720,12 @@ fn SceneRow(
     uploads: StoredValue<UploadApi>,
     senders: StoredValue<Senders>,
     user_models: UserModels,
+    /// the scene picked to be open
+    picked: RwSignal<Option<usize>>,
+    /// the scene that is open: the others are hidden, unless all are shown as a grid
+    open: Memo<Option<usize>>,
+    /// leaves the grid for this scene
+    on_edit: Callback<usize>,
     /// pastes the clipboard's scene after the one given
     on_paste: Callback<usize>,
     /// the scenes Queue, Apply preset and Clear LoRAs act on
@@ -693,26 +737,40 @@ fn SceneRow(
             .is_some_and(|draft| matches!(draft.args, InferenceArgs::LTX(_)))
     });
     let refining = Memo::new(move |_| doc.with(|d| d.refining.contains_key(&scene)));
-    let rows = RwSignal::new(doc.with_untracked(|d| {
-        d.scene(scene)
-            .map(|draft| to_rows(&draft.raw.params))
-            .unwrap_or_default()
-    }));
     // a row for every variable the template uses, so the ones taking the
     // storyline's value show it. Only the editor changes: nothing is stored until an edit.
-    let used = doc.with_untracked(|d| d.scene(scene)?.raw.varnames().ok());
-    if let Some(used) = used {
-        rows.update(|r| sync_rows(r, &used));
-    }
+    let stored_rows = move || {
+        doc.with_untracked(|d| {
+            let Some(draft) = d.scene(scene) else {
+                return Vec::new();
+            };
+            let mut rows = to_rows(&draft.raw.params);
+            if let Ok(used) = draft.raw.varnames() {
+                sync_rows(&mut rows, &used);
+            }
+            rows
+        })
+    };
+    // the editor's own copy of the params, which every edit writes back
+    let rows = RwSignal::new(stored_rows());
+    // so it is read again when a preset writes them, or the next edit (or Generate)
+    // would put the old ones back
+    let applied = Memo::new(move |_| doc.with(|d| d.presets_applied));
+    let applied_before = applied.get_untracked();
+    Effect::new(move |seen: Option<u32>| {
+        let now = applied.get();
+        if now != seen.unwrap_or(applied_before) {
+            rows.set(stored_rows());
+        }
+        now
+    });
     let inherited = Memo::new(move |_| doc.with(|d| d.storyline.params.clone()));
 
     let number = move || doc.with(|d| d.position(scene).map(|i| i + 1));
     // marked only when the range is some of the scenes, or every row would be
     let in_range = move || {
-        let (r, count) = (range.get(), doc.with(|d| d.keys.len()));
-        let at = number().and_then(|n| i32::try_from(n).ok());
-        let partial = usize::try_from(r.to().0 - r.from().0 + 1).is_ok_and(|n| n < count);
-        partial && at.is_some_and(|n| r.from().0 <= n && n <= r.to().0)
+        let count = doc.with(|d| d.keys.len());
+        number().is_some_and(|n| is_marked(range.get(), n, count))
     };
     let error = move || doc.with(|d| d.errors.get(&scene).cloned());
     let content = move || {
@@ -905,7 +963,17 @@ fn SceneRow(
         });
     };
 
-    let on_delete = move |_| doc.update(|d| d.remove(scene));
+    let on_delete = move |_| {
+        let question = match number() {
+            Some(n) => format!("Delete scene #{n}?"),
+            None => return,
+        };
+        if !window().confirm_with_message(&question).unwrap_or(false) {
+            return;
+        }
+        picked.set(doc.with_untracked(|d| neighbour(&d.keys, scene)));
+        doc.update(|d| d.remove(scene));
+    };
     // a copy, since the next scene usually only changes a little; a video goes on
     // from where the one before ended
     let on_add_below = move |_| {
@@ -916,6 +984,8 @@ fn SceneRow(
                 .unwrap_or_else(|| blank_draft(d.storyline.tipe));
             d.insert_after(scene, draft);
         });
+        // the copy is what gets edited next
+        picked.set(doc.with_untracked(|d| d.next_key.checked_sub(1)));
     };
 
     let (scene_copied, set_scene_copied) = signal(false);
@@ -966,6 +1036,7 @@ fn SceneRow(
             class="inference-row"
             tabindex="-1"
             on:keydown=on_scene_key
+            class:selected=move || open.get() == Some(scene)
             class:dragging=move || dragging.get() == Some(scene)
             class:in-range=in_range
             on:dragover=on_drag_over
@@ -983,8 +1054,20 @@ fn SceneRow(
                         "⠿"
                     </span>
                     <span class="inference-idx">
-                        {move || number().map(|n| format!("#{n}"))}
+                        {move || number().map(|n| format!("Scene #{n}"))}
                     </span>
+                    <button class="ghost-btn grid-only" on:click=move |_| on_edit.run(scene)>
+                        "Edit"
+                    </button>
+                </div>
+                <div class="scene-title scene-actions">
+                    <button
+                        class="ghost-btn"
+                        title="Add a copy right after this scene, and open it"
+                        on:click=on_add_below
+                    >
+                        "Duplicate"
+                    </button>
                     <button
                         class="ghost-btn"
                         title="Copy this scene, to paste in this or another storyline"
@@ -992,35 +1075,33 @@ fn SceneRow(
                     >
                         {move || if scene_copied.get() { "Copied" } else { "Copy" }}
                     </button>
-                </div>
-                <div class="scene-title">
                     <button
                         class="ghost-btn"
-                        disabled=move || refining.get()
-                        on:click=move |_| refine()
+                        title="Paste the copied scene right after this one"
+                        on:click=move |_| on_paste.run(scene)
                     >
-                        {move || if refining.get() { "Refining…" } else { "Refine" }}
+                        "Paste after"
                     </button>
-                    <button class="peek-btn danger" title="Delete scene" on:click=on_delete>
-                        "✕"
+                    <button class="ghost-btn delete-scene" on:click=on_delete>
+                        "Delete"
                     </button>
                 </div>
             </div>
 
-            <div
-                class="scene-columns"
-                class:with-image=has_image
-                class:with-preview=!has_image
-            >
-                {has_image.then(|| view! { <SceneImages doc scene api=uploads /> })}
-
-                <div class="scene-column">
-                    <label class="field-label">"Raw"</label>
+            <div class="scene-editor">
+                <div class="scene-column editor-prompt">
+                    <div class="label-row">
+                        <label class="field-label">"Prompt"</label>
+                        <span class="muted key-hint">
+                            "Ctrl+Enter generate · Ctrl+Space refine · Ctrl+S save"
+                        </span>
+                    </div>
                     <textarea
                         class="panel-input tpl-textarea tpl-raw"
                         prop:value=content
                         on:input=on_content
                     ></textarea>
+                    {move || error().map(|e| view! { <p class="auth-error">{e}</p> })}
 
                     <label class="field-label">"Keyword"</label>
                     <textarea
@@ -1035,19 +1116,31 @@ fn SceneRow(
                             .map(|text| view! { <p class="muted keyword-preview">"→ " {text}</p> })
                     }}
 
-                    {move || error().map(|e| view! { <p class="auth-error">{e}</p> })}
+                    <details class="evaluated">
+                        <summary class="field-label">"Evaluated (prompt with params filled in)"</summary>
+                        <pre class="preview-json tpl-compiled">
+                            {move || {
+                                evaluated.get().unwrap_or_else(|| "(not evaluated)".to_string())
+                            }}
+                        </pre>
+                    </details>
 
-                    <label class="field-label">"Evaluated"</label>
-                    <pre class="preview-json tpl-compiled">
-                        {move || evaluated.get().unwrap_or_else(|| "(not evaluated)".to_string())}
-                    </pre>
-
-                    <label class="field-label">
-                        {move || if copied.get() { "Refined · copied" } else { "Refined" }}
-                    </label>
+                    <div class="label-row">
+                        <label class="field-label">
+                            {move || if copied.get() { "Refined · copied" } else { "Refined" }}
+                        </label>
+                        <button
+                            class="ghost-btn"
+                            title="Ctrl+Space"
+                            disabled=move || refining.get()
+                            on:click=move |_| refine()
+                        >
+                            {move || if refining.get() { "Refining…" } else { "Refine" }}
+                        </button>
+                    </div>
                     <textarea
-                        class="panel-input tpl-textarea"
-                        placeholder="optional, evaluate first"
+                        class="panel-input tpl-textarea tpl-raw"
+                        placeholder="optional: used instead of the evaluated prompt"
                         readonly=move || refining.get()
                         disabled=move || evaluated.get().is_none()
                         prop:value=refined
@@ -1055,38 +1148,29 @@ fn SceneRow(
                         on:click=on_refined_click
                     ></textarea>
 
-                    <GenerateButton doc scene on_generate=Callback::new(move |()| generate()) />
                 </div>
 
-                <div class="scene-column">
+                <div class="scene-column editor-side">
+                    // what the scene looks like: its images for a video, its result for a still
+                    {has_image.then(|| view! { <SceneImages doc scene api=uploads /> })}
+                    {(!has_image)
+                        .then(|| {
+                            view! {
+                                <DraftPreview
+                                    doc
+                                    scene
+                                    on_drag_start=Callback::new(on_drag_start)
+                                    on_drag_end=Callback::new(move |()| dragging.set(None))
+                                />
+                            }
+                        })}
+                    <div class="generate-bar">
+                        <GenerateButton doc scene on_generate=Callback::new(move |()| generate()) />
+                    </div>
                     <ArgsInput doc scene user_models />
                     <ParamEditor label="Scene params" rows on_change=on_params inherit=inherited />
                 </div>
-
-                // text-to-image results have a column of their own
-                {(!has_image)
-                    .then(|| {
-                        view! {
-                            <DraftPreview
-                                doc
-                                scene
-                                on_drag_start=Callback::new(on_drag_start)
-                                on_drag_end=Callback::new(move |()| dragging.set(None))
-                            />
-                        }
-                    })}
             </div>
-
-            <button class="ghost-btn add-below" on:click=on_add_below>
-                {move || number().map(|n| format!("+ Add copy after #{n}"))}
-            </button>
-            <button
-                class="ghost-btn add-below"
-                title="Paste the copied scene here"
-                on:click=move |_| on_paste.run(scene)
-            >
-                {move || number().map(|n| format!("Paste after #{n}"))}
-            </button>
         </li>
     }
 }
@@ -1104,7 +1188,31 @@ fn commit_focused(ev: &leptos::ev::KeyboardEvent) {
     let _ = focused.focus();
 }
 
-/// The selected storyline as a list of its drafts.
+/// The parts of a storyline, one on show at a time.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Scenes,
+    Setup,
+    Presets,
+}
+
+impl Doc {
+    /// What `Setup` still lacks before anything can be generated.
+    fn setup_problem(&self) -> Option<&'static str> {
+        if self.storyline.workflow.is_none() {
+            return Some("Choose a workflow");
+        }
+        let unpicked = self.meta.as_ref()?.models.iter().any(|slot| {
+            self.storyline
+                .models
+                .get(&slot.slot)
+                .is_none_or(|file| file.is_empty())
+        });
+        unpicked.then_some("Pick the workflow's models")
+    }
+}
+
+/// The selected storyline: its scenes, its settings and the presets.
 #[component]
 fn StorylineView(
     doc: RwSignal<Doc>,
@@ -1124,6 +1232,15 @@ fn StorylineView(
     let saving = Memo::new(move |_| doc.with(|d| d.saving));
     let deleting = Memo::new(move |_| doc.with(|d| d.deleting));
     let sync_error = move || doc.with(|d| d.sync_error.clone());
+    let workflow =
+        Memo::new(move |_| doc.with(|d| d.storyline.workflow.as_ref().map(|w| w.to_string())));
+    // a video scene has no step count
+    let steps = Memo::new(move |_| {
+        workflow
+            .get()
+            .filter(|_| tipe == StorylineType::T2I)
+            .and_then(|name| workflow_steps(&name))
+    });
 
     let confirmation = format!("Delete {id}? This can't be undone.");
     let on_delete = move |_| {
@@ -1135,12 +1252,21 @@ fn StorylineView(
         }
     };
 
-    let on_add = move |_| doc.update(|d| d.insert_first(blank_draft(tipe)));
+    let picked = RwSignal::new(None::<usize>);
+    let on_add = move |_| {
+        doc.update(|d| d.insert_first(blank_draft(tipe)));
+        picked.set(doc.with_untracked(|d| d.keys.first().copied()));
+    };
     // reads the system clipboard, which the browser may ask permission for
     let paste = Callback::new(move |after: Option<usize>| {
         spawn_local(async move {
             let pasted = match clipboard::read().await {
-                Ok(text) => doc.try_update(|d| d.paste(after, &text)),
+                Ok(text) => doc.try_update(|d| {
+                    d.paste(after, &text)?;
+                    // the pasted scene is what gets opened
+                    picked.try_set(d.next_key.checked_sub(1));
+                    Ok(())
+                }),
                 Err(e) => Some(Err(format!("Failed to paste: {e}"))),
             };
             doc.try_update(|d| d.paste_error = pasted.and_then(Result::err));
@@ -1148,10 +1274,15 @@ fn StorylineView(
     });
     let paste_error = move || doc.with(|d| d.paste_error.clone());
     let save_as_open = RwSignal::new(false);
-    // hidden, not removed, so what was typed in it stays
-    let settings_hidden = RwSignal::new(false);
+    let tab = RwSignal::new(Tab::Scenes);
     // scenes shown as a grid of their results only
     let compact = RwSignal::new(false);
+    let open = Memo::new(move |_| doc.with(|d| open_scene(&d.keys, picked.get())));
+    let on_open = Callback::new(move |scene| {
+        picked.set(Some(scene));
+        compact.set(false);
+    });
+    let setup_problem = Memo::new(move |_| doc.with(Doc::setup_problem));
 
     // Ctrl+S saves from anywhere on the page
     let save_key = window_event_listener(leptos::ev::keydown, move |ev| {
@@ -1173,27 +1304,33 @@ fn StorylineView(
             <header class="panel-head">
                 <span class="tipe-badge">{tipe_label(tipe)}</span>
                 <h2 class="panel-title">{id}</h2>
+                {move || workflow.get().map(|name| view! { <span class="tag">{name}</span> })}
+                {move || {
+                    steps
+                        .get()
+                        .map(|steps| {
+                            view! {
+                                <button
+                                    type="button"
+                                    class="ghost-btn step-preset"
+                                    title=format!("Give every scene {steps} steps")
+                                    aria-pressed=move || {
+                                        doc.with(|d| d.all_have_steps(steps)).to_string()
+                                    }
+                                    on:click=move |_| doc.update(|d| d.set_all_steps(steps))
+                                >
+                                    {format!("step={steps}")}
+                                </button>
+                            }
+                        })
+                }}
                 <div class="panel-actions">
-                    <span class="tag">
+                    <span class="tag" class:unsaved=move || unsaved.get()>
                         {move || if unsaved.get() { "unsaved changes" } else { "saved" }}
                     </span>
                     <button
-                        class="ghost-btn"
-                        title="Show only the scenes"
-                        aria-expanded=move || (!settings_hidden.get()).to_string()
-                        on:click=move |_| settings_hidden.update(|h| *h = !*h)
-                    >
-                        {move || if settings_hidden.get() { "Show settings" } else { "Hide settings" }}
-                    </button>
-                    <button
-                        class="ghost-btn danger"
-                        disabled=move || saving.get() || deleting.get()
-                        on:click=on_delete
-                    >
-                        {move || if deleting.get() { "Deleting…" } else { "Delete" }}
-                    </button>
-                    <button
-                        class="ghost-btn"
+                        class="primary-btn"
+                        title="Ctrl+S"
                         disabled=move || saving.get() || deleting.get() || !unsaved.get()
                         on:click=move |_| library.save(doc)
                     >
@@ -1207,62 +1344,126 @@ fn StorylineView(
                     >
                         "Save as…"
                     </button>
+                    <button
+                        class="ghost-btn danger"
+                        disabled=move || saving.get() || deleting.get()
+                        on:click=on_delete
+                    >
+                        {move || if deleting.get() { "Deleting…" } else { "Delete" }}
+                    </button>
                 </div>
             </header>
 
             <div class="tpl-body">
                 {move || sync_error().map(|e| view! { <p class="auth-error">{e}</p> })}
 
-                <div hidden=move || settings_hidden.get()>
-                    <StorylineSettings doc api plap presets user_models />
-                </div>
-
-                <div class="tpl-inferences">
-                    <div class="tpl-inferences-head">
-                        <h3 class="tpl-subtitle">"Scenes"</h3>
-                        <button
-                            class="ghost-btn"
-                            title="Show only each scene's result, side by side"
-                            aria-pressed=move || compact.get().to_string()
-                            on:click=move |_| compact.update(|c| *c = !*c)
-                        >
-                            {move || if compact.get() { "Expand scenes" } else { "Minimize scenes" }}
-                        </button>
-                        <button class="ghost-btn" on:click=on_add>
-                            "+ Add scene"
-                        </button>
-                        <button
-                            class="ghost-btn"
-                            title="Paste the copied scene at the end"
-                            on:click=move |_| paste.run(None)
-                        >
-                            "Paste scene"
-                        </button>
-                    </div>
-                    {move || paste_error().map(|e| view! { <p class="auth-error">{e}</p> })}
-                    <QueueRange doc senders range on_pick />
-                    <ApplyPreset doc presets range />
-                    <ul class="item-list tpl-inference-list" class:compact=move || compact.get()>
-                        <For
-                            each=move || doc.with(|d| d.keys.clone())
-                            key=|scene| *scene
-                            children=move |scene| {
-                                view! {
-                                    <SceneRow
-                                        doc
-                                        scene
-                                        dragging
-                                        api
-                                        uploads
-                                        senders
-                                        user_models
-                                        on_paste=Callback::new(move |after| paste.run(Some(after)))
-                                        range
-                                    />
-                                }
+                <nav class="tpl-tabs">
+                    {[(Tab::Scenes, "Scenes"), (Tab::Setup, "Setup"), (Tab::Presets, "Presets")]
+                        .map(|(this, label)| {
+                            view! {
+                                <button
+                                    type="button"
+                                    class="tpl-tab"
+                                    aria-pressed=move || (tab.get() == this).to_string()
+                                    on:click=move |_| tab.set(this)
+                                >
+                                    {label}
+                                    {move || {
+                                        (this == Tab::Setup && setup_problem.get().is_some())
+                                            .then(|| view! { <span class="tab-alert">"!"</span> })
+                                    }}
+                                </button>
                             }
-                        />
-                    </ul>
+                        })}
+                </nav>
+                {move || {
+                    setup_problem
+                        .get()
+                        .filter(|_| tab.get() != Tab::Setup)
+                        .map(|problem| {
+                            view! {
+                                <p class="setup-hint">
+                                    {problem} " before generating. "
+                                    <button class="link-btn" on:click=move |_| tab.set(Tab::Setup)>
+                                        "Open Setup"
+                                    </button>
+                                </p>
+                            }
+                        })
+                }}
+
+                // the tabs are hidden, not removed: what was typed stays, and the
+                // workflow and the scenes go on loading
+                <div hidden=move || tab.get() != Tab::Setup>
+                    <StorylineSettings doc api plap user_models />
+                </div>
+                <div hidden=move || tab.get() != Tab::Presets>
+                    <PresetPanel presets user_models />
+                </div>
+                <div hidden=move || tab.get() != Tab::Scenes>
+                    <div class="workspace">
+                        <aside class="workspace-side">
+                            <div class="button-row">
+                                <button
+                                    class="ghost-btn"
+                                    title="Add a blank scene at the top"
+                                    on:click=on_add
+                                >
+                                    "+ New scene"
+                                </button>
+                                <button
+                                    class="ghost-btn"
+                                    title="Paste the copied scene at the end"
+                                    on:click=move |_| paste.run(None)
+                                >
+                                    "Paste"
+                                </button>
+                                <button
+                                    class="ghost-btn"
+                                    title="Show only each scene's result, side by side"
+                                    aria-pressed=move || compact.get().to_string()
+                                    on:click=move |_| compact.update(|c| *c = !*c)
+                                >
+                                    "Gallery"
+                                </button>
+                            </div>
+                            {move || paste_error().map(|e| view! { <p class="auth-error">{e}</p> })}
+                            // queueing is always at hand; the presets act on the same range
+                            <div class="card batch-panel">
+                                <QueueRange doc senders range on_pick />
+                                <details>
+                                    <summary class="tpl-subtitle">"Presets on these scenes"</summary>
+                                    <ApplyPreset doc presets range />
+                                </details>
+                            </div>
+                            <SceneList doc open on_open dragging range />
+                        </aside>
+
+                        <ul class="item-list tpl-inference-list" class:compact=move || compact.get()>
+                            <For
+                                each=move || doc.with(|d| d.keys.clone())
+                                key=|scene| *scene
+                                children=move |scene| {
+                                    view! {
+                                        <SceneRow
+                                            doc
+                                            scene
+                                            dragging
+                                            api
+                                            uploads
+                                            senders
+                                            user_models
+                                            picked
+                                            open
+                                            on_edit=on_open
+                                            on_paste=Callback::new(move |after| paste.run(Some(after)))
+                                            range
+                                        />
+                                    }
+                                }
+                            />
+                        </ul>
+                    </div>
                 </div>
             </div>
             <StoryDialog doc=Some(doc) library open=save_as_open />
@@ -1275,11 +1476,11 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
     let account = jwt.clone();
     let preview = jwt.clone();
     let host = URL(ENV.api_local.into());
-    let api = StoredValue::new(WorkerApi::new(jwt.clone(), host.clone()));
     let uploads = StoredValue::new(UploadApi::new(jwt.clone(), host.clone()));
-    // one instance per API: everything goes to the local one, except an i2v scene,
-    // which goes to the one the controls page picked: queued on the remote one,
-    // sent straight to the GPU server (a call) from the local one
+    // one instance per API: everything goes to the local one, except refine and the
+    // scenes, which go where the controls page picked. A t2i scene is queued there; an
+    // i2v scene is queued on the remote one, and sent straight to the GPU server (a
+    // call) from the local one
     let api_at = |base: &str| {
         PlapApi::new(
             jwt.clone(),
@@ -1289,12 +1490,38 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
         )
     };
     let plap = StoredValue::new(api_at(ENV.api_local));
-    let i2v_host = I2vHost::load();
-    let senders = StoredValue::new(Senders {
-        t2i: api_at(ENV.api_local),
-        i2v: api_at(i2v_host.url()),
-        i2v_host,
-    });
+    // rebuilt when a choice changes in another tab: what is sent next goes there
+    let (t2i_host, i2v_host) = (use_host(Work::T2i), use_host(Work::I2v));
+    let refine_host = use_host(Work::Refine);
+    let senders_for = {
+        let jwt = jwt.clone();
+        move |t2i: ApiHost, i2v: ApiHost| {
+            let api_at = |host: ApiHost| {
+                PlapApi::new(
+                    jwt.clone(),
+                    URL(host.url().into()),
+                    StorageBucket(ENV.model_bucket.to_string()),
+                    StorageBucket(ENV.io_bucket.to_string()),
+                )
+            };
+            Senders {
+                t2i: api_at(t2i),
+                i2v: api_at(i2v),
+                i2v_host: i2v,
+            }
+        }
+    };
+    let senders = StoredValue::new(senders_for(
+        t2i_host.get_untracked(),
+        i2v_host.get_untracked(),
+    ));
+    Effect::new(move |_| senders.set_value(senders_for(t2i_host.get(), i2v_host.get())));
+    let refine_at = {
+        let jwt = jwt.clone();
+        move |host: ApiHost| WorkerApi::new(jwt.clone(), URL(host.url().into()))
+    };
+    let api = StoredValue::new(refine_at(refine_host.get_untracked()));
+    Effect::new(move |_| api.set_value(refine_at(refine_host.get())));
     // a token that can't be read gets nowhere with the api, so the name doesn't matter
     let author = session::claims(&jwt)
         .map(|claims| claims.username)
@@ -1449,6 +1676,16 @@ pub fn Templates(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoVi
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sgm_workflows_take_more_steps() {
+        use super::workflow_steps;
+        assert_eq!(workflow_steps("anima"), Some(8));
+        assert_eq!(workflow_steps("anima-highres"), Some(8));
+        assert_eq!(workflow_steps("anima-sgm"), Some(30));
+        assert_eq!(workflow_steps("anima-sgm-highres"), Some(30));
+        assert_eq!(workflow_steps("portrait"), None);
+    }
+
     use domain::storyboard::{inference::InferenceArgs, storyline::StorylineType};
     use pkg::types::strings::URL;
 

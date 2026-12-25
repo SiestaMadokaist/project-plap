@@ -18,7 +18,8 @@ use backend::{
     },
     infras::{
         civitai::client::CivitaiAPI, diffusions::comfyui::ComfyUI, http::internal_builder,
-        notifications::discord::Discord, plap::uploads::PlapUploads, storage::s3::S3Storage,
+        notifications::discord::Discord, plap::worker_uploads::PlapWorkerUploads,
+        storage::s3::S3Storage,
     },
 };
 
@@ -121,10 +122,10 @@ impl HasCivitai for EC2DiffusionClients<'_, ctx::Context> {
     }
 }
 
-/// What uploads finished outputs: the api, logged in with the worker's wallet. The api signs
-/// where each file goes, so this needs no AWS client.
+/// What uploads finished outputs: the api, with this PC's worker token. The api signs where
+/// each file goes, so this needs no AWS client.
 pub struct Uploader {
-    uploads: PlapUploads,
+    uploads: PlapWorkerUploads,
 }
 
 impl Uploader {
@@ -133,14 +134,13 @@ impl Uploader {
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(300))
             .build()?;
-        let uploads = PlapUploads::new(http, env.api_base.clone(), &env.wallet_privkey)?;
-        tracing::info!("wallet address: {}", uploads.address().get().s);
+        let uploads = PlapWorkerUploads::new(http, env.api_base.clone(), env.token.clone());
         Ok(Self { uploads })
     }
 }
 
 impl HasUploadClient for Uploader {
-    type Upload = PlapUploads;
+    type Upload = PlapWorkerUploads;
     fn upload_client(&self) -> &Self::Upload {
         &self.uploads
     }

@@ -75,16 +75,15 @@ resource "aws_iam_role_policy" "api" {
         ]
       },
       {
-        # DDBWorkerRepository (infras/repos/dynamo/worker.rs): `claim` Queries the `platform` index
+        # DDBWorkerRepository (infras/repos/dynamo/worker.rs): `claim` Scans the table
         # and UpdateItems the slot it takes; `transition` (a spawn confirming or giving up);
         # `get` and `touch_activity` in presign_attributed. The rows are made by hand, so no
         # PutItem and no DeleteItem.
         Sid    = "WorkersReadWrite"
         Effect = "Allow"
-        Action = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:UpdateItem"]
+        Action = ["dynamodb:GetItem", "dynamodb:Scan", "dynamodb:UpdateItem"]
         Resource = [
           "arn:aws:dynamodb:${var.region}:${local.account_id}:table/${var.stage}-workers",
-          "arn:aws:dynamodb:${var.region}:${local.account_id}:table/${var.stage}-workers/index/platform",
         ]
       },
       {
@@ -105,6 +104,26 @@ resource "aws_iam_role_policy" "api" {
         Effect   = "Allow"
         Action   = ["s3:GetObject", "s3:DeleteObject"]
         Resource = ["arn:aws:s3:::${var.model_bucket}/comfyui/*"]
+      },
+      {
+        # S3SshKeys::key (infras/ssh_keys.rs) -> storage.read() of worker/sshkey/<provider>: the private
+        # keys InitWorkerSvc logs in to a rented machine with. WORKER_BUCKET is the model bucket, WORKER_ROOTDIR
+        # is `worker/` and NOT under comfyui/, so none of the grants above (nor the model endpoints that
+        # read or presign a path under MODEL_ROOTDIR) reach it. Read only: the owner puts the keys there
+        # with the aws cli, and the api never writes, lists or deletes one.
+        Sid      = "SshKeyRead"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject"]
+        Resource = ["arn:aws:s3:::${var.model_bucket}/worker/sshkey/*"]
+      },
+      {
+        # S3RecipeRepository (infras/repos/multi/recipe.rs): a user's Ollama recipes. RECIPE_BUCKET is the
+        # model bucket for now, RECIPE_ROOTDIR is `recipes/`, outside comfyui/. Change this with either.
+        # Listing is ModelBucketList's; these three are read, write and delete.
+        Sid      = "RecipeObjects"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+        Resource = ["arn:aws:s3:::${var.model_bucket}/recipes/*"]
       },
       {
         # var.output_bucket = OUTPUT_BUCKET (ApiClients, output_storage), objects written with PublicRead ACL.
@@ -302,16 +321,14 @@ resource "aws_iam_role_policy" "reaper" {
     Version = "2012-10-17"
     Statement = [
       {
-        # DDBWorkerRepository (infras/repos/dynamo/worker.rs): list_by_platform is a Query on the
-        # `platform` index, and `transition` an UpdateItem (the reaper sets slots right). No
+        # DDBWorkerRepository (infras/repos/dynamo/worker.rs): `list` is a Scan, and `transition` an UpdateItem (the reaper sets slots right). No
         # claim, no touch: those are the api's. It reaches EC2 through plap-ec2 over HTTP, signed
         # as an `api` user, so it has no ec2:* here, and dash has no AWS at all.
         Sid    = "WorkersReadHeal"
         Effect = "Allow"
-        Action = ["dynamodb:Query", "dynamodb:UpdateItem"]
+        Action = ["dynamodb:Scan", "dynamodb:UpdateItem"]
         Resource = [
           "arn:aws:dynamodb:${var.region}:${local.account_id}:table/${var.stage}-workers",
-          "arn:aws:dynamodb:${var.region}:${local.account_id}:table/${var.stage}-workers/index/platform",
         ]
       },
     ]

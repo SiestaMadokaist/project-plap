@@ -21,6 +21,9 @@ pub struct Env {
     /// Websocket the server announces new files on, such as `wss://…`. Empty
     /// means the frontend doesn't listen.
     pub ws: &'static str,
+    /// How many image thumbnails the outputs page loads at once. Empty or
+    /// invalid means the default.
+    pub thumb_batch: &'static str,
 }
 
 pub const ENV: Env = Env {
@@ -43,5 +46,9 @@ pub const ENV: Env = Env {
     ws: match option_env!("PLAP_WS") {
         Some(v) => v,
         None => "",
+    },
+    thumb_batch: match option_env!("PLAP_THUMB_BATCH") {
+        Some(v) => v,
+        None => "10",
     },
 };

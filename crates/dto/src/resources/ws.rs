@@ -22,3 +22,14 @@ pub enum ServerMessage {
         draft_id: Option<DraftID>,
     },
 }
+
+/// What the server pushes to a **worker**. Apart from `ServerMessage`, which is the browser's.
+///
+/// It is only a doorbell: it carries nothing, and one that gets lost is made up for by the worker's
+/// poll.
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(tag = "msg", rename_all = "camelCase")]
+pub enum WorkerMessage {
+    /// something was queued: ask for work
+    Work,
+}

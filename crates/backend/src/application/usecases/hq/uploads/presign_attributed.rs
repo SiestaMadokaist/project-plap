@@ -1,10 +1,6 @@
 use std::time::Duration;
 
-use domain::{
-    ctx::Context,
-    errors::DomainError,
-    user::{Role, User},
-};
+use domain::{ctx::Context, errors::DomainError, worker::Worker};
 use dto::resources::uploads::{
     PresignAttributedPayload, PresignUploadPayload, PresignUploadResponse,
 };
@@ -20,14 +16,14 @@ use crate::application::ports::{
         attribution::AttributionSigner,
         container::{HasAttributionSigner, HasOutputStorage},
     },
-    repository::{container::HasUser, user::UserRepository},
+    repository::{container::HasWorker, worker::WorkerRepository},
     usecase::UsecaseAPI,
 };
 
 /// How far ahead of the api's clock a proof may be.
 const CLOCK_SKEW: Duration = Duration::from_secs(30);
 
-trait_repos!(PresignAttributedRepos, HasUser);
+trait_repos!(PresignAttributedRepos, HasWorker);
 trait_clients!(
     PresignAttributedClients,
     HasOutputStorage,
@@ -38,8 +34,13 @@ trait_clients!(
 /// gives the proof from its name, and when the api made it, and the upload goes to the folder
 /// of the user that proof names.
 ///
-/// Only a worker may: how long after the api made a proof it still takes it is that worker's own
-/// `attribution_ttl`, so one we trust more (a machine of ours) can sit on a file for longer.
+/// Only a worker may, one that came in with its slot's token (`ctx.worker()`), and no user: how
+/// long after the api made a proof it still takes it is that slot's own `attribution_ttl`, so a
+/// machine we trust more can sit on a file for longer.
+///
+/// An upload with a good proof is the worker at work: its `last_activity` is set, which is what
+/// keeps the reaper from ending it for being quiet. Best effort: a failed touch is logged and the
+/// url is still signed.
 pub struct PresignAttributedSvc<'a, R: PresignAttributedRepos, C: PresignAttributedClients> {
     repos: &'a R,
     clients: &'a C,
@@ -67,7 +68,7 @@ impl<'a, R: PresignAttributedRepos, C: PresignAttributedClients> PresignAttribut
 
     /// Made by the api, and not too old or too new. Both refusals are `ValidationError`s: the
     /// worker sends the file to its own folder when it gets one.
-    fn assert_attributed(&self, worker: &User) -> Result<(), DomainError> {
+    fn assert_attributed(&self, worker: &Worker) -> Result<(), DomainError> {
         let attribution = Attribution {
             username: self.payload.username.clone(),
             issued_at: self.payload.issued_at,
@@ -99,17 +100,15 @@ impl<R: PresignAttributedRepos, C: PresignAttributedClients> UsecaseAPI<PresignU
     for PresignAttributedSvc<'_, R, C>
 {
     async fn exec(&self) -> Result<PresignUploadResponse, DomainError> {
-        let auth = self
-            .ctx
-            .auth()
-            .ok_or(DomainError::NotAllowed("unauthorized".into()))?;
-        let worker = self.repos.user().get(&auth.username).await?;
-        if worker.role != Role::Worker {
-            return Err(DomainError::NotAllowed(
-                "only a worker can upload for someone else".into(),
-            ));
-        }
+        let id = self.ctx.worker().ok_or(DomainError::NotAllowed(
+            "only a worker can upload for someone else".into(),
+        ))?;
+        let worker = self.repos.worker().get(id).await?;
         self.assert_attributed(&worker)?;
+        let at = Timestamp(self.now.0 / 1_000);
+        if let Err(e) = self.repos.worker().touch_activity(id, at).await {
+            tracing::warn!("worker {}: its activity was not recorded: {e}", id.0);
+        }
         let upload = PresignUploadPayload {
             size: self.payload.size,
             filename: self.payload.filename.clone(),
@@ -121,17 +120,21 @@ impl<R: PresignAttributedRepos, C: PresignAttributedClients> UsecaseAPI<PresignU
 
 #[cfg(test)]
 mod tests {
-    use domain::{storage::StoragePrefix, user::Role};
+    use domain::{
+        storage::StoragePrefix,
+        worker::{Engine, WorkerStatus},
+    };
     use pkg::{
-        auth::claims::{AuthClaims, Username},
+        auth::claims::{AuthClaims, Username, WorkerClaims, WorkerId},
         id::{TraceFlag, TraceId},
+        types::{time::Second, unit::Generation},
     };
 
     use super::*;
     use crate::{
         application::ports::{
             clients::storage::{MockStorageClient, PresignedPut},
-            repository::user::MockUserRepository,
+            repository::worker::MockWorkerRepository,
         },
         infras::attribution::HmacAttribution,
     };
@@ -166,8 +169,19 @@ mod tests {
         TraceId::new(TraceFlag::ServerGenerated, uuid::Uuid::new_v4())
     }
 
-    /// the worker's own login
+    /// the worker, let in by its token
     fn worker() -> Context {
+        let claims = WorkerClaims {
+            worker: WorkerId("dash-worker".into()),
+            generation: Generation(1),
+            iat: Timestamp(0),
+            exp: Timestamp(0),
+        };
+        Context::for_worker(claims, trace_id())
+    }
+
+    /// a user's login
+    fn user() -> Context {
         let claims = AuthClaims {
             username: Username("dash-worker".into()),
             sub: "0x0".into(),
@@ -201,36 +215,41 @@ mod tests {
         payload(issued_at, mac)
     }
 
-    struct Repos(MockUserRepository);
+    struct Repos(MockWorkerRepository);
 
-    impl HasUser for Repos {
-        type User = MockUserRepository;
-        fn user(&self) -> &Self::User {
+    impl HasWorker for Repos {
+        type Worker = MockWorkerRepository;
+        fn worker(&self) -> &Self::Worker {
             &self.0
         }
     }
 
-    /// `dash-worker`, with `role` and the expiry it is given (none: the default)
-    fn account(role: Role, ttl: Option<i64>) -> Repos {
-        let mut repo = MockUserRepository::new();
+    /// `dash-worker`'s slot, with the expiry it is given (none: the default), to be marked as
+    /// active `touches` times
+    fn slot(ttl: Option<i64>, touches: usize) -> Repos {
+        let mut repo = MockWorkerRepository::new();
         repo.expect_get()
             .withf(|id| id.0 == "dash-worker")
-            .returning(move |_| {
-                Ok(User {
-                    username: Username("dash-worker".into()),
-                    activated_at: Some(Timestamp(1)),
-                    address: pkg::types::crypto::Eth0x::eth(
-                        "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266",
-                    )
-                    .unwrap(),
-                    created_at: Timestamp(1),
-                    last_login: None,
-                    role,
-                    models: vec![],
-                    attribution_ttl: ttl.map(pkg::types::time::Second),
-                    is_owner: false,
+            .returning(move |id| {
+                Ok(Worker {
+                    id: id.clone(),
+                    engine: Engine::Rtx4090,
+                    vendor: None,
+                    status: WorkerStatus::Active,
+                    generation: Generation(1),
+                    status_since: Timestamp(1),
+                    spawned_at: Timestamp(1),
+                    attribution_ttl: ttl.map(Second),
+                    maximum_lifetime: None,
+                    inactivity_tolerance: None,
+                    last_activity: None,
+                    instance_id: None,
                 })
             });
+        repo.expect_touch_activity()
+            .withf(|id, at| id.0 == "dash-worker" && at.0 == NOW.0 / 1_000)
+            .times(touches)
+            .returning(|_, _| Ok(()));
         Repos(repo)
     }
 
@@ -249,13 +268,13 @@ mod tests {
             .await
     }
 
-    /// by a worker with the default expiry (5 minutes)
+    /// by a worker with the default expiry (5 minutes), whose proof is good: so it is marked active
     async fn exec(
         storage: MockStorageClient,
         ctx: &Context,
         payload: PresignAttributedPayload,
     ) -> Result<PresignUploadResponse, DomainError> {
-        exec_as(account(Role::Worker, None), storage, ctx, payload).await
+        exec_as(slot(None, 1), storage, ctx, payload).await
     }
 
     fn storage_that_signs() -> MockStorageClient {
@@ -300,7 +319,8 @@ mod tests {
 
     async fn refused(payload: PresignAttributedPayload) -> bool {
         // a storage without expectations panics if anything gets signed
-        let result = exec(MockStorageClient::new(), &worker(), payload).await;
+        let repos = slot(None, 0);
+        let result = exec_as(repos, MockStorageClient::new(), &worker(), payload).await;
         matches!(result, Err(DomainError::ValidationError(_)))
     }
 
@@ -328,31 +348,31 @@ mod tests {
     #[tokio::test]
     async fn a_guest_cannot_use_it() {
         let guest = Context::guest(trace_id());
-        let repos = Repos(MockUserRepository::new());
+        let repos = Repos(MockWorkerRepository::new());
         let result = exec_as(repos, MockStorageClient::new(), &guest, proof(10)).await;
         assert!(matches!(result, Err(DomainError::NotAllowed(_))));
     }
 
     #[tokio::test]
-    async fn only_a_worker_may_upload_for_someone_else() {
-        // a creator, with a perfectly good proof of her own
-        let repos = account(Role::Creator, None);
-        let result = exec_as(repos, MockStorageClient::new(), &worker(), proof(10)).await;
+    async fn a_user_may_not_upload_for_someone_else() {
+        // a perfectly good proof, from a login that is not a worker's token
+        let repos = Repos(MockWorkerRepository::new());
+        let result = exec_as(repos, MockStorageClient::new(), &user(), proof(10)).await;
         assert!(matches!(result, Err(DomainError::NotAllowed(_))));
     }
 
     #[tokio::test]
     async fn each_worker_is_taken_for_as_long_as_its_own_expiry() -> Result<(), DomainError> {
         // an hour, for a worker of ours: a file that waited 40 minutes is still taken
-        let trusted = account(Role::Worker, Some(3_600));
+        let trusted = slot(Some(3_600), 1);
         exec_as(trusted, storage_that_signs(), &worker(), proof(40 * 60)).await?;
-        let trusted = account(Role::Worker, Some(3_600));
+        let trusted = slot(Some(3_600), 1);
         exec_as(trusted, storage_that_signs(), &worker(), proof(3_600)).await?;
-        let trusted = account(Role::Worker, Some(3_600));
+        let trusted = slot(Some(3_600), 0);
         let late = exec_as(trusted, MockStorageClient::new(), &worker(), proof(3_601)).await;
         assert!(matches!(late, Err(DomainError::ValidationError(_))));
         // the same file, from a worker with 5 minutes
-        let careful = account(Role::Worker, Some(300));
+        let careful = slot(Some(300), 0);
         let result = exec_as(careful, MockStorageClient::new(), &worker(), proof(40 * 60)).await;
         assert!(matches!(result, Err(DomainError::ValidationError(_))));
         Ok(())

@@ -1,0 +1,20 @@
+info:
+  name: Start instance
+  type: http
+  seq: 7
+
+http:
+  method: POST
+  url: "{{baseUrl}}/instances/{{instanceId}}/start"
+  auth:
+    type: bearer
+    token: "{{apiKey}}"
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **Not tried.** To find out: whether ip, port and password survive a stop.

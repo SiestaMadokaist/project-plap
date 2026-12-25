@@ -1,0 +1,20 @@
+info:
+  name: Get one instance
+  type: http
+  seq: 2
+
+http:
+  method: GET
+  url: "{{baseUrl}}/instances/{{instanceId}}"
+  auth:
+    type: bearer
+    token: "{{apiKey}}"
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: true
+
+docs: 'Tried. The same fields as a list entry, not wrapped. Unknown id: 404 `{"message": "no such instance"}`.'

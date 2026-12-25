@@ -1,6 +1,6 @@
 use std::env;
 
-use domain::storage::StoragePrefix;
+use domain::{commands::compute::ComputeRegion, storage::StoragePrefix};
 use pkg::{enums::stage::Stage, types::strings::URL, utils::var_or};
 pub struct CronEnv {
     stage: String,
@@ -15,6 +15,10 @@ pub struct CronEnv {
     pub tl_region: String,
     pub tl_bucket: String,
     pub tl_rootdir: StoragePrefix,
+    /// where the translator's prompt is, as for the api
+    pub prompts_region: ComputeRegion,
+    pub prompts_bucket: String,
+    pub prompts_rootdir: StoragePrefix,
     pub discord_username: String,
     pub discord_webhook_url: URL,
     pub max_data_transfer: i64,
@@ -39,6 +43,13 @@ impl CronEnv {
             tl_rootdir: env::var("TL_ROOTDIR")
                 .map(StoragePrefix)
                 .expect("TL_ROOTDIR must be set"),
+            prompts_region: env::var("PROMPTS_REGION")
+                .and_then(ComputeRegion::from_env)
+                .expect("PROMPTS_REGION must be set"),
+            prompts_bucket: env::var("PROMPTS_BUCKET").expect("PROMPTS_BUCKET must be set"),
+            prompts_rootdir: env::var("PROMPTS_ROOTDIR")
+                .map(StoragePrefix)
+                .expect("PROMPTS_ROOTDIR must be set"),
             discord_username: var_or("DISCORD_USERNAME", "lambda-cron"),
             discord_webhook_url: env::var("DISCORD_WEBHOOK_URL")
                 .map(URL)

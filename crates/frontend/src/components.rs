@@ -7,3 +7,4 @@ pub mod page_title;
 pub mod range_slider;
 pub mod size_input;
 pub mod tag_input;
+pub mod thumbnail_strip;

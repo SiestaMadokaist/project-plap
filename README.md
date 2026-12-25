@@ -78,5 +78,4 @@ The repo is public, so no domain, bucket or account name is committed. They live
 | [docs/websocket.md](docs/websocket.md) | new-file notifications |
 | [docs/stories.md](docs/stories.md) | how storylines are stored |
 | [docs/bruno.md](docs/bruno.md) | trying the API by hand, logging in with a wallet |
-| [planning/](planning/) | designs not built yet |
 | [agents/](agents/) | instructions for AI collaborators (`AGENTS.md`, `designer.md`, ...) |

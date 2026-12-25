@@ -29,6 +29,23 @@ pub struct WorkflowMetaPayload {
 }
 json_type!(WorkflowMetaPayload);
 
+/// Body of `POST /workflows/expand`, a worker route: the whole of one workflow. The kind and the
+/// validated name are all that is taken, so no other file can be asked for.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct WorkflowExpandPayload {
+    pub kind: WorkflowKind,
+    pub name: WorkflowName,
+}
+json_type!(WorkflowExpandPayload);
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct WorkflowExpandResponse {
+    /// the file as stored: `{ "meta", "nodes" }`
+    pub json: String,
+}
+json_type!(WorkflowExpandResponse);
+impl DTO for WorkflowExpandResponse {}
+
 /// What a workflow needs picked: its label and model slots. Never its nodes.
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct WorkflowMetaResponse(pub pkg::comfy::workflow::template::WorkflowMeta);

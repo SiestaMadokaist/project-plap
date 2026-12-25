@@ -6,7 +6,9 @@ use leptos_router::{
 use pkg::auth::claims::JWT;
 
 use crate::{
-    pages::{controls::Controls, login::Login, outputs::Outputs, templates::Templates},
+    pages::{
+        controls::Controls, login::Login, ollama::Ollama, outputs::Outputs, templates::Templates,
+    },
     session,
 };
 
@@ -25,8 +27,8 @@ pub fn App() -> impl IntoView {
     }
 }
 
-/// Authenticated shell. Pages: `/hq/controls`, `/hq/templates` and `/hq/outputs`; `/` redirects
-/// to controls.
+/// Authenticated shell. Pages: `/hq/controls`, `/hq/templates`, `/hq/outputs` and `/hq/ollama`; `/`
+/// redirects to controls.
 #[component]
 fn Routed(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView {
     view! {
@@ -51,6 +53,13 @@ fn Routed(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView {
                     view={
                         let jwt = jwt.clone();
                         move || view! { <Outputs jwt=jwt.clone() set_session /> }
+                    }
+                />
+                <Route
+                    path=path!("/hq/ollama")
+                    view={
+                        let jwt = jwt.clone();
+                        move || view! { <Ollama jwt=jwt.clone() set_session /> }
                     }
                 />
                 <Route path=path!("/") view=|| view! { <Redirect path="/hq/controls" /> } />

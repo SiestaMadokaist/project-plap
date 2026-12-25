@@ -25,4 +25,11 @@ pub trait WorkerTokenIssuer {
 pub trait WorkerTokenValidator {
     /// `NotAllowed` for a token that is a user's, expired, or not ours.
     fn validate(&self, jwt: &JWT) -> Result<WorkerClaims, DomainError>;
+
+    /// The claims of a token that is **ours but has run out**: the signature is checked, the `exp`
+    /// is not. `None` for anything else (not a worker token, another secret, a user's session,
+    /// garbage). It exists for one thing: to say *whose* expired token is still calling, so the
+    /// owner can be told. Its answer never lets anyone in, and the caller must not treat it as
+    /// a login.
+    fn read_expired(&self, jwt: &JWT) -> Option<WorkerClaims>;
 }

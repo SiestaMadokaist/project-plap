@@ -9,6 +9,9 @@ pub enum AuthorizedRoute {
     WorkflowList,
     #[serde(rename = "/workflows/meta")]
     WorkflowMeta,
+    /// a worker route: a workflow with its nodes, to run it
+    #[serde(rename = "/workflows/expand")]
+    WorkflowExpand,
     #[serde(rename = "/users/models")]
     UserModels,
     #[serde(rename = "/models/preview")]
@@ -35,6 +38,36 @@ pub enum AuthorizedRoute {
     HQUploadPresign,
     #[serde(rename = "/hq/upload/presign/attributed")]
     HQUploadPresignAttributed,
+    /// a worker route: the worker's own file
+    #[serde(rename = "/hq/upload/presign/worker")]
+    HQUploadPresignWorker,
+    /// a worker route: the next job for this worker
+    #[serde(rename = "/hq/work/next")]
+    HQWorkNext,
+    /// a worker route: how a job ended
+    #[serde(rename = "/hq/work/finish")]
+    HQWorkFinish,
+    /// owner only: the workers' slots
+    #[serde(rename = "/hq/workers/init")]
+    WorkerInit,
+    #[serde(rename = "/hq/workers/renew")]
+    WorkerRenew,
+    #[serde(rename = "/hq/workers/reset")]
+    WorkerReset,
+    #[serde(rename = "/hq/workers/list")]
+    WorkerList,
+    /// the caller's Ollama recipes
+    #[serde(rename = "/hq/ollama/recipes")]
+    RecipeList,
+    #[serde(rename = "/hq/ollama/recipes/read")]
+    RecipeRead,
+    #[serde(rename = "/hq/ollama/recipes/create")]
+    RecipeWrite,
+    #[serde(rename = "/hq/ollama/recipes/delete")]
+    RecipeDelete,
+    /// owner only: a token for a `local` slot
+    #[serde(rename = "/hq/workers/token")]
+    HQWorkerToken,
     #[serde(rename = "/hq/upload/list")]
     HQUploadList,
     #[serde(rename = "/hq/upload/dates")]
@@ -49,7 +82,7 @@ pub enum AuthorizedRoute {
     TemplateDelete,
     #[serde(rename = "/story/templates/read")]
     TemplateRead,
-    // Presets (planning/presets.md). The frontend's PresetApi writes these paths by hand, as
+    // Presets. The frontend's PresetApi writes these paths by hand, as
     // TemplateApi does.
     #[serde(rename = "/story/presets")]
     PresetList,
@@ -59,7 +92,7 @@ pub enum AuthorizedRoute {
     PresetWrite,
     #[serde(rename = "/story/presets/delete")]
     PresetDelete,
-    // The owner's AWS bill: declared, not routed yet (planning/todo.md, "Monthly bill").
+    // The owner's AWS bill (owner only).
     #[serde(rename = "/hq/billing")]
     Billing,
     #[serde(rename = "/refiner/refine")]

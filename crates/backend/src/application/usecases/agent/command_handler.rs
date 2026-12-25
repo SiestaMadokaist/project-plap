@@ -29,13 +29,20 @@ trait_clients!(
 trait_repos!(CommandHandlerRepos, repository::container::HasAgentCommand);
 
 /// failures that say nothing about the command itself: leave it queued.
-fn is_retryable(e: &DomainError) -> bool {
+pub(crate) fn is_retryable(e: &DomainError) -> bool {
     matches!(
         e,
         DomainError::HttpConnectionFailed(_)
             | DomainError::Disconnected(_)
             | DomainError::RateLimited
     )
+}
+
+/// The ComfyUI prompt id of one task, the same for `worker-trusted` and for a box.
+pub(crate) fn prompt_id(command: &CommandDomain, index: usize) -> PromptId {
+    let name = format!("{}/{}/{}", command.action_id, command.created_at.0, index);
+    let uuid = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, name.as_bytes());
+    PromptId(uuid.to_string())
 }
 
 pub struct CommandHandler<'a, R: CommandHandlerRepos, C: CommandHandlerClients> {
@@ -76,12 +83,7 @@ impl<'a, R: CommandHandlerRepos, C: CommandHandlerClients> CommandHandler<'a, R,
 
     /// stable across restarts, different for a command queued again later.
     fn prompt_id(&self, index: usize) -> PromptId {
-        let name = format!(
-            "{}/{}/{}",
-            self.params.action_id, self.params.created_at.0, index
-        );
-        let uuid = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, name.as_bytes());
-        PromptId(uuid.to_string())
+        prompt_id(&self.params, index)
     }
 
     /// runs only the next task of the batch, so the queue is read again (and a

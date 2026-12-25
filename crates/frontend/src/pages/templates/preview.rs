@@ -5,7 +5,10 @@ use std::time::Duration;
 
 use leptos::prelude::*;
 
-use super::{image::ImageModal, Doc};
+use super::{
+    image::{Gallery, ImageModal, Slot},
+    Doc,
+};
 
 /// What the preview shows, for screen readers.
 const ALT: &str = "Latest result of this scene";
@@ -43,9 +46,9 @@ pub(super) fn DraftPreview(
 
     // the image on show full size. Held here, so a newer result doesn't close it
     let viewing = RwSignal::new(false);
-    let enlarged = StoredValue::new(String::new());
+    let gallery = StoredValue::new(Gallery::default());
     let enlarge = Callback::new(move |source| {
-        enlarged.set_value(source);
+        gallery.set_value(doc.with_untracked(|d| d.gallery(scene, Slot::Preview, source)));
         viewing.set(true);
     });
 
@@ -63,9 +66,34 @@ pub(super) fn DraftPreview(
                 None => view! { <div class="preview-empty">"Nothing generated yet"</div> }.into_any(),
             }}
             <Show when=move || viewing.get()>
-                <ImageModal source=enlarged.get_value() alt=ALT open=viewing />
+                <ImageModal gallery=gallery.get_value() alt=ALT open=viewing />
             </Show>
         </div>
+    }
+}
+
+/// The result as a small picture in the scene list. Retried like the large one,
+/// without saying anything about it.
+#[component]
+pub(super) fn Thumb(url: String) -> impl IntoView {
+    let attempt = RwSignal::new(0_u32);
+    let on_error = move |_| {
+        if let Some(seconds) = WAITS.get(attempt.get_untracked() as usize) {
+            set_timeout(
+                move || {
+                    attempt.try_update(|n| *n += 1);
+                },
+                Duration::from_secs(*seconds),
+            );
+        }
+    };
+    view! {
+        <img
+            src=move || attempt_url(&url, attempt.get())
+            alt=""
+            draggable="false"
+            on:error=on_error
+        />
     }
 }
 

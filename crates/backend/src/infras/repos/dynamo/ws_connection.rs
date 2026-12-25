@@ -1,11 +1,14 @@
+use std::collections::HashMap;
+
 use aws_sdk_dynamodb::{types::AttributeValue, Client};
-use domain::ws::{ConnectionId, WsConnection};
+use domain::ws::{ConnectionId, WorkerConnection, WsConnection, WORKER_ROOM};
 use pkg::{auth::claims::Username, types::time::Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_dynamo::{from_item, to_item};
 
 use crate::application::ports::repository::{
     error::RepositoryError,
+    worker_room::WorkerRoomRepository,
     ws_connection::{WsConnectionError, WsConnectionRepository},
 };
 
@@ -84,6 +87,63 @@ impl WsConnectionRepository for DDBWsConnectionRepository {
                     expire_at: item.expire_at,
                 })
             })
+            .collect()
+    }
+}
+
+fn worker_connection(
+    item: &HashMap<String, AttributeValue>,
+) -> Result<WorkerConnection, WsConnectionError> {
+    let broken = |name: &str| RepositoryError::Serialize(format!("a connection without {name}"));
+    let id = item
+        .get("connection_id")
+        .and_then(|v| v.as_s().ok())
+        .ok_or_else(|| broken("connection_id"))?;
+    let expire_at = item
+        .get("expire_at")
+        .and_then(|v| v.as_n().ok())
+        .and_then(|n| n.parse().ok())
+        .ok_or_else(|| broken("expire_at"))?;
+    Ok(WorkerConnection {
+        connection_id: ConnectionId(id.clone()),
+        expire_at: Timestamp(expire_at),
+    })
+}
+
+/// `username` holds `WORKER_ROOM`, so it must be read as text, not as a `Username`.
+impl WorkerRoomRepository for DDBWsConnectionRepository {
+    async fn join(&self, connection: &WorkerConnection) -> Result<(), WsConnectionError> {
+        let expire_at = connection.expire_at.0.to_string();
+        self.client
+            .put_item()
+            .table_name(&self.table)
+            .item(
+                "connection_id",
+                AttributeValue::S(connection.connection_id.0.clone()),
+            )
+            .item("username", AttributeValue::S(WORKER_ROOM.into()))
+            .item("expire_at", AttributeValue::N(expire_at))
+            .send()
+            .await
+            .map_err(|e| RepositoryError::Disconnected(format!("{e:?}")))?;
+        Ok(())
+    }
+
+    async fn members(&self) -> Result<Vec<WorkerConnection>, WsConnectionError> {
+        let out = self
+            .client
+            .query()
+            .table_name(&self.table)
+            .index_name(USERNAME_INDEX)
+            .key_condition_expression("username = :username")
+            .expression_attribute_values(":username", AttributeValue::S(WORKER_ROOM.into()))
+            .send()
+            .await
+            .map_err(|e| RepositoryError::Disconnected(format!("{e:?}")))?;
+        out.items
+            .unwrap_or_default()
+            .iter()
+            .map(worker_connection)
             .collect()
     }
 }

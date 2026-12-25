@@ -323,6 +323,11 @@ body {
   font-size: 13px;
 }
 
+.step-preset[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .panel-title {
   margin: 0;
   font-size: 15px;
@@ -473,50 +478,6 @@ body {
   gap: 14px;
 }
 
-/* minimized scenes: a grid of their results, four to a row */
-.tpl-inference-list.compact {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  align-items: start;
-}
-
-.tpl-inference-list.compact .inference-head > :last-child,
-.tpl-inference-list.compact .scene-columns > :not(.draft-preview):not(.scene-image),
-.tpl-inference-list.compact .add-below {
-  display: none;
-}
-
-.tpl-inference-list.compact .scene-columns,
-.tpl-inference-list.compact .scene-columns.with-image,
-.tpl-inference-list.compact .scene-columns.with-preview {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.tpl-inference-list.compact .scene-image {
-  width: auto;
-}
-
-.tpl-inference-list.compact .draft-preview .field-label {
-  display: none;
-}
-
-.tpl-inference-list.compact .preview-result,
-.tpl-inference-list.compact .preview-open {
-  width: 100%;
-}
-
-.tpl-inference-list.compact .preview-open img {
-  width: 100%;
-  max-height: none;
-}
-
-/* too narrow for three */
-@media (max-width: 720px) {
-  .tpl-inference-list.compact {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
 .inference-row {
   display: flex;
   flex-direction: column;
@@ -566,10 +527,17 @@ body {
   min-height: 52px;
 }
 
-/* the latest result of a scene */
+/* the latest result of a scene. Waiting, empty and loaded are the same height,
+   so nothing moves as the image arrives */
+.preview-result,
+.preview-empty {
+  height: 420px;
+}
+
 .preview-result {
   display: flex;
   flex-direction: column;
+  justify-content: center;
   align-items: flex-start;
   gap: 4px;
 }
@@ -577,7 +545,6 @@ body {
 .preview-empty {
   display: grid;
   place-items: center;
-  min-height: 200px;
   padding: 8px;
   border: 1px dashed var(--border);
   border-radius: 10px;
@@ -595,6 +562,7 @@ body {
 }
 
 .preview-open img {
+  display: block;
   max-width: 100%;
   max-height: 420px;
   border: 1px solid var(--border);
@@ -618,6 +586,14 @@ body {
   overflow-y: auto;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.evaluated summary {
+  cursor: pointer;
+}
+
+.evaluated[open] summary {
+  margin-bottom: 6px;
 }
 
 .variable-row .cmd-main {
@@ -684,42 +660,12 @@ body {
   margin-bottom: 10px;
 }
 
-/* scene: prompts on the left, params on the right */
-.scene-columns {
-  display: grid;
-  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-  gap: 16px;
-  align-items: start;
-}
-
 .scene-column {
   display: flex;
   flex-direction: column;
   gap: 8px;
   min-width: 0;
 }
-
-/* image-to-video scenes get a thumbnail column of a fixed width */
-.scene-columns.with-image {
-  grid-template-columns: 160px minmax(0, 3fr) minmax(0, 2fr);
-}
-
-/* text-to-image scenes get a column for the latest result */
-.scene-columns.with-preview {
-  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr) 280px;
-}
-
-/* too narrow for three: the result goes under the other two */
-@media (max-width: 1000px) {
-  .scene-columns.with-preview {
-    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-  }
-}
-
-.scene-image {
-  width: 160px;
-}
-
 .scene-frame {
   display: flex;
   flex-direction: column;
@@ -987,14 +933,6 @@ body {
   align-items: center;
 }
 
-@media (max-width: 720px) {
-  .scene-columns,
-  .scene-columns.with-image,
-  .scene-columns.with-preview {
-    grid-template-columns: 1fr;
-  }
-}
-
 .scene-title {
   display: flex;
   align-items: center;
@@ -1095,6 +1033,20 @@ body {
   object-fit: contain;
 }
 
+.lightbox-nav {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--surface);
+  font-size: 13px;
+}
+
 .lightbox-close {
   position: absolute;
   top: 12px;
@@ -1149,6 +1101,74 @@ body {
   width: 100%;
   margin-top: 14px;
   accent-color: var(--accent);
+}
+
+.out-body {
+  display: flex;
+  gap: 12px;
+}
+
+.out-main {
+  flex: 1;
+  min-width: 0;
+}
+
+/* a set height beside the strip, so that it doesn't resize with each image */
+.out-body.with-strip .out-stage {
+  height: 75vh;
+}
+
+/* takes its height from the viewer: the strip is taken out of the flow, so that
+   a long list doesn't stretch it */
+.out-side {
+  position: relative;
+  flex: 0 0 108px;
+}
+
+.thumb-strip {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.thumb-strip.smooth {
+  scroll-behavior: smooth;
+}
+
+/* a square each, whatever the image's shape: it is cropped to fill */
+.thumb {
+  flex: 0 0 88px;
+  width: 88px;
+  height: 88px;
+  padding: 0;
+  border: 2px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  overflow: hidden;
+  cursor: pointer;
+  opacity: 0.7;
+}
+
+.thumb:hover {
+  opacity: 1;
+}
+
+.thumb.selected {
+  border-color: var(--accent);
+  opacity: 1;
+}
+
+.thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .out-caption .out-jump {
@@ -1685,4 +1705,510 @@ body {
 
 .bill-row .field-label {
   min-width: 12em;
+}
+
+/* ---------- storyboard workspace ---------- */
+
+/* `overflow: hidden` on the panel would stop the scene list from sticking */
+.template-panel {
+  overflow: visible;
+}
+
+.primary-btn {
+  padding: 8px 18px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.primary-btn:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.primary-btn:disabled {
+  border-color: var(--border);
+  background: var(--surface-2);
+  color: var(--text-mute);
+  cursor: not-allowed;
+}
+
+.tag.unsaved {
+  border-color: #f2a65a;
+  color: #f2a65a;
+}
+
+.tpl-tabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.tpl-tab {
+  padding: 8px 16px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tpl-tab[aria-pressed="true"] {
+  border-bottom-color: var(--tipe, var(--accent));
+  color: var(--text);
+}
+
+.preset-text {
+  min-height: 320px;
+}
+
+.tab-alert {
+  display: inline-block;
+  min-width: 16px;
+  margin-left: 6px;
+  border-radius: 8px;
+  background: var(--danger-border);
+  color: var(--danger-text);
+  font-size: 11px;
+}
+
+.setup-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px;
+  margin: 0;
+  color: var(--danger-text);
+  font-size: 13px;
+}
+
+.card {
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.setup-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+.button-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.button-row .ghost-btn[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+/* the scene list on the left, the open scene beside it */
+.workspace {
+  display: grid;
+  grid-template-columns: 300px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+/* stays in view below the page's bar while a long scene is scrolled */
+.workspace-side {
+  position: sticky;
+  top: 72px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: calc(100vh - 88px);
+  overflow-y: auto;
+}
+
+.scene-list {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  min-height: 240px;
+  overflow-y: auto;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.scene-list li {
+  flex: none;
+}
+
+.scene-list li.dragging {
+  opacity: 0.5;
+}
+
+.scene-item {
+  position: relative;
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  padding: 0;
+  border: 2px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.scene-item:hover {
+  border-color: var(--accent);
+}
+
+.scene-item.in-range {
+  border-color: var(--tipe, var(--accent));
+  border-style: dashed;
+}
+
+.scene-item[aria-current="true"] {
+  border-color: var(--tipe, var(--accent));
+  border-style: solid;
+  box-shadow: 0 0 0 2px var(--tipe, var(--accent));
+}
+
+/* the image takes the whole width, at its own shape */
+.scene-thumb {
+  display: grid;
+  place-items: center;
+  min-height: 140px;
+  background: var(--bg);
+}
+
+.scene-thumb img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.scene-number,
+.scene-status {
+  position: absolute;
+  top: 6px;
+  z-index: 1;
+  padding: 1px 8px;
+  border-radius: 6px;
+  background: rgba(11, 13, 18, 0.8);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.scene-number {
+  left: 6px;
+}
+
+.scene-status {
+  right: 6px;
+}
+
+.scene-status[data-state="ok"] {
+  color: #86e3a5;
+}
+
+.scene-status[data-state="bad"] {
+  color: var(--danger-text);
+}
+
+/* the prompt, over the image while the scene is pointed at or focused */
+.scene-prompt {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 20%;
+  overflow: hidden;
+  padding: 6px 10px;
+  background: rgba(11, 13, 18, 0.88);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.scene-item:hover .scene-prompt,
+.scene-item:focus-visible .scene-prompt {
+  opacity: 1;
+}
+
+/* a plain heading inside the batch box */
+.batch-panel summary {
+  margin: 0;
+  cursor: pointer;
+}
+
+.batch-panel details[open] summary {
+  margin-bottom: 10px;
+}
+
+.batch-panel .queue-range {
+  flex-wrap: wrap;
+}
+
+.batch-panel .queue-range .range-slider {
+  flex-basis: 100%;
+}
+
+.batch-panel .queue-range .primary-btn {
+  flex: 1;
+  padding: 11px 18px;
+}
+
+.batch-panel .tpl-select {
+  max-width: none;
+}
+
+/* one scene is open; the rest stay mounted, out of sight */
+.tpl-inference-list:not(.compact) > .inference-row:not(.selected) {
+  display: none;
+}
+
+.tpl-inference-list:not(.compact) .drag-handle,
+.tpl-inference-list:not(.compact) .grid-only {
+  display: none;
+}
+
+.scene-actions {
+  flex-wrap: wrap;
+}
+
+.delete-scene {
+  margin-left: 12px;
+}
+
+.delete-scene:hover {
+  border-color: var(--danger-text);
+  color: var(--danger-text);
+}
+
+/* the open scene: prompts on the left, result and settings on the right */
+.scene-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(280px, 2fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.generate-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+/* the width of the preview above it, with how it went underneath */
+.generate-bar .primary-btn {
+  flex: 1;
+  padding: 14px 18px;
+  font-size: 15px;
+}
+
+.generate-bar p {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.key-hint {
+  font-size: 11px;
+}
+
+.editor-side .preview-result {
+  align-items: center;
+}
+
+/* the gallery: every scene's result, side by side */
+.tpl-inference-list.compact {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  align-items: start;
+}
+
+.compact .scene-actions,
+.compact .editor-prompt,
+.compact .editor-side > :not(.draft-preview):not(.scene-image),
+.compact .draft-preview .field-label {
+  display: none;
+}
+
+.compact .scene-editor {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.compact .scene-image {
+  width: auto;
+}
+
+.compact .preview-result,
+.compact .preview-empty {
+  height: 300px;
+}
+
+.compact .preview-result,
+.compact .preview-open {
+  width: 100%;
+}
+
+.compact .preview-open,
+.compact .preview-open img {
+  width: 100%;
+  height: 100%;
+}
+
+@media (max-width: 1100px) {
+  .scene-editor {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 800px) {
+  .workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .workspace-side {
+    position: static;
+    max-height: none;
+  }
+
+  .scene-list {
+    max-height: 40vh;
+    flex: none;
+  }
+}
+
+.preset-panel .muted {
+  margin: 0 0 10px;
+  font-size: 13px;
+}
+
+/* ---------- ollama ---------- */
+
+.ollama-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* what is asked on the left, the answer on the right */
+.ollama-split {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
+  align-items: start;
+}
+
+.ollama-col {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.ollama-col p {
+  margin: 0;
+}
+
+@media (max-width: 800px) {
+  .ollama-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.ollama-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* one image, centred, and never shown larger than the box */
+.dropzone.ollama-drop {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 360px;
+}
+
+.dropzone.ollama-drop img {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
+}
+
+/* as wide as the column, giving up room to Stop while it shows */
+.ollama-send .primary-btn {
+  flex: 1;
+}
+
+/* the same height with or without the button, so the answer doesn't move */
+.ollama-output-head {
+  justify-content: space-between;
+  min-height: 36px;
+}
+
+.ollama-recipes {
+  flex-wrap: wrap;
+}
+
+.ollama-recipe-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.ollama-recipe-card .auth-error {
+  margin: 0;
+}
+
+.ollama-recipes .panel-input {
+  flex: 1 1 200px;
+  width: auto;
+}
+
+.ollama-form .field > p {
+  margin: 0;
+}
+
+.ollama-flag {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.ollama-answer {
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }

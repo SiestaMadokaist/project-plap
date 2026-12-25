@@ -104,7 +104,8 @@ build:
 # Each function ships its own dotenv at the zip root, loaded via ENV_PATH (see lambda.tf).
 # api needs the auth/storage vars in envs/.env.api, ws runs on envs/.env.ws, cron on envs/.env.production,
 # reaper on envs/.env.reaper.
-package: build ec2-package
+# api-sanity first: a wrong api env stops every route that packages (deploy, plan), not only api-deploy
+package: api-sanity build ec2-package
 	mkdir -p $(DIST_DIR)
 	@for fn in $(FUNCTIONS); do \
 		case $$fn in api) env=$(ENV_DIR)/.env.api ;; ws) env=$(ENV_DIR)/.env.ws ;; reaper) env=$(ENV_DIR)/.env.reaper ;; *) env=$(ENV_DIR)/.env.production ;; esac; \
@@ -198,7 +199,7 @@ reaper-package: reaper-build
 	zip -j $(DIST_DIR)/reaper.zip target/lambda/reaper/bootstrap $(ENV_DIR)/.env.reaper
 
 # no -auto-approve: it changes IAM and a table, so read the plan first. The slot rows are made
-# by hand afterwards (planning/worker-split.md, step 2).
+# by hand afterwards (todos/feats/workers-are-slots.md, step 2).
 reaper-deploy: reaper-package
 	cd terraform && terraform apply $(TF_VARS) \
 		-target=aws_dynamodb_table.workers \

@@ -16,12 +16,6 @@ http:
     type: bearer
     token: "{{token}}"
 
-runtime:
-  variables:
-    - name: token
-      value: |
-        eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJ1c2VybmFtZSI6ImZyb250ZW5kLXJlZCIsInN1YiI6IjB4YWMxN2MxM2U1ZmZiNmE3NDQzNjFhNWUxNzRhZjVhZTFhODMzM2ZkYiIsImlhdCI6MTc5NjQ4MzM0NiwiZXhwIjoxNzk2NTY5NzQ2fQ.AAUZBPJXfrLfxZqPNLUw0IYw17I8Vfkrg5xA37Uvvc8
-
 settings:
   encodeUrl: true
   timeout: 0
