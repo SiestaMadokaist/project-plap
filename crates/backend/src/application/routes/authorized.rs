@@ -56,6 +56,13 @@ pub enum AuthorizedRoute {
     WorkerReset,
     #[serde(rename = "/hq/workers/list")]
     WorkerList,
+    /// saved models, of any vendor: add is POST, list GET, delete DELETE (with a JSON body).
+    #[serde(rename = "/hq/models/saved/add")]
+    SavedModelAdd,
+    #[serde(rename = "/hq/models/saved/list")]
+    SavedModelList,
+    #[serde(rename = "/hq/models/saved/delete")]
+    SavedModelDelete,
     /// the caller's Ollama recipes
     #[serde(rename = "/hq/ollama/recipes")]
     RecipeList,

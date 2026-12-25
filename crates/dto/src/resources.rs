@@ -10,6 +10,7 @@ pub mod presets;
 pub mod reaper;
 pub mod recipes;
 pub mod refiner;
+pub mod saved_models;
 pub mod templates;
 pub mod translations;
 pub mod uploads;

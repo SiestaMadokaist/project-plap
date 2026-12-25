@@ -6,6 +6,7 @@ pub mod hot_reload;
 pub mod preset;
 pub mod prompt_history;
 pub mod recipe;
+pub mod saved_model;
 pub mod story;
 pub mod translation;
 pub mod user;

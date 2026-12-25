@@ -5,9 +5,15 @@ use std::path::PathBuf;
 use crate::infras::http_error::reqwest_error;
 
 use crate::application::ports::clients::{
-    inference_model_provider::InferenceModelProvider, model_resolver::ModelResolver,
+    inference_model_provider::InferenceModelProvider, model_catalog::ModelCatalog,
+    model_resolver::ModelResolver,
 };
-use domain::{commands::transfer::ResolvedModel, errors::DomainError, storage::StoragePrefix};
+use domain::{
+    commands::transfer::ResolvedModel,
+    errors::DomainError,
+    saved_model::{SavedModel, SavedModelId},
+    storage::StoragePrefix,
+};
 use pkg::{
     civitai::{self, dto::model_version::ModelVersionDTO, typing},
     id::InferenceModelId,
@@ -47,6 +53,32 @@ fn served_file(detail: &serde_json::Value) -> Option<ServedFile> {
     })
 }
 
+/// The entry to save for `version`, from civitai's answer about it. The name keeps civitai's own
+/// spelling: it is only shown.
+fn saved_model(
+    version: &InferenceModelId,
+    detail: serde_json::Value,
+) -> Result<SavedModel, DomainError> {
+    let missing = |what: &str| DomainError::ApiError(format!("civitai names no {what} for it"));
+    let file = served_file(&detail).ok_or_else(|| missing("file"))?;
+    let model = detail["model"]["name"]
+        .as_str()
+        .ok_or_else(|| missing("model"))?;
+    let name = match detail["name"].as_str() {
+        Some(version_name) => format!("{model} - {version_name}"),
+        None => model.to_string(),
+    };
+    let base_model = detail["baseModel"].as_str().unwrap_or_default().to_string();
+    let dto: ModelVersionDTO = serde_json::from_value(detail)?;
+    Ok(SavedModel {
+        id: SavedModelId::Civitai { version: *version },
+        name,
+        base_model,
+        folder: dto.category(),
+        size: file.size,
+    })
+}
+
 #[derive(Debug)]
 pub struct CivitaiAPI {
     host: URL,
@@ -61,6 +93,24 @@ impl CivitaiAPI {
             client,
             workdir,
         }
+    }
+
+    /// civitai's answer about one version, as it sent it: the files are not in `ModelVersionDTO`
+    async fn version_detail(
+        &self,
+        version: &InferenceModelId,
+    ) -> Result<serde_json::Value, DomainError> {
+        let url = self
+            .host
+            .e("/api/v1/model-versions/")
+            .e(&version.to_string());
+        let response = self
+            .client
+            .get(url.to_string())
+            .send()
+            .await
+            .map_err(reqwest_error)?;
+        found(response)?.json().await.map_err(reqwest_error)
     }
 
     async fn send(&self, b: reqwest::RequestBuilder) -> anyhow::Result<reqwest::Response> {
@@ -119,20 +169,15 @@ impl InferenceModelProvider for CivitaiAPI {
     }
 }
 
+impl ModelCatalog for CivitaiAPI {
+    async fn describe(&self, version: &InferenceModelId) -> Result<SavedModel, DomainError> {
+        saved_model(version, self.version_detail(version).await?)
+    }
+}
+
 impl ModelResolver for CivitaiAPI {
     async fn resolve(&self, version: &InferenceModelId) -> Result<ResolvedModel, DomainError> {
-        let url = self
-            .host
-            .e("/api/v1/model-versions/")
-            .e(&version.to_string());
-        let response = self
-            .client
-            .get(url.to_string())
-            .send()
-            .await
-            .map_err(reqwest_error)?;
-        let detail: serde_json::Value = found(response)?.json().await.map_err(reqwest_error)?;
-        // the files are not in `ModelVersionDTO`
+        let detail = self.version_detail(version).await?;
         let file = served_file(&detail)
             .ok_or_else(|| DomainError::ApiError("civitai names no file for it".into()))?;
         let dto: ModelVersionDTO = serde_json::from_value(detail)?;
@@ -169,5 +214,44 @@ impl ModelResolver for CivitaiAPI {
             sha256: file.sha256,
             size: file.size,
         })
+    }
+}
+
+#[cfg(test)]
+mod saved_model_tests {
+    use super::*;
+
+    fn sample(name: &str) -> serde_json::Value {
+        let path = format!(
+            "{}/../../samples/inputs/jsons/infras/civitai/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_version_is_saved_under_both_names_with_what_civitai_says_of_it() {
+        let detail = sample("resp.version.lora.json");
+        let model = saved_model(&InferenceModelId(2116314), detail.clone()).unwrap();
+        assert_eq!(model.id.sort_key(), "civitai#2116314");
+        let expected = format!(
+            "{} - {}",
+            detail["model"]["name"].as_str().unwrap(),
+            detail["name"].as_str().unwrap()
+        );
+        assert_eq!(model.name, expected);
+        assert_eq!(model.base_model, detail["baseModel"].as_str().unwrap());
+        assert!(matches!(model.folder, typing::ModelCategory::Loras));
+        assert!(model.size.unwrap() > 0);
+    }
+
+    #[test]
+    fn a_version_with_no_file_is_not_saved() {
+        let mut detail = sample("resp.version.checkpoint.json");
+        detail["files"] = serde_json::json!([]);
+        assert!(matches!(
+            saved_model(&InferenceModelId(1), detail),
+            Err(DomainError::ApiError(_))
+        ));
     }
 }

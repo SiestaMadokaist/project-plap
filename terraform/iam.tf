@@ -87,6 +87,13 @@ resource "aws_iam_role_policy" "api" {
         ]
       },
       {
+        # DDBSavedModelRepository: list Queries one user; add and delete write one row.
+        Sid      = "SavedModelsReadWrite"
+        Effect   = "Allow"
+        Action   = ["dynamodb:Query", "dynamodb:PutItem", "dynamodb:DeleteItem"]
+        Resource = ["arn:aws:dynamodb:${var.region}:${local.account_id}:table/${var.stage}-saved_models"]
+      },
+      {
         # GetListModel::run -> storage.ls() on the model bucket (list.rs).
         Sid      = "ModelBucketList"
         Effect   = "Allow"

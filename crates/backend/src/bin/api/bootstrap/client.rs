@@ -8,9 +8,10 @@ use backend::{
         ports::clients::{
             container::{
                 HasAttributionSigner, HasAuthValidator, HasCompute, HasCostClient, HasDash,
-                HasDashBootstrap, HasDiffusion, HasGpuPreset, HasModelResolver, HasModelStorage,
-                HasNotification, HasOutputStorage, HasPush, HasRateClient, HasRefiner,
-                HasRemoteShell, HasSshKeys, HasWorkerTokenIssuer, HasWorkerTokenValidator,
+                HasDashBootstrap, HasDiffusion, HasGpuPreset, HasModelCatalog, HasModelResolver,
+                HasModelStorage, HasNotification, HasOutputStorage, HasPush, HasRateClient,
+                HasRefiner, HasRemoteShell, HasSshKeys, HasWorkerTokenIssuer,
+                HasWorkerTokenValidator,
             },
             diffusions::DiffusionClient,
         },
@@ -235,6 +236,13 @@ fn civitai_api(env: &ApiEnv) -> CivitaiAPI {
         host.unwrap_or_else(|| URL(String::new())),
         StoragePrefix(String::new()),
     )
+}
+
+impl<A: ClientCtx> HasModelCatalog for ApiClients<'_, A> {
+    type Catalog = CivitaiAPI;
+    fn model_catalog(&self) -> &Self::Catalog {
+        &self.statics.civitai
+    }
 }
 
 impl<A: ClientCtx> HasModelResolver for ApiClients<'_, A> {

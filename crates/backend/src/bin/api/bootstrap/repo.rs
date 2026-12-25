@@ -3,16 +3,16 @@ use std::sync::Arc;
 use aws_config::SdkConfig;
 use backend::{
     application::ports::repository::container::{
-        HasAgentCommand, HasBillingCache, HasHotReload, HasPreset, HasRecipe, HasStoryTemplate,
-        HasUser, HasWorker, HasWorkerRoom, HasWsConnection,
+        HasAgentCommand, HasBillingCache, HasHotReload, HasPreset, HasRecipe, HasSavedModel,
+        HasStoryTemplate, HasUser, HasWorker, HasWorkerRoom, HasWsConnection,
     },
     constant::ddb::DDBTable,
     infras::{
         repos::{
             dynamo::{
                 agent_command::DDBAgentCommandRepository, hotreload::DDBHotReloadRepository,
-                user::DDBUserRepository, worker::DDBWorkerRepository,
-                ws_connection::DDBWsConnectionRepository,
+                saved_model::DDBSavedModelRepository, user::DDBUserRepository,
+                worker::DDBWorkerRepository, ws_connection::DDBWsConnectionRepository,
             },
             multi::{
                 billing::S3BillingCache, preset::S3PresetRepository, recipe::S3RecipeRepository,
@@ -35,6 +35,7 @@ pub struct ApiRepos {
     story: S3StoryRepository,
     preset: S3PresetRepository,
     recipe: S3RecipeRepository,
+    saved_model: DDBSavedModelRepository,
     billing: S3BillingCache,
     ws_connection: DDBWsConnectionRepository,
 }
@@ -79,6 +80,10 @@ impl ApiRepos {
                 1024 * 1024,
                 None,
             )),
+            saved_model: DDBSavedModelRepository::new(
+                client.clone(),
+                DDBTable::SavedModels.table_name(stage),
+            ),
             // its own bucket and folder, in the region Cost Explorer is in
             billing: S3BillingCache::new(S3Storage::new(
                 config.clone(),
@@ -154,6 +159,13 @@ impl HasRecipe for ApiRepos {
     type Recipe = S3RecipeRepository;
     fn recipe(&self) -> &Self::Recipe {
         &self.recipe
+    }
+}
+
+impl HasSavedModel for ApiRepos {
+    type SavedModel = DDBSavedModelRepository;
+    fn saved_model(&self) -> &Self::SavedModel {
+        &self.saved_model
     }
 }
 

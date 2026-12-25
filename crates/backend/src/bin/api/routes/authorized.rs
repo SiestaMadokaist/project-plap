@@ -1,6 +1,10 @@
 use std::time::Duration;
 
-use axum::{extract::State, routing::post, Router};
+use axum::{
+    extract::State,
+    routing::{delete, get, post},
+    Router,
+};
 use backend::application::{
     ports::usecase::UsecaseAPI,
     routes::authorized::AuthorizedRoute,
@@ -13,7 +17,10 @@ use backend::application::{
                 list_command::ListCommand, queue::QueueInferenceSvc,
             },
             compute::{control::InstanceControlSvc, list::InstanceListSvc, spawn::SpawnSvc},
-            models::{list::GetListSvc, preview::PreviewSvc},
+            models::{
+                list::GetListSvc, preview::PreviewSvc, saved_add::AddSavedModelSvc,
+                saved_delete::DeleteSavedModelSvc, saved_list::ListSavedModelsSvc,
+            },
             uploads::{
                 dates::ListUploadDatesSvc, list::ListUploadsSvc, presign::PresignUploadSvc,
                 presign_attributed::PresignAttributedSvc, presign_worker::PresignWorkerSvc,
@@ -102,6 +109,9 @@ pub fn router() -> Router<AppState> {
         .route(&R::RecipeRead.to_string(), post(recipe_read))
         .route(&R::RecipeWrite.to_string(), post(recipe_write))
         .route(&R::RecipeDelete.to_string(), post(recipe_delete))
+        .route(&R::SavedModelAdd.to_string(), post(saved_model_add))
+        .route(&R::SavedModelList.to_string(), get(saved_model_list))
+        .route(&R::SavedModelDelete.to_string(), delete(saved_model_delete))
         .route(&R::HQUploadPresign.to_string(), post(upload_presign))
         .route(&R::HQWorkerToken.to_string(), post(worker_token))
         .route(&R::HQUploadList.to_string(), post(upload_list))
@@ -373,6 +383,35 @@ async fn recipe_write(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Pa
 async fn recipe_delete(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
     reply(
         RecipeDeleteSvc::new(app.repos.as_ref(), &ctx, p.try_into()?)
+            .exec()
+            .await,
+    )
+}
+
+async fn saved_model_add(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(
+        AddSavedModelSvc::new(app.repos.as_ref(), &clients, &ctx, p.try_into()?)
+            .exec()
+            .await,
+    )
+}
+
+async fn saved_model_list(State(app): State<AppState>, Ctx(ctx): Ctx) -> Reply {
+    reply(
+        ListSavedModelsSvc::new(app.repos.as_ref(), &ctx)
+            .exec()
+            .await,
+    )
+}
+
+async fn saved_model_delete(
+    State(app): State<AppState>,
+    Ctx(ctx): Ctx,
+    Payload(p): Payload,
+) -> Reply {
+    reply(
+        DeleteSavedModelSvc::new(app.repos.as_ref(), &ctx, p.try_into()?)
             .exec()
             .await,
     )

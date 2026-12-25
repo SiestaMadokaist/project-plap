@@ -6,6 +6,8 @@ use pkg::{displayable, enums::stage::Stage};
 pub enum DDBTable {
     #[serde(rename = "agent_commands")]
     AgentCommands,
+    #[serde(rename = "saved_models")]
+    SavedModels,
     #[serde(rename = "hot_reloads")]
     HotReloads,
     #[serde(rename = "translations")]

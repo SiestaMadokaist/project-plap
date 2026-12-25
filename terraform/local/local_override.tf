@@ -33,3 +33,9 @@ resource "aws_dynamodb_table" "ws_connections" {
     ignore_changes = [tags, tags_all, global_secondary_index]
   }
 }
+
+resource "aws_dynamodb_table" "saved_models" {
+  lifecycle {
+    ignore_changes = [tags, tags_all]
+  }
+}

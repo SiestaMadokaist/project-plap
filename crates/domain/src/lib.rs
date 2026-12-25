@@ -5,6 +5,7 @@ pub mod errors;
 pub mod hot_reload;
 pub mod prompts;
 pub mod recipe;
+pub mod saved_model;
 pub mod storage;
 pub mod storyboard;
 pub mod translation;
