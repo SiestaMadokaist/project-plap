@@ -102,8 +102,8 @@ pub trait HasNotification {
     type Notification: NotificationClient;
     fn notification(&self) -> Self::Notification;
 }
-// Doesn't fit impl_has!: no associated type, returns a trait object instead
-// (see the "runtime-chosen A1111 vs ComfyUI" discussion).
+// Doesn't fit impl_has!: no associated type, returns a trait object instead, as which server
+// runs a workflow is chosen at run time.
 pub trait HasDiffusion {
     /// the server that runs the workflows of `kind`: each kind may have a server of its own
     fn diffusion(&self, kind: WorkflowKind) -> Box<dyn DiffusionClient>;
