@@ -12,18 +12,17 @@ use backend::application::{
                 call::CallInferenceSvc, cp_model::CPModelSvc, delete_command::DeleteCommand,
                 list_command::ListCommand, queue::QueueInferenceSvc,
             },
-            compute::{
-                control::InstanceControlSvc, dash_init::InitDashSvc, dash_renew::RenewDashSvc,
-                list::InstanceListSvc, spawn::SpawnSvc, ssh_init::InitSshSvc,
-                ssh_renew::RenewSshSvc, ssh_reset::ResetSshSvc,
-            },
+            compute::{control::InstanceControlSvc, list::InstanceListSvc, spawn::SpawnSvc},
             models::{list::GetListSvc, preview::PreviewSvc},
             uploads::{
                 dates::ListUploadDatesSvc, list::ListUploadsSvc, presign::PresignUploadSvc,
                 presign_attributed::PresignAttributedSvc, presign_worker::PresignWorkerSvc,
             },
             users::models::UserModelsSvc,
-            workers::mint_token::MintWorkerTokenSvc,
+            workers::{
+                init::InitWorkerSvc, list::ListWorkerSvc, mint_token::MintWorkerTokenSvc,
+                renew::RenewWorkerSvc, reset::ResetWorkerSvc,
+            },
             workflows::{expand::WorkflowExpandSvc, list::WorkflowListSvc, meta::WorkflowMetaSvc},
         },
         preset::{
@@ -84,11 +83,10 @@ pub fn router() -> Router<AppState> {
         .route(&R::ComputeList.to_string(), post(compute_list))
         .route(&R::ComputeSpawn.to_string(), post(compute_spawn))
         .route(&R::ComputeControl.to_string(), post(compute_control))
-        .route(&R::ComputeDashInit.to_string(), post(compute_dash_init))
-        .route(&R::ComputeSshInit.to_string(), post(compute_ssh_init))
-        .route(&R::ComputeDashRenew.to_string(), post(compute_dash_renew))
-        .route(&R::ComputeSshRenew.to_string(), post(compute_ssh_renew))
-        .route(&R::ComputeSshReset.to_string(), post(compute_ssh_reset))
+        .route(&R::WorkerInit.to_string(), post(worker_init))
+        .route(&R::WorkerRenew.to_string(), post(worker_renew))
+        .route(&R::WorkerReset.to_string(), post(worker_reset))
+        .route(&R::WorkerList.to_string(), post(worker_list))
         .route(&R::CommandList.to_string(), post(command_list))
         .route(&R::CommandDelete.to_string(), post(command_delete))
         .route(&R::TemplateList.to_string(), post(template_list))
@@ -480,14 +478,10 @@ async fn worker_token(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Pa
     )
 }
 
-async fn compute_dash_init(
-    State(app): State<AppState>,
-    Ctx(ctx): Ctx,
-    Payload(p): Payload,
-) -> Reply {
+async fn worker_init(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
     let clients = app.clients.start(&ctx);
     reply(
-        InitDashSvc::new(
+        InitWorkerSvc::new(
             app.repos.as_ref(),
             &clients,
             &ctx,
@@ -499,14 +493,10 @@ async fn compute_dash_init(
     )
 }
 
-async fn compute_ssh_init(
-    State(app): State<AppState>,
-    Ctx(ctx): Ctx,
-    Payload(p): Payload,
-) -> Reply {
+async fn worker_renew(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
     let clients = app.clients.start(&ctx);
     reply(
-        InitSshSvc::new(
+        RenewWorkerSvc::new(
             app.repos.as_ref(),
             &clients,
             &ctx,
@@ -518,54 +508,16 @@ async fn compute_ssh_init(
     )
 }
 
-async fn compute_dash_renew(
-    State(app): State<AppState>,
-    Ctx(ctx): Ctx,
-    Payload(p): Payload,
-) -> Reply {
-    let clients = app.clients.start(&ctx);
+async fn worker_reset(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
     reply(
-        RenewDashSvc::new(
-            app.repos.as_ref(),
-            &clients,
-            &ctx,
-            p.try_into()?,
-            Timestamp::now(),
-        )
-        .exec()
-        .await,
-    )
-}
-
-async fn compute_ssh_renew(
-    State(app): State<AppState>,
-    Ctx(ctx): Ctx,
-    Payload(p): Payload,
-) -> Reply {
-    let clients = app.clients.start(&ctx);
-    reply(
-        RenewSshSvc::new(
-            app.repos.as_ref(),
-            &clients,
-            &ctx,
-            p.try_into()?,
-            Timestamp::now(),
-        )
-        .exec()
-        .await,
-    )
-}
-
-async fn compute_ssh_reset(
-    State(app): State<AppState>,
-    Ctx(ctx): Ctx,
-    Payload(p): Payload,
-) -> Reply {
-    reply(
-        ResetSshSvc::new(app.repos.as_ref(), &ctx, p.try_into()?, Timestamp::now())
+        ResetWorkerSvc::new(app.repos.as_ref(), &ctx, p.try_into()?, Timestamp::now())
             .exec()
             .await,
     )
+}
+
+async fn worker_list(State(app): State<AppState>, Ctx(ctx): Ctx) -> Reply {
+    reply(ListWorkerSvc::new(app.repos.as_ref(), &ctx).exec().await)
 }
 
 async fn upload_list(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {

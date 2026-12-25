@@ -74,11 +74,10 @@ resource "aws_dynamodb_table" "users" {
   }
 }
 
-# The workers: the slots our machines are spawned into, apart from the users. The rows are made
-# by hand, and how many there are is how many machines can run at once. DDBWorkerRepository
-# (infras/repos/dynamo/worker.rs): get / transition / touch_activity by `id`; claim and
-# list_by_platform read the `platform` index (a handful of rows, so ALL is cheap). A worker holds
-# no wallet: it comes in with the token it was spawned with (WorkerClaims.worker is this `id`).
+# The workers: the slots our machines run in, apart from the users. The rows are made by hand,
+# and how many there are of an engine is how many of it can run at once. DDBWorkerRepository
+# (infras/repos/dynamo/worker.rs) reads them all (a handful) and writes one by `id`. A worker holds
+# no wallet: it comes in with the token it was given (WorkerClaims.worker is this `id`).
 resource "aws_dynamodb_table" "workers" {
   name         = "${var.stage}-workers"
   billing_mode = "PAY_PER_REQUEST"
@@ -87,17 +86,6 @@ resource "aws_dynamodb_table" "workers" {
   attribute {
     name = "id"
     type = "S"
-  }
-
-  attribute {
-    name = "platform"
-    type = "S"
-  }
-
-  global_secondary_index {
-    name            = "platform"
-    hash_key        = "platform"
-    projection_type = "ALL"
   }
 
   tags = {

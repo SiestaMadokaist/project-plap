@@ -24,4 +24,4 @@ settings:
   forwardAuthorizationHeader: true
 
 docs: |-
-  Owner only. Not routed yet: it answers 404. `{}` frees every held slot. No machine is stopped.
+  Owner only. `{}` frees every held slot. No machine is stopped.

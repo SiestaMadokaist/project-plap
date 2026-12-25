@@ -50,6 +50,10 @@ mod tests {
 
     use super::*;
     use crate::worker::{Platform, WorkerStatus};
+    use crate::{
+        commands::ssh::SshProvider,
+        worker::{Engine, DASH_VENDOR},
+    };
 
     const NOW: Timestamp = Timestamp(100_000);
 
@@ -65,7 +69,12 @@ mod tests {
     fn slot(platform: Platform, status: WorkerStatus, generation: u64) -> Worker {
         Worker {
             id: WorkerId("dash1".into()),
-            platform,
+            engine: match platform {
+                Platform::Local => Engine::Local,
+                Platform::Ec2 => Engine::Ec2,
+                Platform::Dash | Platform::Ssh => Engine::Rtx4090,
+            },
+            vendor: (platform == Platform::Dash).then(|| SshProvider(DASH_VENDOR.into())),
             status,
             generation: Generation(generation),
             status_since: NOW,

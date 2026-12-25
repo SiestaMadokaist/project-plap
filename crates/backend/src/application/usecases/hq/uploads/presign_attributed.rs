@@ -122,7 +122,7 @@ impl<R: PresignAttributedRepos, C: PresignAttributedClients> UsecaseAPI<PresignU
 mod tests {
     use domain::{
         storage::StoragePrefix,
-        worker::{Platform, WorkerStatus},
+        worker::{Engine, WorkerStatus},
     };
     use pkg::{
         auth::claims::{AuthClaims, Username, WorkerClaims, WorkerId},
@@ -233,7 +233,8 @@ mod tests {
             .returning(move |id| {
                 Ok(Worker {
                     id: id.clone(),
-                    platform: Platform::Dash,
+                    engine: Engine::Rtx4090,
+                    vendor: None,
                     status: WorkerStatus::Active,
                     generation: Generation(1),
                     status_since: Timestamp(1),

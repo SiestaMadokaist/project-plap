@@ -31,4 +31,4 @@ settings:
   forwardAuthorizationHeader: true
 
 docs: |-
-  Owner only. Not routed yet: it answers 404. For a vendor with no API. The key kept for `vendor` is used. A `host_key` may be added under `ssh`.
+  Owner only. For a vendor with no API. The key kept for `vendor` is used. A `host_key` may be added under `ssh`.

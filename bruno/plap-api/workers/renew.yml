@@ -24,4 +24,4 @@ settings:
   forwardAuthorizationHeader: true
 
 docs: |-
-  Owner only. Not routed yet: it answers 404. A new full lifetime. `worker` is a held slot, as `list` shows it. A vendor other than dash needs `ssh`, as in init.
+  Owner only. A new full lifetime. `worker` is a held slot, as `list` shows it. A vendor other than dash needs `ssh`, as in init.

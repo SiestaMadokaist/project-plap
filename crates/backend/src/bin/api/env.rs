@@ -62,7 +62,7 @@ pub struct ApiEnv {
     pub model_bucket: String,
     pub model_rootdir: StoragePrefix,
 
-    /// where the private keys for `/hq/compute/ssh/init` are, as `<WORKER_ROOTDIR>sshkey/<provider>`.
+    /// where the private keys for `/hq/workers/init` are, as `<WORKER_ROOTDIR>sshkey/<provider>`.
     /// The model bucket, but a root that is not under `MODEL_ROOTDIR`: no endpoint that reads or
     /// presigns a model path can reach it.
     pub worker_region: ComputeRegion,

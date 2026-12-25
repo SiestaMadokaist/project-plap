@@ -78,7 +78,7 @@ pub fn plan(
 ) -> ReapPlan {
     let mut plan = ReapPlan::default();
     // `Local` has no platform to list from, and is never touched by a run
-    let ours = |w: &&Worker| w.platform == platform && w.platform != Platform::Local;
+    let ours = |w: &&Worker| w.platform() == platform && w.platform() != Platform::Local;
     let slot_of = |m: &ActiveWorker| {
         let id = m.worker.as_ref()?;
         workers.iter().filter(ours).find(|w| &w.id == id)
@@ -137,6 +137,10 @@ pub fn plan(
 mod tests {
     use super::*;
     use crate::worker::{Worker, WorkerInstanceId};
+    use crate::{
+        commands::ssh::SshProvider,
+        worker::{Engine, DASH_VENDOR},
+    };
 
     const NOW: Timestamp = Timestamp(2_000_000);
     const GRACE: Second = Second(300);
@@ -145,7 +149,8 @@ mod tests {
     fn slot(id: &str, status: WorkerStatus, since_ago: i64) -> Worker {
         Worker {
             id: WorkerId(id.into()),
-            platform: Platform::Ec2,
+            engine: Engine::Ec2,
+            vendor: None,
             status,
             generation: Generation(7),
             status_since: Timestamp(NOW.0 - since_ago),
@@ -277,7 +282,8 @@ mod tests {
     #[test]
     fn a_machine_of_a_slot_of_another_platform_is_an_orphan_here() {
         let mut dash = slot("w1", WorkerStatus::Active, HOUR);
-        dash.platform = Platform::Dash;
+        dash.engine = Engine::Rtx4090;
+        dash.vendor = Some(SshProvider(DASH_VENDOR.into()));
         let p = run(&[dash], &[machine("i-1", Some("w1"))]);
         assert_eq!(p.orphans.len(), 1);
         assert!(p.heals.is_empty() && p.terminate.is_empty());
@@ -363,14 +369,15 @@ mod tests {
     #[test]
     fn a_slot_of_another_platform_is_not_healed() {
         let mut dash = slot("w1", WorkerStatus::Active, 2 * HOUR);
-        dash.platform = Platform::Dash;
+        dash.engine = Engine::Rtx4090;
+        dash.vendor = Some(SshProvider(DASH_VENDOR.into()));
         assert_eq!(run(&[dash], &[]), ReapPlan::default());
     }
 
     #[test]
     fn the_local_worker_is_never_healed_nor_ended() {
         let mut local = slot("pc", WorkerStatus::Active, 2 * HOUR);
-        local.platform = Platform::Local;
+        local.engine = Engine::Local;
         assert_eq!(run(&[local.clone()], &[]), ReapPlan::default());
         // even if some machine of a platform says it is the local one's
         let p = plan(

@@ -81,10 +81,11 @@ impl<R: MintWorkerTokenRepos, C: MintWorkerTokenClients> UsecaseAPI<MintWorkerTo
             ));
         }
         let worker = self.repos.worker().get(&self.payload.name).await?;
-        if worker.platform != Platform::Local {
+        if worker.platform() != Platform::Local {
             return Err(DomainError::NotAllowed(format!(
                 "a token is made by hand for a local slot only, {} is {}",
-                self.payload.name.0, worker.platform
+                self.payload.name.0,
+                worker.platform()
             )));
         }
         let token = self.clients.worker_token_issuer().issue(
@@ -119,6 +120,7 @@ mod tests {
             worker::{MockWorkerRepository, WorkerError},
         },
     };
+    use domain::worker::Engine;
 
     const NOW: TimestampMS = TimestampMS(1_795_996_800_000);
 
@@ -184,7 +186,13 @@ mod tests {
         repo.expect_get().returning(move |id| {
             Ok(Worker {
                 id: id.clone(),
-                platform,
+                engine: match platform {
+                    Platform::Local => Engine::Local,
+                    Platform::Ec2 => Engine::Ec2,
+                    _ => Engine::Rtx4090,
+                },
+                vendor: (platform == Platform::Dash)
+                    .then(|| domain::commands::ssh::SshProvider("dash".into())),
                 status: WorkerStatus::Terminated,
                 generation: Generation(7),
                 status_since: Timestamp(1),

@@ -75,16 +75,15 @@ resource "aws_iam_role_policy" "api" {
         ]
       },
       {
-        # DDBWorkerRepository (infras/repos/dynamo/worker.rs): `claim` Queries the `platform` index
+        # DDBWorkerRepository (infras/repos/dynamo/worker.rs): `claim` Scans the table
         # and UpdateItems the slot it takes; `transition` (a spawn confirming or giving up);
         # `get` and `touch_activity` in presign_attributed. The rows are made by hand, so no
         # PutItem and no DeleteItem.
         Sid    = "WorkersReadWrite"
         Effect = "Allow"
-        Action = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:UpdateItem"]
+        Action = ["dynamodb:GetItem", "dynamodb:Scan", "dynamodb:UpdateItem"]
         Resource = [
           "arn:aws:dynamodb:${var.region}:${local.account_id}:table/${var.stage}-workers",
-          "arn:aws:dynamodb:${var.region}:${local.account_id}:table/${var.stage}-workers/index/platform",
         ]
       },
       {
@@ -108,7 +107,7 @@ resource "aws_iam_role_policy" "api" {
       },
       {
         # S3SshKeys::key (infras/ssh_keys.rs) -> storage.read() of worker/sshkey/<provider>: the private
-        # keys InitSshSvc logs in to a rented machine with. WORKER_BUCKET is the model bucket, WORKER_ROOTDIR
+        # keys InitWorkerSvc logs in to a rented machine with. WORKER_BUCKET is the model bucket, WORKER_ROOTDIR
         # is `worker/` and NOT under comfyui/, so none of the grants above (nor the model endpoints that
         # read or presign a path under MODEL_ROOTDIR) reach it. Read only: the owner puts the keys there
         # with the aws cli, and the api never writes, lists or deletes one.
@@ -322,16 +321,14 @@ resource "aws_iam_role_policy" "reaper" {
     Version = "2012-10-17"
     Statement = [
       {
-        # DDBWorkerRepository (infras/repos/dynamo/worker.rs): list_by_platform is a Query on the
-        # `platform` index, and `transition` an UpdateItem (the reaper sets slots right). No
+        # DDBWorkerRepository (infras/repos/dynamo/worker.rs): `list` is a Scan, and `transition` an UpdateItem (the reaper sets slots right). No
         # claim, no touch: those are the api's. It reaches EC2 through plap-ec2 over HTTP, signed
         # as an `api` user, so it has no ec2:* here, and dash has no AWS at all.
         Sid    = "WorkersReadHeal"
         Effect = "Allow"
-        Action = ["dynamodb:Query", "dynamodb:UpdateItem"]
+        Action = ["dynamodb:Scan", "dynamodb:UpdateItem"]
         Resource = [
           "arn:aws:dynamodb:${var.region}:${local.account_id}:table/${var.stage}-workers",
-          "arn:aws:dynamodb:${var.region}:${local.account_id}:table/${var.stage}-workers/index/platform",
         ]
       },
     ]

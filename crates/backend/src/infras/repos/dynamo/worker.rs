@@ -6,7 +6,10 @@ use aws_sdk_dynamodb::{
     types::{AttributeValue, ReturnValue},
     Client,
 };
-use domain::worker::{Platform, Worker, WorkerId, WorkerInstanceId, WorkerStatus};
+use domain::{
+    commands::ssh::SshProvider,
+    worker::{Engine, Worker, WorkerId, WorkerInstanceId, WorkerStatus},
+};
 use pkg::types::{
     time::{Second, Timestamp},
     unit::Generation,
@@ -16,9 +19,6 @@ use crate::application::ports::repository::{
     error::RepositoryError,
     worker::{WorkerError, WorkerRepository},
 };
-
-/// GSI whose partition key is the `platform` attribute.
-const PLATFORM_INDEX: &str = "platform";
 
 type Item = HashMap<String, AttributeValue>;
 
@@ -63,27 +63,6 @@ fn at(item: &Item, name: &str) -> Result<Option<Timestamp>, WorkerError> {
     Ok(number(item, name)?.map(|ms| Timestamp(ms / 1_000)))
 }
 
-fn worker_of(item: &Item) -> Result<Worker, WorkerError> {
-    Ok(Worker {
-        id: WorkerId(text(item, "id")?),
-        platform: word(item, "platform")?,
-        status: word(item, "status")?,
-        // a slot made by hand with no generation starts at the default, 0
-        generation: Generation(number(item, "generation")?.unwrap_or(0) as u64),
-        status_since: Timestamp(required(item, "statusSince")? / 1_000),
-        spawned_at: Timestamp(required(item, "spawnedAt")? / 1_000),
-        attribution_ttl: secs(item, "attributionTtl")?,
-        maximum_lifetime: secs(item, "maximumLifetime")?,
-        inactivity_tolerance: secs(item, "inactivityTolerance")?,
-        last_activity: at(item, "lastActivity")?,
-        instance_id: match item.get("instanceId") {
-            None => None,
-            Some(AttributeValue::S(id)) => Some(WorkerInstanceId(id.clone())),
-            Some(_) => return Err(serialize("instanceId is not a string")),
-        },
-    })
-}
-
 fn n(value: impl ToString) -> AttributeValue {
     AttributeValue::N(value.to_string())
 }
@@ -105,72 +84,64 @@ fn is_condition_failed(e: &SdkError<UpdateItemError>) -> bool {
         .is_some_and(|se| se.is_conditional_check_failed_exception())
 }
 
-/// The workers table (`{stage}-workers`, partition key `id`, a GSI `platform`), as a `WorkerItem`
-/// kept like `UserItem` is: times in milliseconds, absent for `None`.
-///
-/// Every write is conditional, so no two of them can undo each other:
-/// - `claim`: Query the GSI for `platform`, then for each free row in a random order an
-///   `UpdateItem` with `status = :terminated AND generation = :read`, setting `Starting`,
-///   `generation.next()`, `statusSince`, `spawnedAt` and `lastActivity`. `ConditionalCheckFailed` is the next one;
-///   none left is `Conflict`.
-/// - `transition`: `UpdateItem` with `generation = :g AND status = :from`; `ConditionalCheckFailed`
-///   is `Ok(false)`.
-/// - `touch_activity`: `UpdateItem` of `lastActivity` alone with `attribute_exists(id)`.
+fn disconnected(e: impl std::error::Error) -> WorkerError {
+    RepositoryError::Disconnected(DisplayErrorContext(e).to_string())
+}
+
+/// a string that may be absent
+fn optional(item: &Item, name: &str) -> Result<Option<String>, WorkerError> {
+    item.get(name).map(|_| text(item, name)).transpose()
+}
+
+fn worker_of(item: &Item) -> Result<Worker, WorkerError> {
+    Ok(Worker {
+        id: WorkerId(text(item, "id")?),
+        engine: word(item, "engine")?,
+        status: word(item, "status")?,
+        generation: Generation(number(item, "generation")?.unwrap_or(0) as u64),
+        status_since: Timestamp(required(item, "statusSince")? / 1_000),
+        spawned_at: Timestamp(required(item, "spawnedAt")? / 1_000),
+        last_activity: at(item, "lastActivity")?,
+        attribution_ttl: secs(item, "attributionTtl")?,
+        maximum_lifetime: secs(item, "maximumLifetime")?,
+        inactivity_tolerance: secs(item, "inactivityTolerance")?,
+        vendor: optional(item, "vendor")?
+            .map(|v| SshProvider::try_from(v).map_err(serialize))
+            .transpose()?,
+        instance_id: optional(item, "instanceId")?.map(WorkerInstanceId),
+    })
+}
+
+/// `<stage>-workers`, keyed by `id`, no index: a handful of rows made by hand. Times are stored in
+/// milliseconds, and `None` is an absent attribute. Every write is conditional, so no two of them
+/// can undo each other.
 pub struct DDBWorkerRepository {
     client: Client,
     table: String,
 }
 
 impl DDBWorkerRepository {
-    /// Of the free slots of `platform`, from a random one, the first that is still free when written.
-    async fn claim_any(
-        &self,
-        platform: Platform,
-        instance: Option<&WorkerInstanceId>,
-        now: Timestamp,
-    ) -> Result<Worker, WorkerError> {
-        let mut free: Vec<Worker> = self
-            .list_by_platform(platform)
-            .await?
-            .into_iter()
-            .filter(Worker::is_free)
-            .collect();
-        shuffle(&mut free);
-
-        for slot in free {
-            // `None`: somebody took this one first, the next
-            if let Some(claimed) = self.claim_row(&slot, instance, now).await? {
-                return Ok(claimed);
-            }
-        }
-        Err(RepositoryError::Conflict(format!(
-            "no free {platform} slot: the limit of what can run at once is reached"
-        )))
-    }
-
     pub fn new(client: Client, table: String) -> Self {
         Self { client, table }
     }
-}
 
-impl DDBWorkerRepository {
     /// The write both claims share: `Terminated` at the generation that was read becomes
     /// `Starting` at the next one. `None` when the condition fails (somebody got there first).
     async fn claim_row(
         &self,
         slot: &Worker,
-        instance: Option<&WorkerInstanceId>,
+        machine: Option<(&SshProvider, &WorkerInstanceId)>,
         now: Timestamp,
     ) -> Result<Option<Worker>, WorkerError> {
-        // a claim with no instance clears an old one: the row names the machine it holds now
-        let set = match instance {
+        // a claim with no machine clears an old one: the row names what it holds now
+        let set = match machine {
             Some(_) => {
                 "SET #status = :starting, #generation = :next, statusSince = :now, \
-                        spawnedAt = :now, lastActivity = :now, instanceId = :instance"
+                 spawnedAt = :now, lastActivity = :now, vendor = :vendor, instanceId = :instance"
             }
             None => {
                 "SET #status = :starting, #generation = :next, statusSince = :now, \
-                     spawnedAt = :now, lastActivity = :now REMOVE instanceId"
+                 spawnedAt = :now, lastActivity = :now REMOVE vendor, instanceId"
             }
         };
         let mut update = self
@@ -180,8 +151,10 @@ impl DDBWorkerRepository {
             .key("id", s(&slot.id.0))
             .condition_expression("#status = :terminated AND #generation = :read")
             .update_expression(set);
-        if let Some(instance) = instance {
-            update = update.expression_attribute_values(":instance", s(&instance.0));
+        if let Some((vendor, instance)) = machine {
+            update = update
+                .expression_attribute_values(":vendor", s(&vendor.0))
+                .expression_attribute_values(":instance", s(&instance.0));
         }
         let claimed = update
             .expression_attribute_names("#status", "status")
@@ -195,16 +168,13 @@ impl DDBWorkerRepository {
             .send()
             .await;
         match claimed {
-            Ok(out) => {
-                let item = out
-                    .attributes
-                    .ok_or_else(|| serialize("update returned no attributes"))?;
-                worker_of(&item).map(Some)
-            }
+            Ok(out) => worker_of(
+                &out.attributes
+                    .ok_or_else(|| serialize("update returned no attributes"))?,
+            )
+            .map(Some),
             Err(e) if is_condition_failed(&e) => Ok(None),
-            Err(e) => Err(RepositoryError::Disconnected(
-                DisplayErrorContext(e).to_string(),
-            )),
+            Err(e) => Err(disconnected(e)),
         }
     }
 }
@@ -216,45 +186,65 @@ impl WorkerRepository for DDBWorkerRepository {
             .get_item()
             .table_name(&self.table)
             .key("id", s(&id.0))
+            .consistent_read(true)
             .send()
             .await
-            .map_err(|e| RepositoryError::Disconnected(DisplayErrorContext(e).to_string()))?;
+            .map_err(disconnected)?;
         let item = out
             .item
             .ok_or_else(|| RepositoryError::NotFound(id.clone()))?;
         worker_of(&item)
     }
 
-    async fn list_by_platform(&self, platform: Platform) -> Result<Vec<Worker>, WorkerError> {
-        let mut workers = Vec::new();
+    async fn list(&self) -> Result<Vec<Worker>, WorkerError> {
+        let mut slots = Vec::new();
         let mut start = None;
         loop {
             let out = self
                 .client
-                .query()
+                .scan()
                 .table_name(&self.table)
-                .index_name(PLATFORM_INDEX)
-                .key_condition_expression("#platform = :platform")
-                .expression_attribute_names("#platform", "platform")
-                .expression_attribute_values(":platform", s(platform))
+                .consistent_read(true)
                 .set_exclusive_start_key(start)
                 .send()
                 .await
-                .map_err(|e| RepositoryError::Disconnected(DisplayErrorContext(e).to_string()))?;
+                .map_err(disconnected)?;
             for item in out.items.unwrap_or_default() {
-                workers.push(worker_of(&item)?);
+                slots.push(worker_of(&item)?);
             }
-            // all pages: a list that is cut short would read as slots that don't exist
             match out.last_evaluated_key {
                 Some(key) if !key.is_empty() => start = Some(key),
-                _ => return Ok(workers),
+                _ => break,
             }
         }
+        slots.sort_by(|a, b| a.id.0.cmp(&b.id.0));
+        Ok(slots)
+    }
+
+    async fn claim(&self, engine: Engine, now: Timestamp) -> Result<Worker, WorkerError> {
+        let mut free: Vec<Worker> = self
+            .list()
+            .await?
+            .into_iter()
+            .filter(|w| w.engine == engine && w.is_free())
+            .collect();
+        shuffle(&mut free);
+
+        for slot in free {
+            // `None`: somebody took this one first, the next
+            if let Some(claimed) = self.claim_row(&slot, None, now).await? {
+                return Ok(claimed);
+            }
+        }
+        Err(RepositoryError::Conflict(format!(
+            "no free {engine:?} slot: the limit of what can run at once is reached"
+        )))
     }
 
     async fn claim_slot(
         &self,
         id: &WorkerId,
+        vendor: &SshProvider,
         instance: &WorkerInstanceId,
         now: Timestamp,
     ) -> Result<Worker, WorkerError> {
@@ -262,14 +252,10 @@ impl WorkerRepository for DDBWorkerRepository {
         if !slot.is_free() {
             return Err(RepositoryError::Conflict(format!("{id} is not free")));
         }
-        self.claim_row(&slot, Some(instance), now)
+        self.claim_row(&slot, Some((vendor, instance)), now)
             .await?
             // somebody took it between the read and the write
             .ok_or_else(|| RepositoryError::Conflict(format!("{id} was claimed first")))
-    }
-
-    async fn claim(&self, platform: Platform, now: Timestamp) -> Result<Worker, WorkerError> {
-        self.claim_any(platform, None, now).await
     }
 
     async fn transition(
@@ -298,59 +284,7 @@ impl WorkerRepository for DDBWorkerRepository {
         match result {
             Ok(_) => Ok(true),
             Err(e) if is_condition_failed(&e) => Ok(false),
-            Err(e) => Err(RepositoryError::Disconnected(
-                DisplayErrorContext(e).to_string(),
-            )),
-        }
-    }
-
-    async fn touch_activity(&self, id: &WorkerId, at: Timestamp) -> Result<(), WorkerError> {
-        let result = self
-            .client
-            .update_item()
-            .table_name(&self.table)
-            .key("id", s(&id.0))
-            .condition_expression("attribute_exists(id)")
-            .update_expression("SET lastActivity = :at")
-            .expression_attribute_values(":at", n(to_ms(at)))
-            .send()
-            .await;
-        match result {
-            Ok(_) => Ok(()),
-            Err(e) if is_condition_failed(&e) => Err(RepositoryError::NotFound(id.clone())),
-            Err(e) => Err(RepositoryError::Disconnected(
-                DisplayErrorContext(e).to_string(),
-            )),
-        }
-    }
-
-    async fn renew(
-        &self,
-        id: &WorkerId,
-        generation: Generation,
-        now: Timestamp,
-    ) -> Result<bool, WorkerError> {
-        let result = self
-            .client
-            .update_item()
-            .table_name(&self.table)
-            .key("id", s(&id.0))
-            .condition_expression("#generation = :generation AND #status IN (:starting, :active)")
-            .update_expression("SET spawnedAt = :now, lastActivity = :now")
-            .expression_attribute_names("#status", "status")
-            .expression_attribute_names("#generation", "generation")
-            .expression_attribute_values(":generation", n(generation.0))
-            .expression_attribute_values(":starting", s(WorkerStatus::Starting))
-            .expression_attribute_values(":active", s(WorkerStatus::Active))
-            .expression_attribute_values(":now", n(to_ms(now)))
-            .send()
-            .await;
-        match result {
-            Ok(_) => Ok(true),
-            Err(e) if is_condition_failed(&e) => Ok(false),
-            Err(e) => Err(RepositoryError::Disconnected(
-                DisplayErrorContext(e).to_string(),
-            )),
+            Err(e) => Err(disconnected(e)),
         }
     }
 
@@ -378,16 +312,56 @@ impl WorkerRepository for DDBWorkerRepository {
             .send()
             .await;
         match result {
-            Ok(out) => {
-                let item = out
-                    .attributes
-                    .ok_or_else(|| serialize("update returned no attributes"))?;
-                worker_of(&item).map(Some)
-            }
+            Ok(out) => worker_of(
+                &out.attributes
+                    .ok_or_else(|| serialize("update returned no attributes"))?,
+            )
+            .map(Some),
             Err(e) if is_condition_failed(&e) => Ok(None),
-            Err(e) => Err(RepositoryError::Disconnected(
-                DisplayErrorContext(e).to_string(),
-            )),
+            Err(e) => Err(disconnected(e)),
         }
+    }
+
+    async fn touch_activity(&self, id: &WorkerId, at: Timestamp) -> Result<(), WorkerError> {
+        let result = self
+            .client
+            .update_item()
+            .table_name(&self.table)
+            .key("id", s(&id.0))
+            .condition_expression("attribute_exists(id)")
+            .update_expression("SET lastActivity = :at")
+            .expression_attribute_values(":at", n(to_ms(at)))
+            .send()
+            .await;
+        match result {
+            Ok(_) => Ok(()),
+            Err(e) if is_condition_failed(&e) => Err(RepositoryError::NotFound(id.clone())),
+            Err(e) => Err(disconnected(e)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_row_made_by_hand_is_a_free_slot() {
+        let item: Item = [
+            ("id", s("4090-1")),
+            ("engine", s("rtx4090")),
+            ("status", s("terminated")),
+            ("generation", n(0)),
+            ("statusSince", n(0)),
+            ("spawnedAt", n(0)),
+            ("maximumLifetime", n(28_800)),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name.to_string(), value))
+        .collect();
+        let slot = worker_of(&item).unwrap();
+        assert_eq!(slot.status, WorkerStatus::Terminated);
+        assert!(slot.vendor.is_none() && slot.instance_id.is_none());
+        assert_eq!(slot.maximum_lifetime().0, 28_800);
     }
 }

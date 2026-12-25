@@ -47,21 +47,15 @@ pub enum AuthorizedRoute {
     /// a worker route: how a job ended
     #[serde(rename = "/hq/work/finish")]
     HQWorkFinish,
-    /// owner only: set up a rented dash machine as a worker
-    #[serde(rename = "/hq/compute/dash/init")]
-    ComputeDashInit,
-    /// owner only: set up a machine rented anywhere, with a login or the key kept for its provider
-    #[serde(rename = "/hq/compute/ssh/init")]
-    ComputeSshInit,
-    /// owner only: a new token and a full lifetime for a dash machine that is set up
-    #[serde(rename = "/hq/compute/dash/renew")]
-    ComputeDashRenew,
-    /// owner only: the same for a machine set up over ssh
-    #[serde(rename = "/hq/compute/ssh/renew")]
-    ComputeSshRenew,
-    /// owner only: free ssh slots
-    #[serde(rename = "/hq/compute/ssh/reset")]
-    ComputeSshReset,
+    /// owner only: the workers' slots
+    #[serde(rename = "/hq/workers/init")]
+    WorkerInit,
+    #[serde(rename = "/hq/workers/renew")]
+    WorkerRenew,
+    #[serde(rename = "/hq/workers/reset")]
+    WorkerReset,
+    #[serde(rename = "/hq/workers/list")]
+    WorkerList,
     /// the caller's Ollama recipes
     #[serde(rename = "/hq/ollama/recipes")]
     RecipeList,

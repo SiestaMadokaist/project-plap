@@ -26,4 +26,4 @@ settings:
   forwardAuthorizationHeader: true
 
 docs: |-
-  Owner only. Not routed yet: it answers 404. No `ssh`: the login comes from dash's API.
+  Owner only. No `ssh`: the login comes from dash's API.

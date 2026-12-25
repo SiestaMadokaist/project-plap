@@ -10,7 +10,7 @@ trait_repos!(SpawnDashRepos, HasUser);
 trait_clients!(SpawnDashClients, HasDash);
 
 /// `POST /hq/compute/dash/spawn`: rents a machine on dash. **Only that**: it takes no slot and
-/// gives no token, which is `InitDashSvc`'s, once the machine is up.
+/// gives no token, which is `InitWorkerSvc`'s, once the machine is up.
 ///
 /// 1. The owner only (`user().get(..).is_owner`): it costs money.
 /// 2. `dash().spawn(..)`, with the caller's name as `DashSpawn::owner`.

@@ -1,4 +1,4 @@
-//! What it takes to set up a dash machine that is already rented (`InitDashSvc`): the pure
+//! What it takes to set up a rented machine (`InitWorkerSvc`): the pure
 //! decisions, so the usecase only has to do the I/O in order.
 
 use pkg::{
@@ -11,8 +11,9 @@ use pkg::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    commands::ssh::SshProvider,
     errors::DomainError,
-    worker::{Platform, Worker, WorkerInstanceId, WorkerStatus},
+    worker::{Engine, Worker, WorkerInstanceId, WorkerStatus},
 };
 
 /// Where, in the model storage (private), the list of what a dash machine downloads is. Relative to
@@ -30,24 +31,34 @@ pub enum InitSlot {
     Free(WorkerId),
 }
 
-/// From the slots of `platform` (dash or ssh): the one `instance` holds, else any `Terminated` one
-/// (a slot that still names a machine but was freed is free). `None` when every slot is another machine's: the limit on how
-/// many run at once. Rows of other platforms are never picked. One machine, one slot.
-pub fn init_slot(
+/// The slot an init uses: the one `vendor` + `instance` holds, else the lowest id free one of
+/// `engine`, else `None` (the quota is reached). A machine holding a slot of **another** engine
+/// is `Err` with that slot's id: it has to be reset first, or it would run on the wrong limits.
+pub fn pick_slot(
     slots: &[Worker],
-    platform: Platform,
+    engine: Engine,
+    vendor: &SshProvider,
     instance: &WorkerInstanceId,
-) -> Option<InitSlot> {
-    let of_platform = || slots.iter().filter(|w| w.platform == platform);
-    let held = of_platform()
-        .find(|w| w.status != WorkerStatus::Terminated && w.instance_id.as_ref() == Some(instance));
-    if let Some(slot) = held {
-        return Some(InitSlot::Held(slot.id.clone()));
+) -> Result<Option<InitSlot>, WorkerId> {
+    let held = || {
+        slots.iter().filter(|w| {
+            w.status != WorkerStatus::Terminated
+                && w.vendor.as_ref() == Some(vendor)
+                && w.instance_id.as_ref() == Some(instance)
+        })
+    };
+    // a double init can leave two: one of the right engine is used
+    if let Some(slot) = held().find(|w| w.engine == engine) {
+        return Ok(Some(InitSlot::Held(slot.id.clone())));
     }
-    of_platform()
-        .filter(|w| w.status == WorkerStatus::Terminated)
+    if let Some(slot) = held().next() {
+        return Err(slot.id.clone());
+    }
+    Ok(slots
+        .iter()
+        .filter(|w| w.engine == engine && w.status == WorkerStatus::Terminated)
         .min_by(|a, b| a.id.0.cmp(&b.id.0))
-        .map(|w| InitSlot::Free(w.id.clone()))
+        .map(|w| InitSlot::Free(w.id.clone())))
 }
 
 /// The scripts' profiles (`profiles/<name>.profile`). An enum, so that nothing a caller sends ever
@@ -63,6 +74,15 @@ pub enum DashProfile {
 }
 
 impl DashProfile {
+    /// The engine its software is for. The caller never says it apart from the profile.
+    pub fn engine(&self) -> Engine {
+        match self {
+            Self::Anima4090 => Engine::Rtx4090,
+            Self::H3Rtx6000 => Engine::B6000,
+            Self::H3H200 => Engine::H200,
+        }
+    }
+
     /// the file under `profiles/`, without `.profile`
     pub fn name(&self) -> &'static str {
         match self {
@@ -187,20 +207,6 @@ pub fn token_lifetime(worker: &Worker, now: Timestamp) -> Option<Second> {
     (left > 0).then_some(Second(left))
 }
 
-/// The slot of `platform` that `instance` holds (`Starting` or `Active`), for a renew. Never a
-/// free one: a renew claims nothing, so a mistyped id is refused.
-pub fn held_slot<'a>(
-    slots: &'a [Worker],
-    platform: Platform,
-    instance: &WorkerInstanceId,
-) -> Option<&'a Worker> {
-    slots.iter().find(|w| {
-        w.platform == platform
-            && w.status != WorkerStatus::Terminated
-            && w.instance_id.as_ref() == Some(instance)
-    })
-}
-
 /// The exit status of [`renew_command`] when the machine has no uploader and no install running:
 /// there is nothing to give a token to, and it has to be set up by an init.
 pub const RENEW_NOT_SET_UP_EXIT: u8 = 4;
@@ -316,11 +322,17 @@ mod tests {
     use pkg::{auth::claims::WorkerId, types::unit::Generation};
 
     use super::*;
+    use crate::worker::{Platform, DASH_VENDOR};
 
     fn worker(platform: Platform, status: WorkerStatus, spawned_at: i64) -> Worker {
         Worker {
             id: WorkerId("dash1".into()),
-            platform,
+            engine: match platform {
+                Platform::Local => Engine::Local,
+                Platform::Ec2 => Engine::Ec2,
+                Platform::Dash | Platform::Ssh => Engine::Rtx4090,
+            },
+            vendor: (platform == Platform::Dash).then(|| SshProvider(DASH_VENDOR.into())),
             status,
             generation: Generation(3),
             status_since: Timestamp(spawned_at),
@@ -335,46 +347,6 @@ mod tests {
 
     fn id(i: &str) -> WorkerInstanceId {
         WorkerInstanceId(i.into())
-    }
-
-    #[test]
-    fn a_machine_gets_the_slot_it_holds_before_a_free_one() {
-        let held = |id: &str, status, instance: Option<&str>| Worker {
-            id: WorkerId(id.into()),
-            instance_id: instance.map(|i| WorkerInstanceId(i.into())),
-            ..worker(Platform::Dash, status, 0)
-        };
-        let slots = [
-            held("dash1", WorkerStatus::Terminated, Some("i-abc")),
-            held("dash2", WorkerStatus::Active, Some("i-abc")),
-        ];
-        let mine = WorkerInstanceId("i-abc".into());
-        let other = WorkerInstanceId("i-def".into());
-        assert_eq!(
-            init_slot(&slots, Platform::Dash, &mine),
-            Some(InitSlot::Held(WorkerId("dash2".into())))
-        );
-        assert_eq!(
-            init_slot(&slots, Platform::Dash, &other),
-            Some(InitSlot::Free(WorkerId("dash1".into())))
-        );
-        assert_eq!(init_slot(&slots[1..], Platform::Dash, &other), None);
-    }
-
-    #[test]
-    fn only_a_held_slot_of_the_platform_is_found_for_a_renew() {
-        let slot = |platform, status| Worker {
-            instance_id: Some(id("box")),
-            ..worker(platform, status, 0)
-        };
-        for status in [WorkerStatus::Starting, WorkerStatus::Active] {
-            let slots = [slot(Platform::Ssh, status)];
-            assert!(held_slot(&slots, Platform::Ssh, &id("box")).is_some());
-            assert!(held_slot(&slots, Platform::Ssh, &id("other")).is_none());
-            assert!(held_slot(&slots, Platform::Dash, &id("box")).is_none());
-        }
-        let freed = [slot(Platform::Ssh, WorkerStatus::Terminated)];
-        assert!(held_slot(&freed, Platform::Ssh, &id("box")).is_none());
     }
 
     #[test]
@@ -505,5 +477,48 @@ mod tests {
         assert!(!command.contains("-o start.sh\n"));
         assert!(command.contains(">> start.log 2>&1 &"));
         assert!(!command.contains(" > start.log"));
+    }
+
+    fn rented(id: &str, engine: Engine, instance: Option<&str>) -> Worker {
+        Worker {
+            id: WorkerId(id.into()),
+            engine,
+            status: match instance {
+                Some(_) => WorkerStatus::Active,
+                None => WorkerStatus::Terminated,
+            },
+            vendor: instance.map(|_| SshProvider("rackloom".into())),
+            instance_id: instance.map(|i| WorkerInstanceId(i.into())),
+            ..worker(Platform::Ssh, WorkerStatus::Terminated, 0)
+        }
+    }
+
+    fn pick(slots: &[Worker], engine: Engine) -> Result<Option<InitSlot>, WorkerId> {
+        pick_slot(
+            slots,
+            engine,
+            &SshProvider("rackloom".into()),
+            &WorkerInstanceId("box".into()),
+        )
+    }
+
+    #[test]
+    fn a_machine_keeps_its_slot_else_takes_a_free_one_of_its_engine() {
+        let slots = [
+            rented("b-2", Engine::B6000, None),
+            rented("b-1", Engine::B6000, None),
+            rented("r-1", Engine::Rtx4090, Some("box")),
+        ];
+        assert_eq!(
+            pick(&slots, Engine::Rtx4090),
+            Ok(Some(InitSlot::Held(WorkerId("r-1".into()))))
+        );
+        // another engine's slot is not moved off
+        assert_eq!(pick(&slots, Engine::B6000), Err(WorkerId("r-1".into())));
+        assert_eq!(
+            pick(&slots[..2], Engine::B6000),
+            Ok(Some(InitSlot::Free(WorkerId("b-1".into()))))
+        );
+        assert_eq!(pick(&slots[..2], Engine::H200), Ok(None));
     }
 }

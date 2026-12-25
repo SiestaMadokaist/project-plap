@@ -18,4 +18,4 @@ settings:
   forwardAuthorizationHeader: true
 
 docs: |-
-  Owner only. Not routed yet: it answers 404. Every slot, free or held.
+  Owner only. Every slot, free or held.

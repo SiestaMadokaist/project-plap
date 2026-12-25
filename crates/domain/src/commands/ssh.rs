@@ -1,5 +1,5 @@
 //! Machines we log into by ssh that are on no platform we can ask: rented by hand on whatever
-//! dashboard, set up with a login the owner types (`InitSshSvc`). Dash's own endpoint keeps its
+//! dashboard, set up with a login the owner types (`InitWorkerSvc`). Dash's own endpoint keeps its
 //! own types (`commands::dash`).
 //!
 //! **Nothing here is ever logged, returned or kept**: a password, a key, a token. `Debug` is
@@ -10,11 +10,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use pkg::types::error::FormatError;
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    errors::DomainError,
-    storyboard::workflow::is_plain,
-    worker::{startup::is_plain_instance_id, WorkerInstanceId},
-};
+use crate::{errors::DomainError, storyboard::workflow::is_plain};
 
 /// What the owner calls the place a machine was rented (`dash`, `vast`): a plain name (lowercase
 /// letters, digits, `_` and `-`, `workflow::is_plain`), so it is safe in a storage path. It names
@@ -121,27 +117,6 @@ impl SshTarget {
         }
         Ok(())
     }
-}
-
-/// The instance id of a machine: `<provider>-<ip>-<port>` (`dash-203.0.113.5-22`), with `:` of an
-/// IPv6 address written as `_`, so it passes `is_plain_instance_id` (at most 64 characters: a
-/// longer one is `ValidationError`). The same machine is the same id, which is how a second init
-/// finds the slot it already holds. The name is in the id instead of a column of the worker
-/// row, so the table does not change. Pure.
-pub fn ssh_instance_id(
-    provider: &SshProvider,
-    ip: IpAddr,
-    port: u16,
-) -> Result<WorkerInstanceId, DomainError> {
-    let ip = ip.to_string().replace(':', "_");
-    let id = WorkerInstanceId(format!("{provider}-{ip}-{port}"));
-    if !is_plain_instance_id(&id) {
-        return Err(DomainError::ValidationError(format!(
-            "not an instance id (at most 64 characters): {}",
-            id.0
-        )));
-    }
-    Ok(id)
 }
 
 fn is_public_v4(ip: Ipv4Addr) -> bool {

@@ -11,7 +11,6 @@ pub mod presets;
 pub mod reaper;
 pub mod recipes;
 pub mod refiner;
-pub mod ssh;
 pub mod templates;
 pub mod translations;
 pub mod uploads;
