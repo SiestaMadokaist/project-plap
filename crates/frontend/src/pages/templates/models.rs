@@ -12,16 +12,48 @@ use crate::api::plap::PlapApi;
 /// The models the logged-in user may run: `None` while they load.
 pub(super) type UserModels = RwSignal<Option<Result<Vec<AllowedModel>, String>>>;
 
-/// Fetches the user's models, once for the whole page.
+/// Asks for the list again, for the buttons beside the pickers.
+#[derive(Clone, Copy)]
+struct Refresh {
+    run: Callback<()>,
+    running: RwSignal<bool>,
+}
+
+/// Fetches the user's models, once for the whole page and again on a refresh.
 pub(super) fn load_user_models(plap: StoredValue<PlapApi>) -> UserModels {
     let models: UserModels = RwSignal::new(None);
-    spawn_local(async move {
-        let listed = plap.get_value().user_models().await;
-        models.try_set(Some(
-            listed.map_err(|e| format!("Failed to load your models: {e}")),
-        ));
+    let running = RwSignal::new(false);
+    // what is listed stays on screen until the answer is in
+    let run = Callback::new(move |()| {
+        running.set(true);
+        spawn_local(async move {
+            let listed = plap.get_value().user_models().await;
+            models.try_set(Some(
+                listed.map_err(|e| format!("Failed to load your models: {e}")),
+            ));
+            running.try_set(false);
+        });
     });
+    provide_context(Refresh { run, running });
+    run.run(());
     models
+}
+
+/// Reads the models again, for one saved since the page was opened.
+#[component]
+pub(super) fn RefreshModels() -> impl IntoView {
+    use_context::<Refresh>().map(|refresh| {
+        view! {
+            <button
+                type="button"
+                class="peek-btn"
+                disabled=move || refresh.running.get()
+                on:click=move |_| refresh.run.run(())
+            >
+                {move || if refresh.running.get() { "Refreshing…" } else { "Refresh" }}
+            </button>
+        }
+    })
 }
 
 /// The user's models that `slot` takes.
@@ -155,7 +187,10 @@ pub(super) fn ModelSlots(
         };
         let unpicked = picked.clone();
         view! {
-            <label class="field-label">{name.clone()}</label>
+            <div class="field-head">
+                <label class="field-label">{name.clone()}</label>
+                <RefreshModels />
+            </div>
             <select class="panel-input" on:change=on_pick>
                 <option value="" prop:selected=move || unpicked().is_none()>
                     "— choose a model —"

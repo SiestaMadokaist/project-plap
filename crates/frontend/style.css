@@ -999,6 +999,14 @@ body {
   color: var(--bg);
 }
 
+/* a picker's name, with its refresh button at the other end */
+.field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .lora-input {
   display: flex;
   flex-direction: column;
