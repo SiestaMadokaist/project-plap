@@ -9,7 +9,7 @@ use backend::application::{
     ports::usecase::UsecaseAPI,
     routes::authorized::AuthorizedRoute,
     usecases::{
-        agent::{finish_work::FinishWorkSvc, next_work::NextWorkSvc},
+        agent::{finish_work::FinishWorkSvc, next_work::NextWorkSvc, report_work::ReportWorkSvc},
         billing::bill::BillSvc,
         hq::{
             commands::{
@@ -74,6 +74,7 @@ pub fn worker_router() -> Router<AppState> {
         .route(&R::WorkflowExpand.to_string(), post(workflow_expand))
         .route(&R::HQWorkNext.to_string(), post(work_next))
         .route(&R::HQWorkFinish.to_string(), post(work_finish))
+        .route(&R::HQWorkReport.to_string(), post(work_report))
 }
 
 pub fn router() -> Router<AppState> {
@@ -190,6 +191,15 @@ async fn work_next(State(app): State<AppState>, Ctx(ctx): Ctx) -> Reply {
 async fn work_finish(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
     reply(
         FinishWorkSvc::new(app.repos.as_ref(), &ctx, p.try_into()?, TimestampMS::now())
+            .exec()
+            .await,
+    )
+}
+
+async fn work_report(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(
+        ReportWorkSvc::new(&clients, &ctx, p.try_into()?)
             .exec()
             .await,
     )

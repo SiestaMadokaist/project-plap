@@ -47,6 +47,9 @@ pub enum AuthorizedRoute {
     /// a worker route: how a job ended
     #[serde(rename = "/hq/work/finish")]
     HQWorkFinish,
+    /// a worker route: how setting the box up went
+    #[serde(rename = "/hq/work/report")]
+    HQWorkReport,
     /// owner only: the workers' slots
     #[serde(rename = "/hq/workers/init")]
     WorkerInit,
