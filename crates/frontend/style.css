@@ -194,20 +194,45 @@ body {
 
 /* ---------- dashboard ---------- */
 
-.dash {
-  min-height: 100vh;
+:root {
+  --sidebar: 208px;
 }
 
+.dash {
+  min-height: 100vh;
+  padding-left: var(--sidebar);
+}
+
+/* the sidebar. Below the preview (40) and the dialogs (50+) */
 .dash-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 16px 24px;
-  border-bottom: 1px solid var(--border);
-  background: rgba(18, 21, 29, 0.6);
-  backdrop-filter: blur(8px);
-  position: sticky;
+  position: fixed;
   top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 30;
+  width: var(--sidebar);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  padding: 20px 12px;
+  overflow-y: auto;
+  border-right: 1px solid var(--border);
+  background: rgba(18, 21, 29, 0.6);
+}
+
+.dash-bar .brand {
+  padding: 0 10px;
+}
+
+.dash-bar .account {
+  flex-direction: column;
+  align-items: stretch;
+  margin-top: auto;
+}
+
+.dash-bar .account-name {
+  padding: 0 10px;
 }
 
 .ghost-btn {
@@ -456,7 +481,7 @@ body {
   gap: 8px;
 }
 
-@media (max-width: 800px) {
+@media (max-width: 1000px) {
   .worker-columns {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -491,7 +516,7 @@ body {
   margin: 0;
 }
 
-@media (max-width: 900px) {
+@media (max-width: 1100px) {
   .models-layout {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -507,9 +532,121 @@ body {
 
 .dash-nav {
   display: flex;
-  gap: 8px;
-  margin-right: auto;
-  margin-left: 24px;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nav-link {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-left: 2px solid transparent;
+  border-radius: 0 8px 8px 0;
+  color: var(--text-dim);
+  font-size: 14px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.nav-link:hover {
+  color: var(--text);
+  background: var(--surface);
+}
+
+.nav-link[aria-current="page"] {
+  border-left-color: var(--accent);
+  background: var(--surface-2);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.nav-icon {
+  width: 20px;
+  text-align: center;
+}
+
+.sidebar-toggle {
+  align-self: flex-end;
+  margin: -12px 0;
+}
+
+/* collapsed: icons only. A narrow screen has no sidebar to collapse */
+@media (min-width: 721px) {
+  .dash:has(> .dash-bar[data-collapsed="true"]) {
+    --sidebar: 64px;
+  }
+
+  .dash-bar[data-collapsed="true"] {
+    padding: 20px 8px;
+  }
+
+  /* hidden from sight only: a screen reader still has the link's name */
+  .dash-bar[data-collapsed="true"] .nav-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .dash-bar[data-collapsed="true"] .brand-name,
+  .dash-bar[data-collapsed="true"] .account-name {
+    display: none;
+  }
+
+  .dash-bar[data-collapsed="true"] .brand,
+  .dash-bar[data-collapsed="true"] .nav-link {
+    justify-content: center;
+    padding-right: 0;
+    padding-left: 0;
+  }
+
+  .dash-bar[data-collapsed="true"] .sidebar-toggle {
+    align-self: center;
+  }
+
+  .dash-bar[data-collapsed="true"] .account .ghost-btn {
+    padding: 8px 2px;
+    font-size: 11px;
+  }
+}
+
+/* narrow: across the top again, the links on a row that scrolls sideways */
+@media (max-width: 720px) {
+  .dash {
+    padding-left: 0;
+  }
+
+  .dash-bar {
+    position: static;
+    width: auto;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 16px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .dash-bar .account {
+    flex-direction: row;
+    align-items: center;
+    margin-top: 0;
+  }
+
+  .sidebar-toggle {
+    display: none;
+  }
+
+  .dash-nav {
+    order: 1;
+    width: 100%;
+    flex-direction: row;
+    overflow-x: auto;
+  }
 }
 
 /* ---------- templates ---------- */
@@ -1895,11 +2032,11 @@ body {
 /* stays in view below the page's bar while a long scene is scrolled */
 .workspace-side {
   position: sticky;
-  top: 72px;
+  top: 16px;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  max-height: calc(100vh - 88px);
+  max-height: calc(100vh - 32px);
   overflow-y: auto;
 }
 
@@ -2147,13 +2284,13 @@ body {
   height: 100%;
 }
 
-@media (max-width: 1100px) {
+@media (max-width: 1300px) {
   .scene-editor {
     grid-template-columns: minmax(0, 1fr);
   }
 }
 
-@media (max-width: 800px) {
+@media (max-width: 1000px) {
   .workspace {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -2201,7 +2338,7 @@ body {
   margin: 0;
 }
 
-@media (max-width: 800px) {
+@media (max-width: 1000px) {
   .ollama-split {
     grid-template-columns: minmax(0, 1fr);
   }
