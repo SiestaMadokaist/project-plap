@@ -17,17 +17,34 @@ fn parse_version(raw: &str) -> Result<InferenceModelId, String> {
     }
 }
 
-/// `models` with `model` in it, in place of the one of the same id, still sorted by name.
-fn with_saved(mut models: Vec<SavedModel>, model: SavedModel) -> Vec<SavedModel> {
-    models.retain(|m| m.id.sort_key() != model.id.sort_key());
-    models.push(model);
-    models.sort_by_cached_key(|m| m.name.to_lowercase());
+/// What an entry is listed as: its file's name, or the model's for one saved without it.
+fn title(model: &SavedModel) -> &str {
+    model.filename.as_deref().unwrap_or(&model.name)
+}
+
+/// In the order of what is shown.
+fn sorted(mut models: Vec<SavedModel>) -> Vec<SavedModel> {
+    models.sort_by_cached_key(|m| title(m).to_lowercase());
     models
 }
 
-/// `loras · Anima · 0.2 GiB`
+/// `models` with `model` in it, in place of the one of the same id, still sorted.
+fn with_saved(mut models: Vec<SavedModel>, model: SavedModel) -> Vec<SavedModel> {
+    models.retain(|m| m.id.sort_key() != model.id.sort_key());
+    models.push(model);
+    sorted(models)
+}
+
+/// `Model - Version · loras · Anima · 0.2 GiB`: the model's name only when the title is the file's
 fn meta_text(model: &SavedModel) -> String {
-    let mut parts = vec![model.folder.to_string(), model.base_model.clone()];
+    let mut parts = vec![
+        model
+            .filename
+            .as_ref()
+            .map_or_else(String::new, |_| model.name.clone()),
+        model.folder.to_string(),
+        model.base_model.clone(),
+    ];
     if let Some(size) = model.size {
         parts.push(format!("{:.1} GiB", size as f64 / (1u64 << 30) as f64));
     }
@@ -71,7 +88,7 @@ pub fn SavedModels(
                     return;
                 }
                 // the page may have been left while it loaded
-                models.try_set(Some(listed.map_err(|e| e.to_string())));
+                models.try_set(Some(listed.map(sorted).map_err(|e| e.to_string())));
             });
         }
     };
@@ -121,7 +138,9 @@ pub fn SavedModels(
             list.into_iter()
                 .map(|model| {
                     let meta = meta_text(&model);
-                    let SavedModel { id, name, .. } = model;
+                    // what it is called in the list, and in what is said about it
+                    let name = title(&model).to_string();
+                    let id = model.id;
                     let push = {
                         let api = api.clone();
                         let id = id.clone();
@@ -229,7 +248,8 @@ pub fn SavedModels(
                     let (of, typed) = (category.get(), query.get());
                     let shown: Vec<SavedModel> = list
                         .into_iter()
-                        .filter(|m| Category::of(&m.folder) == of && matches_query(&m.name, &typed))
+                        .filter(|m| Category::of(&m.folder) == of
+                                && matches_query(&format!("{} {}", title(m), m.name), &typed))
                         .collect();
                     if shown.is_empty() {
                         let none = if typed.trim().is_empty() {
@@ -261,6 +281,7 @@ mod tests {
             name: name.into(),
             base_model: "Anima".into(),
             folder: ModelCategory::Loras,
+            filename: None,
             size: None,
         }
     }
@@ -279,6 +300,16 @@ mod tests {
         let list = with_saved(list, model(1, "c"));
         let names: Vec<&str> = list.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(names, ["A", "c"]);
+    }
+
+    #[test]
+    fn an_entry_is_titled_and_sorted_by_its_file() {
+        let mut filed = model(1, "a model");
+        filed.filename = Some("z.safetensors".into());
+        assert_eq!(title(&filed), "z.safetensors");
+        assert_eq!(meta_text(&filed), "a model · loras · Anima");
+        let list = sorted(vec![filed, model(2, "m")]);
+        assert_eq!(title(&list[0]), "m");
     }
 
     #[test]

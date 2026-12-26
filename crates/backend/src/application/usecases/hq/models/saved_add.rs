@@ -130,6 +130,7 @@ mod tests {
                 name: "A - v1".into(),
                 base_model: "Anima".into(),
                 folder: ModelCategory::Loras,
+                filename: Some("a.safetensors".into()),
                 size: Some(1),
             })
         });

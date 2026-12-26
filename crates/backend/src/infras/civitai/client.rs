@@ -75,6 +75,7 @@ fn saved_model(
         name,
         base_model,
         folder: dto.category(),
+        filename: Some(file.name),
         size: file.size,
     })
 }
@@ -243,6 +244,7 @@ mod saved_model_tests {
         assert_eq!(model.base_model, detail["baseModel"].as_str().unwrap());
         assert!(matches!(model.folder, typing::ModelCategory::Loras));
         assert!(model.size.unwrap() > 0);
+        assert!(model.filename.unwrap().ends_with(".safetensors"));
     }
 
     #[test]

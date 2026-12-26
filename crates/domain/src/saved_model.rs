@@ -35,6 +35,11 @@ pub struct SavedModel {
     /// the vendor's word for it (`Anima`, `SDXL 1.0`, ...), shown only
     pub base_model: String,
     pub folder: ModelCategory,
+    /// the vendor's own name for the file, extension included. **Vendor's text, not safe as a
+    /// path** (`box_filename` makes it so). `None` for an entry saved before this was kept:
+    /// saving it again fills it
+    #[serde(default)]
+    pub filename: Option<String>,
     /// bytes, when the vendor says
     pub size: Option<u64>,
 }

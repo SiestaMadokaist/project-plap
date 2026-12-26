@@ -122,6 +122,7 @@ mod tests {
             name: "A - v1".into(),
             base_model: "Anima".into(),
             folder: ModelCategory::Loras,
+            filename: Some("a.safetensors".into()),
             size: None,
         };
         let item = item_of(&Username("alice".into()), &model).unwrap();
