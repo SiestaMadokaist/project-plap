@@ -382,10 +382,15 @@ impl PlapApi {
     }
 
     /// Saves a model for the caller, as its vendor describes it.
-    pub async fn add_saved_model(&self, id: SavedModelId) -> Result<SavedModel, DomainError> {
+    /// `family`: `None` keeps what it had, or takes the guess.
+    pub async fn add_saved_model(
+        &self,
+        id: SavedModelId,
+        family: Option<String>,
+    ) -> Result<SavedModel, DomainError> {
         let url = self.host.e("/hq/models/saved/add");
         let request = Request::post(&url.0)
-            .json(&AddSavedModelPayload { id })
+            .json(&AddSavedModelPayload { id, family })
             .map_err(|x| DomainError::Serialize(x.to_string()))?;
         Ok(self
             .send::<AddSavedModelResponse>(request)

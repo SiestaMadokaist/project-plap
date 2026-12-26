@@ -8,6 +8,8 @@ use pkg::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::saved_model::SavedModel;
+
 /// A model a user may run: a file, how it is loaded, and which workflows it fits.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AllowedModel {
@@ -46,7 +48,7 @@ pub struct User {
     /// Kept by hand for now. Accounts made before roles existed are creators.
     #[serde(default)]
     pub role: Role,
-    /// The only models this user may run. Kept by hand for now.
+    /// Models this user may run besides the ones they saved (`add_saved`). Kept by hand.
     #[serde(default)]
     pub models: Vec<AllowedModel>,
     /// For a worker: how long after the api made a proof it still takes it. A worker on a machine
@@ -64,6 +66,16 @@ impl User {
     /// how long a proof is taken from this user, if a worker
     pub fn attribution_ttl(&self) -> Second {
         self.attribution_ttl.unwrap_or(DEFAULT_ATTRIBUTION_TTL)
+    }
+
+    /// Adds what the user saved to the models kept by hand, once each. An entry that is not yet
+    /// usable (`SavedModel::allowed`) is left out.
+    pub fn add_saved(&mut self, saved: &[SavedModel]) {
+        for model in saved.iter().filter_map(SavedModel::allowed) {
+            if !self.models.contains(&model) {
+                self.models.push(model);
+            }
+        }
     }
 
     /// Whether `file` is one of this user's models, and fits `slot`.

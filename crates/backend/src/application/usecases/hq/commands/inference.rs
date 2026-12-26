@@ -22,7 +22,11 @@ use crate::application::{
             container::{HasAttributionSigner, HasModelStorage, HasOutputStorage},
             storage::StorageClient,
         },
-        repository::{container::HasUser, user::UserRepository},
+        repository::{
+            container::{HasSavedModel, HasUser},
+            saved_model::SavedModelRepository,
+            user::UserRepository,
+        },
     },
     usecases::hq::workflows::{
         assert_loras, assert_models, cache::HasWorkflowCache, workflow_path,
@@ -37,12 +41,17 @@ trait_clients!(
     HasWorkflowCache
 );
 
-/// the logged-in user
-pub async fn load_user<R: HasUser>(repos: &R, ctx: &Context) -> Result<User, DomainError> {
+/// the logged-in user, with what they saved among their models
+pub async fn load_user<R: HasUser + HasSavedModel>(
+    repos: &R,
+    ctx: &Context,
+) -> Result<User, DomainError> {
     let auth = ctx
         .auth()
         .ok_or(DomainError::NotAllowed("unauthorized".into()))?;
-    Ok(repos.user().get(&auth.username).await?)
+    let mut user = repos.user().get(&auth.username).await?;
+    user.add_saved(&repos.saved_model().list(&auth.username).await?);
+    Ok(user)
 }
 
 /// a task that passed the checks, with the workflow it runs

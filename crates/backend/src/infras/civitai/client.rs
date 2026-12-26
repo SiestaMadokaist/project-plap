@@ -76,6 +76,7 @@ fn saved_model(
         base_model,
         folder: dto.category(),
         filename: Some(file.name),
+        family: None,
         size: file.size,
     })
 }
@@ -149,7 +150,9 @@ impl InferenceModelProvider for CivitaiAPI {
     }
 
     fn abs_path(&self, id: &InferenceModelId, t: &typing::ModelCategory, name: &str) -> PathBuf {
-        let dst = format!("{}models/{}/{}_{}", self.workdir, t, id, name);
+        // the name alone, as every box has it: two versions of one file name replace each other
+        let _ = id;
+        let dst = format!("{}models/{}/{}", self.workdir, t, name);
         PathBuf::from(dst)
     }
 

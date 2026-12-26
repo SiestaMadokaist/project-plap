@@ -9,6 +9,9 @@ use crate::response::DTO;
 pub struct AddSavedModelPayload {
     #[serde(flatten)]
     pub id: SavedModelId,
+    /// absent: what it had if saved before, else guessed from its base model
+    #[serde(default)]
+    pub family: Option<String>,
 }
 json_type!(AddSavedModelPayload);
 

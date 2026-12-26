@@ -8,11 +8,12 @@ use crate::application::ports::clients::{
 use domain::{
     commands::command::Progression,
     commands::network::{ModelDst, ModelSrc, NetworkArgs},
+    commands::transfer::box_filename,
     errors::DomainError,
     storage::StoragePath,
 };
 use pkg::{
-    civitai::{self, dto::model_version::ModelVersionDTO},
+    civitai::dto::model_version::ModelVersionDTO,
     macros::trait_clients,
 };
 trait_clients!(
@@ -43,12 +44,9 @@ impl<'a, C: HandleNetworkClients> HandleNetwork<'a, C> {
         }
     }
 
-    fn remote_path(mv: &ModelVersionDTO, ext: &str) -> StoragePath {
-        let category = mv.category();
-        let id: &civitai::typing::VersionId = &mv.id;
-        let name = &mv.name();
-        let s = format!("{category}/{id}/{name}{ext}");
-        StoragePath(s)
+    /// `<folder>/<name>`, so that a copy to `models/` keeps the name
+    fn remote_path(mv: &ModelVersionDTO, name: &str) -> StoragePath {
+        StoragePath(format!("{}/{name}", mv.category()))
     }
 
     /// Says so if `what`, now on this machine, was big. A message that fails changes nothing:
@@ -114,11 +112,12 @@ impl<'a, C: HandleNetworkClients> HandleNetwork<'a, C> {
                         .get_detail(id)
                         .await
                         .map_err(|x| DomainError::ApiError(x.to_string()))?;
-                    let path = api.abs_path(
-                        &mv.id,
-                        &mv.category(),
-                        &format!("{}.safetensors", mv.name()),
-                    );
+                    // the name civitai gives it, the same on every box
+                    let file = mv
+                        .filename()
+                        .map(box_filename)
+                        .ok_or_else(|| DomainError::ApiError("civitai names no file for it".into()))?;
+                    let path = api.abs_path(&mv.id, &mv.category(), &file);
                     api.download(id, &path)
                         .await
                         .map_err(|x| DomainError::HttpConnectionFailed(x.to_string()))?;
@@ -127,8 +126,10 @@ impl<'a, C: HandleNetworkClients> HandleNetwork<'a, C> {
                     self.announce_if_large(&mv.name(), bytes).await;
                     if args.forward {
                         let storage = self.clients.model_storage();
-                        let model_path = Self::remote_path(&mv, ".safetensors");
-                        let info_path = Self::remote_path(&mv, ".civitai.json");
+                        let model_path = Self::remote_path(&mv, &file);
+                        // beside it, under the same stem, as the model list groups them
+                        let stem = file.rsplit_once('.').map_or(file.as_str(), |(stem, _)| stem);
+                        let info_path = Self::remote_path(&mv, &format!("{stem}.civitai.json"));
                         storage.upload(&path, &model_path).await?;
                         let info = serde_json::to_value(mv)?.to_string();
                         storage

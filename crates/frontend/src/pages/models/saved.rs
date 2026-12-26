@@ -44,6 +44,10 @@ fn meta_text(model: &SavedModel) -> String {
             .map_or_else(String::new, |_| model.name.clone()),
         model.folder.to_string(),
         model.base_model.clone(),
+        model
+            .family
+            .as_ref()
+            .map_or_else(|| "no family".into(), |f| format!("family {f}")),
     ];
     if let Some(size) = model.size {
         parts.push(format!("{:.1} GiB", size as f64 / (1u64 << 30) as f64));
@@ -108,7 +112,7 @@ pub fn SavedModels(
             set_status.set(format!("Looking up civitai {version}…"));
             let api = api.clone();
             spawn_local(async move {
-                match api.add_saved_model(SavedModelId::Civitai { version }).await {
+                match api.add_saved_model(SavedModelId::Civitai { version }, None).await {
                     Ok(model) => {
                         set_status.set(format!("Saved {}", model.name));
                         set_input.set(String::new());
@@ -138,6 +142,7 @@ pub fn SavedModels(
             list.into_iter()
                 .map(|model| {
                     let meta = meta_text(&model);
+                    let family = model.family.clone().unwrap_or_default();
                     // what it is called in the list, and in what is said about it
                     let name = title(&model).to_string();
                     let id = model.id;
@@ -163,6 +168,7 @@ pub fn SavedModels(
                     };
                     let forget = {
                         let api = api.clone();
+                        let id = id.clone();
                         let name = name.clone();
                         move |ev: leptos::ev::MouseEvent| {
                             ev.stop_propagation();
@@ -189,6 +195,36 @@ pub fn SavedModels(
                             });
                         }
                     };
+                    let refamily = {
+                        let api = api.clone();
+                        let id = id.clone();
+                        let name = name.clone();
+                        move |ev: leptos::ev::MouseEvent| {
+                            ev.stop_propagation();
+                            let question = format!("Family of {name} (anima, ltx, …)");
+                            let asked = window().prompt_with_message_and_default(&question, &family);
+                            let Ok(Some(typed)) = asked else {
+                                return;
+                            };
+                            let typed = typed.trim().to_lowercase();
+                            if typed.is_empty() {
+                                return;
+                            }
+                            let api = api.clone();
+                            let id = id.clone();
+                            let name = name.clone();
+                            set_status.set(format!("Saving the family of {name}…"));
+                            spawn_local(async move {
+                                match api.add_saved_model(id, Some(typed)).await {
+                                    Ok(model) => {
+                                        set_status.set(format!("Saved the family of {name}"));
+                                        update(Box::new(move |list| with_saved(list, model)));
+                                    }
+                                    Err(e) => set_status.set(format!("{name} was not changed: {e}")),
+                                }
+                            });
+                        }
+                    };
                     view! {
                         <li class="cmd pushable" title="Push to the queue" on:click=push>
                             <div class="cmd-main">
@@ -198,6 +234,9 @@ pub fn SavedModels(
                             // its click is the row's: it is here to be seen, and tabbed to
                             <div class="cmd-actions">
                             <button class="peek-btn">"Queue"</button>
+                            <button class="peek-btn" on:click=refamily>
+                                "Family"
+                            </button>
                             <button class="peek-btn cmd-del" title="Remove" on:click=forget>
                                 "✕"
                             </button>
@@ -282,6 +321,7 @@ mod tests {
             base_model: "Anima".into(),
             folder: ModelCategory::Loras,
             filename: None,
+            family: None,
             size: None,
         }
     }
@@ -307,16 +347,16 @@ mod tests {
         let mut filed = model(1, "a model");
         filed.filename = Some("z.safetensors".into());
         assert_eq!(title(&filed), "z.safetensors");
-        assert_eq!(meta_text(&filed), "a model · loras · Anima");
+        assert_eq!(meta_text(&filed), "a model · loras · Anima · no family");
         let list = sorted(vec![filed, model(2, "m")]);
         assert_eq!(title(&list[0]), "m");
     }
 
     #[test]
     fn a_model_is_described_without_what_is_not_known() {
-        assert_eq!(meta_text(&model(1, "a")), "loras · Anima");
+        assert_eq!(meta_text(&model(1, "a")), "loras · Anima · no family");
         let mut sized = model(1, "a");
         sized.size = Some(3 << 30);
-        assert_eq!(meta_text(&sized), "loras · Anima · 3.0 GiB");
+        assert_eq!(meta_text(&sized), "loras · Anima · no family · 3.0 GiB");
     }
 }

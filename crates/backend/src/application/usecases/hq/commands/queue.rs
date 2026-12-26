@@ -6,12 +6,12 @@ use super::inference::{check_tasks, load_user, InferenceChecks};
 use crate::application::ports::{
     repository::{
         agent_command::AgentCommandRepository,
-        container::{HasAgentCommand, HasUser},
+        container::{HasAgentCommand, HasSavedModel, HasUser},
     },
     usecase::UsecaseAPI,
 };
 
-trait_repos!(QueueInferenceRepos, HasAgentCommand, HasUser);
+trait_repos!(QueueInferenceRepos, HasAgentCommand, HasUser, HasSavedModel);
 
 /// Puts a batch of tasks in the agent queue as one command, for the worker to run one by one.
 /// Any task can be queued, text to image or i2v.
@@ -75,7 +75,7 @@ mod tests {
     use crate::application::{
         ports::repository::{
             agent_command::MockAgentCommandRepository, error::RepositoryError,
-            user::MockUserRepository,
+            saved_model::MockSavedModelRepository, user::MockUserRepository,
         },
         usecases::hq::commands::inference::fixtures::*,
     };
@@ -83,6 +83,14 @@ mod tests {
     struct MockRepos {
         agent_command: MockAgentCommandRepository,
         user: MockUserRepository,
+        saved: MockSavedModelRepository,
+    }
+
+    impl HasSavedModel for MockRepos {
+        type SavedModel = MockSavedModelRepository;
+        fn saved_model(&self) -> &Self::SavedModel {
+            &self.saved
+        }
     }
 
     impl HasAgentCommand for MockRepos {
@@ -115,7 +123,14 @@ mod tests {
         MockRepos {
             agent_command,
             user,
+            saved: nothing_saved(),
         }
+    }
+
+    fn nothing_saved() -> MockSavedModelRepository {
+        let mut saved = MockSavedModelRepository::new();
+        saved.expect_list().returning(|_| Ok(vec![]));
+        saved
     }
 
     fn unused_queue() -> MockAgentCommandRepository {
@@ -189,6 +204,7 @@ mod tests {
         let repos = MockRepos {
             agent_command: unused_queue(),
             user: MockUserRepository::new(),
+            saved: nothing_saved(),
         };
         let guest = Context::guest(trace_id());
         let tasks = vec![t2i_task("anima.safetensors")];

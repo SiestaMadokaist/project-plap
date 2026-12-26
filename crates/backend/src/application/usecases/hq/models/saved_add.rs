@@ -1,4 +1,8 @@
-use domain::{ctx::Context, errors::DomainError, saved_model::SavedModelId};
+use domain::{
+    ctx::Context,
+    errors::DomainError,
+    saved_model::{family_of, is_family, SavedModelId},
+};
 use dto::resources::saved_models::{AddSavedModelPayload, AddSavedModelResponse};
 use pkg::{trait_clients, trait_repos};
 
@@ -48,11 +52,28 @@ impl<R: AddSavedModelRepos, C: AddSavedModelClients> UsecaseAPI<AddSavedModelRes
             .ctx
             .auth()
             .ok_or(DomainError::NotAllowed("unauthorized".into()))?;
-        let model = match &self.payload.id {
+        let wanted = self.payload.family.as_deref().filter(|f| !f.is_empty());
+        if wanted.is_some_and(|f| !is_family(f)) {
+            return Err(DomainError::ValidationError(
+                "a family is lowercase letters, digits, '.', '_' and '-'".into(),
+            ));
+        }
+        let mut model = match &self.payload.id {
             SavedModelId::Civitai { version } => {
                 self.clients.model_catalog().describe(version).await?
             }
         };
+        let key = model.id.sort_key();
+        let kept = self.repos.saved_model().list(&auth.username).await?;
+        // saving again must not undo a correction
+        model.family = wanted
+            .map(str::to_string)
+            .or_else(|| {
+                kept.into_iter()
+                    .find(|m| m.id.sort_key() == key)
+                    .and_then(|m| m.family)
+            })
+            .or_else(|| family_of(&model.base_model));
         self.repos.saved_model().put(&auth.username, &model).await?;
         Ok(AddSavedModelResponse { model })
     }
@@ -118,6 +139,7 @@ mod tests {
             id: SavedModelId::Civitai {
                 version: InferenceModelId(12),
             },
+            family: None,
         }
     }
 
@@ -132,13 +154,19 @@ mod tests {
                 folder: ModelCategory::Loras,
                 filename: Some("a.safetensors".into()),
                 size: Some(1),
+                family: None,
             })
         });
         let mut saved = MockSavedModelRepository::new();
+        saved.expect_list().returning(|_| Ok(vec![]));
         saved
             .expect_put()
             .times(1)
-            .withf(|owner, model| owner.0 == "alice" && model.id.sort_key() == "civitai#12")
+            .withf(|owner, model| {
+                owner.0 == "alice"
+                    && model.id.sort_key() == "civitai#12"
+                    && model.family.as_deref() == Some("anima")
+            })
             .returning(|_, _| Ok(()));
         let (repos, clients, ctx) = (repos(saved), Clients(catalog), alice());
         let out = AddSavedModelSvc::new(&repos, &clients, &ctx, payload())
