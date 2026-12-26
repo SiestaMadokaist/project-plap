@@ -13,6 +13,7 @@ use crate::application::ports::repository::{
 use domain::user::{AllowedModel, Role, User};
 use pkg::{
     auth::claims::Username,
+    comfy::workflow::template::Loader,
     types::{
         crypto::Eth0x,
         strings::StringFormat,
@@ -88,7 +89,12 @@ impl From<UserItem> for User {
             activated_at: item.activated_at.map(to_secs),
             last_login: item.last_login.map(to_secs),
             role: item.role,
-            models: item.models,
+            // LoRAs come from saved models only: ones still on the row are not read
+            models: item
+                .models
+                .into_iter()
+                .filter(|m| m.loader != Loader::Lora)
+                .collect(),
             attribution_ttl: item.attribution_ttl,
             is_owner: item.is_owner,
         }
@@ -241,5 +247,26 @@ impl UserRepository for DDBUserRepository {
         let user_item: UserItem =
             from_item(item).map_err(|e| RepositoryError::Serialize(e.to_string()))?;
         Ok(user_item.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loras_on_the_row_are_not_read() {
+        let row = serde_json::json!({
+            "username": "alice",
+            "address": "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266",
+            "createdAt": 0,
+            "models": [
+                {"file": "h3.safetensors", "loader": "unet", "family": "minimax"},
+                {"file": "style.safetensors", "loader": "lora", "family": "anima"},
+            ],
+        });
+        let user = User::from(serde_json::from_value::<UserItem>(row).unwrap());
+        let files: Vec<_> = user.models.iter().map(|m| m.file.as_str()).collect();
+        assert_eq!(files, ["h3.safetensors"]);
     }
 }

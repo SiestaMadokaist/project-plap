@@ -48,7 +48,8 @@ pub struct User {
     /// Kept by hand for now. Accounts made before roles existed are creators.
     #[serde(default)]
     pub role: Role,
-    /// Models this user may run besides the ones they saved (`add_saved`). Kept by hand.
+    /// Models this user may run besides the ones they saved (`add_saved`). Kept by hand; a LoRA
+    /// kept there is not read.
     #[serde(default)]
     pub models: Vec<AllowedModel>,
     /// For a worker: how long after the api made a proof it still takes it. A worker on a machine
