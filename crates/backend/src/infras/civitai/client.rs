@@ -53,6 +53,12 @@ fn served_file(detail: &serde_json::Value) -> Option<ServedFile> {
     })
 }
 
+/// The model's page on civitai's site at `host`, from civitai's answer about a version of it.
+fn model_page(host: &URL, detail: &serde_json::Value) -> Option<String> {
+    let model = detail["modelId"].as_u64()?;
+    Some(host.e("/models/").e(&model.to_string()).0)
+}
+
 /// The entry to save for `version`, from civitai's answer about it. The name keeps civitai's own
 /// spelling: it is only shown.
 fn saved_model(
@@ -77,6 +83,7 @@ fn saved_model(
         folder: dto.category(),
         filename: Some(file.name),
         family: None,
+        page: None,
         size: file.size,
     })
 }
@@ -175,7 +182,12 @@ impl InferenceModelProvider for CivitaiAPI {
 
 impl ModelCatalog for CivitaiAPI {
     async fn describe(&self, version: &InferenceModelId) -> Result<SavedModel, DomainError> {
-        saved_model(version, self.version_detail(version).await?)
+        let detail = self.version_detail(version).await?;
+        let page = model_page(&self.host, &detail);
+        Ok(SavedModel {
+            page,
+            ..saved_model(version, detail)?
+        })
     }
 }
 
@@ -231,6 +243,17 @@ mod saved_model_tests {
             env!("CARGO_MANIFEST_DIR")
         );
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_page_is_the_models_not_the_versions() {
+        let host = URL("https://civitai.example".into());
+        let detail = serde_json::json!({"id": 2, "modelId": 7});
+        assert_eq!(
+            model_page(&host, &detail).as_deref(),
+            Some("https://civitai.example/models/7")
+        );
+        assert_eq!(model_page(&host, &serde_json::json!({})), None);
     }
 
     #[test]

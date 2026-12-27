@@ -77,6 +77,7 @@ mod tests {
             folder: ModelCategory::Loras,
             filename: Some(format!("{version}.safetensors")),
             family: family.map(str::to_string),
+            page: None,
             size: None,
         }
     }

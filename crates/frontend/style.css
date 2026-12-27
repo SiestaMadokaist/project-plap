@@ -1502,6 +1502,10 @@ body {
   gap: 4px;
 }
 
+a.peek-btn {
+  text-decoration: none;
+}
+
 .peek-btn {
   flex: none;
   padding: 2px 8px;

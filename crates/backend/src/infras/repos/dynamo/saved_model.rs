@@ -124,6 +124,7 @@ mod tests {
             folder: ModelCategory::Loras,
             filename: Some("a.safetensors".into()),
             family: Some("anima".into()),
+            page: None,
             size: None,
         };
         let item = item_of(&Username("alice".into()), &model).unwrap();

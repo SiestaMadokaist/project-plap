@@ -153,6 +153,7 @@ mod tests {
                 base_model: "Anima".into(),
                 folder: ModelCategory::Loras,
                 filename: Some("a.safetensors".into()),
+                page: None,
                 size: Some(1),
                 family: None,
             })

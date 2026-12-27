@@ -143,6 +143,8 @@ pub fn SavedModels(
                 .map(|model| {
                     let meta = meta_text(&model);
                     let family = model.family.clone().unwrap_or_default();
+                    // only a web address is made a link
+                    let page = model.page.clone().filter(|p| p.starts_with("https://"));
                     // what it is called in the list, and in what is said about it
                     let name = title(&model).to_string();
                     let id = model.id;
@@ -234,6 +236,20 @@ pub fn SavedModels(
                             // its click is the row's: it is here to be seen, and tabbed to
                             <div class="cmd-actions">
                             <button class="peek-btn">"Queue"</button>
+                            {page
+                                .map(|page| {
+                                    view! {
+                                        <a
+                                            class="peek-btn"
+                                            href=page
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            on:click=|ev| ev.stop_propagation()
+                                        >
+                                            "Civitai ↗"
+                                        </a>
+                                    }
+                                })}
                             <button class="peek-btn" on:click=refamily>
                                 "Family"
                             </button>
@@ -322,6 +338,7 @@ mod tests {
             folder: ModelCategory::Loras,
             filename: None,
             family: None,
+            page: None,
             size: None,
         }
     }

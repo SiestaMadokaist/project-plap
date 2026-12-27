@@ -48,6 +48,9 @@ pub struct SavedModel {
     /// from `base_model` and correctable. `None`: not offered to any workflow
     #[serde(default)]
     pub family: Option<String>,
+    /// the vendor's web page of the model, to go back to it. `None`: saved before this was kept
+    #[serde(default)]
+    pub page: Option<String>,
     /// bytes, when the vendor says
     pub size: Option<u64>,
 }
@@ -121,6 +124,7 @@ mod tests {
             folder: ModelCategory::DiffusionModels,
             filename: Some("a/b.safetensors".into()),
             family: None,
+            page: None,
             size: None,
         };
         assert!(model.allowed().is_none());
