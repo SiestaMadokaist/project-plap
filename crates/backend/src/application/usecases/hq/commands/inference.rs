@@ -288,6 +288,7 @@ pub mod fixtures {
             file: file.into(),
             loader,
             family: family.into(),
+            saved: false,
         }
     }
 

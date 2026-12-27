@@ -87,6 +87,7 @@ impl SavedModel {
             file: box_filename(self.filename.as_deref()?),
             loader,
             family: self.family.clone()?,
+            saved: true,
         })
     }
 }

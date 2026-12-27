@@ -101,6 +101,7 @@ mod tests {
             file: "ltx.safetensors".into(),
             loader: Loader::Checkpoint,
             family: "ltx".into(),
+            saved: false,
         }
     }
 
@@ -135,6 +136,7 @@ mod tests {
             file: "1.safetensors".into(),
             loader: Loader::Lora,
             family: "anima".into(),
+            saved: true,
         };
         assert_eq!(listed.models, vec![ltx(), anima]);
         let wire = serde_json::to_value(&listed)?;
@@ -142,7 +144,7 @@ mod tests {
             wire,
             serde_json::json!({"models": [
                 {"file": "ltx.safetensors", "loader": "checkpoint", "family": "ltx"},
-                {"file": "1.safetensors", "loader": "lora", "family": "anima"},
+                {"file": "1.safetensors", "loader": "lora", "family": "anima", "saved": true},
             ]})
         );
         Ok(())

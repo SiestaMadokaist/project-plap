@@ -16,6 +16,9 @@ pub struct AllowedModel {
     pub file: String,
     pub loader: Loader,
     pub family: String,
+    /// it is one of the user's saved models, not only one kept on their account by hand
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub saved: bool,
 }
 
 /// What an account is for.
@@ -73,8 +76,12 @@ impl User {
     /// usable (`SavedModel::allowed`) is left out.
     pub fn add_saved(&mut self, saved: &[SavedModel]) {
         for model in saved.iter().filter_map(SavedModel::allowed) {
-            if !self.models.contains(&model) {
-                self.models.push(model);
+            let same = self.models.iter_mut().find(|m| {
+                m.file == model.file && m.loader == model.loader && m.family == model.family
+            });
+            match same {
+                Some(kept) => kept.saved = true,
+                None => self.models.push(model),
             }
         }
     }
@@ -96,6 +103,7 @@ mod tests {
             file: file.into(),
             loader,
             family: family.into(),
+            saved: false,
         }
     }
 

@@ -56,12 +56,23 @@ pub(super) fn RefreshModels() -> impl IntoView {
     })
 }
 
-/// The user's models that `slot` takes.
+/// Where a model is listed from, as shown after its name.
+fn source_label(model: &AllowedModel) -> &'static str {
+    if model.saved {
+        "saved"
+    } else {
+        "legacy"
+    }
+}
+
+/// The user's models that `slot` takes, the saved ones first.
 fn fitting<'a>(models: &'a [AllowedModel], slot: &ModelSlot) -> Vec<&'a AllowedModel> {
-    models
+    let mut fit: Vec<_> = models
         .iter()
         .filter(|m| m.loader == slot.loader && m.family == slot.family)
-        .collect()
+        .collect();
+    fit.sort_by_key(|m| !m.saved);
+    fit
 }
 
 fn loader_label(loader: Loader) -> &'static str {
@@ -155,7 +166,7 @@ pub(super) fn ModelSlots(
             .map(|models| {
                 fitting(&models, &slot)
                     .into_iter()
-                    .map(|m| m.file.clone())
+                    .map(|m| (m.file.clone(), source_label(m)))
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
@@ -170,7 +181,7 @@ pub(super) fn ModelSlots(
         let stale = {
             let picked = picked.clone();
             let options = options.clone();
-            move || picked().filter(|file| !options.contains(file))
+            move || picked().filter(|file| !options.iter().any(|(f, _)| f == file))
         };
         let on_pick = {
             let name = name.clone();
@@ -204,7 +215,7 @@ pub(super) fn ModelSlots(
                 }}
                 {options
                     .into_iter()
-                    .map(|file| {
+                    .map(|(file, source)| {
                         let picked = picked.clone();
                         let (this, value) = (file.clone(), file.clone());
                         view! {
@@ -212,7 +223,7 @@ pub(super) fn ModelSlots(
                                 value=value
                                 prop:selected=move || picked().as_ref() == Some(&this)
                             >
-                                {file}
+                                {format!("{file} ({source})")}
                             </option>
                         }
                     })
@@ -245,14 +256,36 @@ mod tests {
     use domain::user::AllowedModel;
     use pkg::comfy::workflow::template::{Loader, ModelSlot};
 
-    use super::fitting;
+    use super::{source_label, fitting};
 
     fn model(file: &str, loader: Loader, family: &str) -> AllowedModel {
         AllowedModel {
             file: file.into(),
             loader,
             family: family.into(),
+            saved: false,
         }
+    }
+
+    #[test]
+    fn saved_models_are_listed_first() {
+        let mut saved = model("b.safetensors", Loader::Unet, "anima");
+        saved.saved = true;
+        let models = [model("a.safetensors", Loader::Unet, "anima"), saved];
+        let slot = ModelSlot {
+            slot: "image".into(),
+            titles: vec![],
+            loader: Loader::Unet,
+            family: "anima".into(),
+        };
+        let listed: Vec<_> = fitting(&models, &slot)
+            .into_iter()
+            .map(|m| (m.file.as_str(), source_label(m)))
+            .collect();
+        assert_eq!(
+            listed,
+            [("b.safetensors", "saved"), ("a.safetensors", "legacy")]
+        );
     }
 
     #[test]
