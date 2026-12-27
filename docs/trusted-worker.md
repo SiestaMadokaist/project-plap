@@ -17,7 +17,7 @@ A workflow file is `{ "meta": { "label", "models": [{ "slot", "titles", "loader"
 
 - Workflows are general, not tied to a story: the model storage holds them as `workflows/<kind>/<name>.json` (`workflows/t2i/portrait.json`, `workflows/i2v/ltx.json`), with a plain name (lowercase letters, digits, `_` and `-`). `/workflows/list {kind}` gives the names of one kind.
 - A task names its workflow as `"workflow": "portrait"`, never as a path, and must name one: there is no built-in default. The kind is the one its arguments have (anima → t2i, ltx → i2v), so a task can only use a workflow of its own kind.
-- A task also picks a model for each slot (`models: { "<slot>": "<file>" }`). The API refuses the request unless each pick is in the user's `models` list (`{ file, loader, family }`, kept by hand in the users table) with the slot's `loader` and `family`. The worker puts each pick into the nodes titled in its slot (`unet_name` or `ckpt_name`); every other model stays the workflow's own.
+- A task also picks a model for each slot (`models: { "<slot>": "<file>" }`). The API refuses the request unless each pick is one of the user's models (see [models.md](models.md)) with the slot's `loader` and `family`. The worker puts each pick into the nodes titled in its slot (`unet_name` or `ckpt_name`); every other model stays the workflow's own.
 
 ## Queue or call
 
@@ -38,7 +38,7 @@ The API names the video ComfyUI saves after a proof that the user asked for it: 
 
 ## Users
 
-- A user's `role` is `creator` (the default, also for accounts made before roles) or `worker`. `attribution_ttl` (seconds, worker only) is set by hand in the users table, like `models`.
+- A user's `role` is `creator` (the default, also for accounts made before roles) or `worker`. `attribution_ttl` (seconds, worker only) is set by hand in the users table.
 - Usernames are lowercase letters, digits, `_` and `-` only, checked wherever one is read (token, database, request).
 
 ## Deploying the binary to a GPU box
