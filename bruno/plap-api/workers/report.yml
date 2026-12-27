@@ -1,0 +1,28 @@
+info:
+  name: Report a box's setup
+  type: http
+  seq: 21
+
+http:
+  method: POST
+  url: "{{baseUrl}}/hq/work/report"
+  body:
+    type: json
+    data: |-
+      {
+        "action": "ready"
+      }
+  auth:
+    type: apikey
+    key: Authorization
+    value: "{{workerToken}}"
+    placement: header
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  A worker's token, not yours. `ready`, or `failed-init` with `params: { step, at }`. Posts to Discord.

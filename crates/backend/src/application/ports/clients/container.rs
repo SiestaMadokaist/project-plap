@@ -140,6 +140,11 @@ pub trait HasDashBootstrap {
     fn dash_bootstrap(&self) -> &domain::worker::startup::DashBootstrap;
 }
 
+pub trait HasModelCatalog {
+    type Catalog: crate::application::ports::clients::model_catalog::ModelCatalog;
+    fn model_catalog(&self) -> &Self::Catalog;
+}
+
 pub trait HasModelResolver {
     type Resolver: crate::application::ports::clients::model_resolver::ModelResolver;
     fn model_resolver(&self) -> &Self::Resolver;

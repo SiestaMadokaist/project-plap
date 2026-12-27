@@ -5,11 +5,11 @@ use pkg::{macros::trait_repos, types::time::Timestamp};
 use super::inference::{check_tasks, load_user, InferenceChecks};
 use crate::application::ports::{
     clients::{container::HasDiffusion, diffusions::PromptId},
-    repository::container::HasUser,
+    repository::container::{HasSavedModel, HasUser},
     usecase::UsecaseAPI,
 };
 
-trait_repos!(CallInferenceRepos, HasUser);
+trait_repos!(CallInferenceRepos, HasUser, HasSavedModel);
 
 /// Sends tasks straight to the GPU server, with no queue and no command to watch. Any task can be
 /// called, text to image or i2v.
@@ -71,12 +71,15 @@ mod tests {
     use crate::application::{
         ports::{
             clients::diffusions::MockDiffusionClient,
-            repository::{error::RepositoryError, user::MockUserRepository},
+            repository::{
+                error::RepositoryError, saved_model::MockSavedModelRepository,
+                user::MockUserRepository,
+            },
         },
         usecases::hq::commands::inference::fixtures::*,
     };
 
-    struct Repos(MockUserRepository);
+    struct Repos(MockUserRepository, MockSavedModelRepository);
 
     impl HasUser for Repos {
         type User = MockUserRepository;
@@ -85,13 +88,26 @@ mod tests {
         }
     }
 
+    impl HasSavedModel for Repos {
+        type SavedModel = MockSavedModelRepository;
+        fn saved_model(&self) -> &Self::SavedModel {
+            &self.1
+        }
+    }
+
+    fn nothing_saved() -> MockSavedModelRepository {
+        let mut saved = MockSavedModelRepository::new();
+        saved.expect_list().returning(|_| Ok(vec![]));
+        saved
+    }
+
     fn alice_repo() -> Repos {
         let mut user_repo = MockUserRepository::new();
         user_repo
             .expect_get()
             .withf(|id| id.0 == "alice")
             .returning(|_| Ok(user()));
-        Repos(user_repo)
+        Repos(user_repo, nothing_saved())
     }
 
     async fn call(
@@ -163,7 +179,7 @@ mod tests {
     async fn a_guest_or_an_unknown_user_cannot_call() {
         let guest = Context::guest(trace_id());
         let result = call(
-            &Repos(MockUserRepository::new()),
+            &Repos(MockUserRepository::new(), MockSavedModelRepository::new()),
             &Clients::unused(),
             &guest,
             vec![i2v_task()],
@@ -173,7 +189,7 @@ mod tests {
         let mut none = MockUserRepository::new();
         none.expect_get()
             .returning(|id| Err(RepositoryError::NotFound(id.clone())));
-        let result = call(&Repos(none), &Clients::unused(), &alice(), vec![i2v_task()]).await;
+        let result = call(&Repos(none, nothing_saved()), &Clients::unused(), &alice(), vec![i2v_task()]).await;
         assert!(matches!(result, Err(DomainError::NotFound)));
     }
 

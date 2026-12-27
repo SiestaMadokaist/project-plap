@@ -8,12 +8,17 @@ use pkg::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::saved_model::SavedModel;
+
 /// A model a user may run: a file, how it is loaded, and which workflows it fits.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AllowedModel {
     pub file: String,
     pub loader: Loader,
     pub family: String,
+    /// it is one of the user's saved models, not only one kept on their account by hand
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub saved: bool,
 }
 
 /// What an account is for.
@@ -46,7 +51,8 @@ pub struct User {
     /// Kept by hand for now. Accounts made before roles existed are creators.
     #[serde(default)]
     pub role: Role,
-    /// The only models this user may run. Kept by hand for now.
+    /// Models this user may run besides the ones they saved (`add_saved`). Kept by hand; a LoRA
+    /// kept there is not read.
     #[serde(default)]
     pub models: Vec<AllowedModel>,
     /// For a worker: how long after the api made a proof it still takes it. A worker on a machine
@@ -66,6 +72,20 @@ impl User {
         self.attribution_ttl.unwrap_or(DEFAULT_ATTRIBUTION_TTL)
     }
 
+    /// Adds what the user saved to the models kept by hand, once each. An entry that is not yet
+    /// usable (`SavedModel::allowed`) is left out.
+    pub fn add_saved(&mut self, saved: &[SavedModel]) {
+        for model in saved.iter().filter_map(SavedModel::allowed) {
+            let same = self.models.iter_mut().find(|m| {
+                m.file == model.file && m.loader == model.loader && m.family == model.family
+            });
+            match same {
+                Some(kept) => kept.saved = true,
+                None => self.models.push(model),
+            }
+        }
+    }
+
     /// Whether `file` is one of this user's models, and fits `slot`.
     pub fn may_use(&self, slot: &ModelSlot, file: &str) -> bool {
         self.models
@@ -83,6 +103,7 @@ mod tests {
             file: file.into(),
             loader,
             family: family.into(),
+            saved: false,
         }
     }
 

@@ -1,3 +1,4 @@
+use crate::infras::aws_error::aws_error;
 use std::collections::HashMap;
 
 use aws_sdk_dynamodb::{types::AttributeValue, Client};
@@ -49,7 +50,7 @@ impl WsConnectionRepository for DDBWsConnectionRepository {
             .set_item(Some(item))
             .send()
             .await
-            .map_err(|e| RepositoryError::Disconnected(format!("{e:?}")))?;
+            .map_err(|e| RepositoryError::Disconnected(aws_error(e)))?;
         Ok(())
     }
 
@@ -60,7 +61,7 @@ impl WsConnectionRepository for DDBWsConnectionRepository {
             .key("connection_id", AttributeValue::S(id.0.clone()))
             .send()
             .await
-            .map_err(|e| RepositoryError::Disconnected(format!("{e:?}")))?;
+            .map_err(|e| RepositoryError::Disconnected(aws_error(e)))?;
         Ok(())
     }
 
@@ -74,7 +75,7 @@ impl WsConnectionRepository for DDBWsConnectionRepository {
             .expression_attribute_values(":username", AttributeValue::S(username.0.clone()))
             .send()
             .await
-            .map_err(|e| RepositoryError::Disconnected(format!("{e:?}")))?;
+            .map_err(|e| RepositoryError::Disconnected(aws_error(e)))?;
         out.items
             .unwrap_or_default()
             .into_iter()
@@ -125,7 +126,7 @@ impl WorkerRoomRepository for DDBWsConnectionRepository {
             .item("expire_at", AttributeValue::N(expire_at))
             .send()
             .await
-            .map_err(|e| RepositoryError::Disconnected(format!("{e:?}")))?;
+            .map_err(|e| RepositoryError::Disconnected(aws_error(e)))?;
         Ok(())
     }
 
@@ -139,7 +140,7 @@ impl WorkerRoomRepository for DDBWsConnectionRepository {
             .expression_attribute_values(":username", AttributeValue::S(WORKER_ROOM.into()))
             .send()
             .await
-            .map_err(|e| RepositoryError::Disconnected(format!("{e:?}")))?;
+            .map_err(|e| RepositoryError::Disconnected(aws_error(e)))?;
         out.items
             .unwrap_or_default()
             .iter()

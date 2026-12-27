@@ -1,4 +1,5 @@
-use aws_sdk_dynamodb::{error::DisplayErrorContext, types::AttributeValue, Client};
+use crate::infras::aws_error::aws_error;
+use aws_sdk_dynamodb::{types::AttributeValue, Client};
 use serde_dynamo::{from_item, to_item};
 
 use crate::application::ports::repository::{
@@ -40,7 +41,7 @@ impl DDBHotReloadRepository {
             .key("context", AttributeValue::S(context.to_string()))
             .send()
             .await
-            .map_err(|e| RepositoryError::Disconnected(DisplayErrorContext(e).to_string()))?;
+            .map_err(|e| RepositoryError::Disconnected(aws_error(e)))?;
 
         let item = out
             .item
@@ -66,9 +67,7 @@ impl HotReloadRepository for DDBHotReloadRepository {
             .set_item(Some(item))
             .send()
             .await
-            .map_err(|e| {
-                RepositoryError::<Username>::Disconnected(DisplayErrorContext(e).to_string())
-            })?;
+            .map_err(|e| RepositoryError::<Username>::Disconnected(aws_error(e)))?;
         tracing::info!("set hot-reload record for {username}");
         Ok(value.clone())
     }
@@ -118,7 +117,7 @@ impl HotReloadRepository for DDBHotReloadRepository {
             .expression_attribute_values(":username", AttributeValue::S(username.0.clone()))
             .send()
             .await
-            .map_err(|e| RepositoryError::Disconnected(DisplayErrorContext(e).to_string()))?;
+            .map_err(|e| RepositoryError::Disconnected(aws_error(e)))?;
 
         out.items
             .unwrap_or_default()

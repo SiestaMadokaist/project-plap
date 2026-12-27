@@ -1,3 +1,4 @@
+use crate::infras::aws_error::aws_error;
 use aws_config::SdkConfig;
 use aws_sdk_apigatewaymanagement::{primitives::Blob, Client};
 use domain::{errors::DomainError, ws::ConnectionId};
@@ -45,7 +46,7 @@ impl PushClient for ApiGatewayPush {
             Err(e) if e.as_service_error().is_some_and(|s| s.is_gone_exception()) => {
                 Ok(Delivery::Gone)
             }
-            Err(e) => Err(DomainError::Disconnected(format!("{e:?}"))),
+            Err(e) => Err(DomainError::Disconnected(aws_error(e))),
         }
     }
 }

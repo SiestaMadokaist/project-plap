@@ -144,6 +144,7 @@ mod tests {
                     file: "ltx.safetensors".into(),
                     loader: Loader::Checkpoint,
                     family: "ltx".into(),
+                    saved: false,
                 }],
             }
         }

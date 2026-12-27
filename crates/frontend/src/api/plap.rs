@@ -7,6 +7,7 @@ use domain::{
         network::{LocalArgs, ModelDst, ModelSrc, NetworkArgs, S3Args},
     },
     errors::DomainError,
+    saved_model::{SavedModel, SavedModelId},
     storage::{StorageBucket, StoragePath, StoragePrefix},
     storyboard::{prepared::Prepared, storyline::StorylineId, workflow::WorkflowName},
     user::AllowedModel,
@@ -22,12 +23,20 @@ use dto::{
             QueueInferenceResponse,
         },
         models,
+        saved_models::{
+            AddSavedModelPayload, AddSavedModelResponse, DeleteSavedModelPayload,
+            ListSavedModelsResponse,
+        },
+        workers::{
+            InitWorkerPayload, ListDashMachinesResponse, ListWorkerResponse, RenewWorkerPayload,
+            ResetWorkerPayload, ResetWorkerResponse, WorkerLeaseResponse,
+        },
         workflows::{
             UserModelsResponse, WorkflowKind, WorkflowListPayload, WorkflowListResponse,
             WorkflowMetaPayload, WorkflowMetaResponse,
         },
     },
-    response::Response,
+    response::{Placeholder, Response},
 };
 use gloo_net::http::Request;
 use pkg::{
@@ -357,6 +366,101 @@ impl PlapApi {
             .json(&payload)
             .map_err(|x| DomainError::Serialize(x.to_string()))?;
         self.send::<computes::ComputeDTO>(builder).await?.get()
+    }
+
+    /// The caller's saved models, by name.
+    pub async fn list_saved_models(&self) -> Result<Vec<SavedModel>, DomainError> {
+        let url = self.host.e("/hq/models/saved/list");
+        let request = Request::get(&url.0)
+            .build()
+            .map_err(|x| DomainError::Serialize(x.to_string()))?;
+        Ok(self
+            .send::<ListSavedModelsResponse>(request)
+            .await?
+            .get()?
+            .models)
+    }
+
+    /// Saves a model for the caller, as its vendor describes it.
+    /// `family`: `None` keeps what it had, or takes the guess.
+    pub async fn add_saved_model(
+        &self,
+        id: SavedModelId,
+        family: Option<String>,
+    ) -> Result<SavedModel, DomainError> {
+        let url = self.host.e("/hq/models/saved/add");
+        let request = Request::post(&url.0)
+            .json(&AddSavedModelPayload { id, family })
+            .map_err(|x| DomainError::Serialize(x.to_string()))?;
+        Ok(self
+            .send::<AddSavedModelResponse>(request)
+            .await?
+            .get()?
+            .model)
+    }
+
+    /// Forgets a saved model. No file is deleted.
+    pub async fn delete_saved_model(&self, id: SavedModelId) -> Result<(), DomainError> {
+        let url = self.host.e("/hq/models/saved/delete");
+        let request = Request::delete(&url.0)
+            .json(&DeleteSavedModelPayload { id })
+            .map_err(|x| DomainError::Serialize(x.to_string()))?;
+        self.send::<Placeholder>(request).await?.get()?;
+        Ok(())
+    }
+
+    /// The running dash machines.
+    pub async fn list_dash_machines(&self) -> Result<ListDashMachinesResponse, DomainError> {
+        let url = self.host.e("/hq/workers/dash/instances");
+        let request = Request::get(&url.0)
+            .build()
+            .map_err(|x| DomainError::Serialize(x.to_string()))?;
+        self.send::<ListDashMachinesResponse>(request).await?.get()
+    }
+
+    /// Every worker slot.
+    pub async fn list_workers(&self) -> Result<ListWorkerResponse, DomainError> {
+        let url = self.host.e("/hq/workers/list");
+        let request = Request::post(&url.0)
+            .build()
+            .map_err(|x| DomainError::Serialize(x.to_string()))?;
+        self.send::<ListWorkerResponse>(request).await?.get()
+    }
+
+    /// Claims a slot and sets the machine up as its worker.
+    pub async fn init_worker(
+        &self,
+        payload: &InitWorkerPayload,
+    ) -> Result<WorkerLeaseResponse, DomainError> {
+        let url = self.host.e("/hq/workers/init");
+        let request = Request::post(&url.0)
+            .json(payload)
+            .map_err(|x| DomainError::Serialize(x.to_string()))?;
+        self.send::<WorkerLeaseResponse>(request).await?.get()
+    }
+
+    /// A new token and lifetime for the machine of a held slot.
+    pub async fn renew_worker(
+        &self,
+        payload: &RenewWorkerPayload,
+    ) -> Result<WorkerLeaseResponse, DomainError> {
+        let url = self.host.e("/hq/workers/renew");
+        let request = Request::post(&url.0)
+            .json(payload)
+            .map_err(|x| DomainError::Serialize(x.to_string()))?;
+        self.send::<WorkerLeaseResponse>(request).await?.get()
+    }
+
+    /// Frees one held slot. The machine itself is left running.
+    pub async fn reset_worker(
+        &self,
+        payload: &ResetWorkerPayload,
+    ) -> Result<ResetWorkerResponse, DomainError> {
+        let url = self.host.e("/hq/workers/reset");
+        let request = Request::post(&url.0)
+            .json(payload)
+            .map_err(|x| DomainError::Serialize(x.to_string()))?;
+        self.send::<ResetWorkerResponse>(request).await?.get()
     }
 
     async fn send<D: dto::response::DTO>(&self, req: Request) -> Result<Response<D>, DomainError> {

@@ -1,11 +1,15 @@
 use std::time::Duration;
 
-use axum::{extract::State, routing::post, Router};
+use axum::{
+    extract::State,
+    routing::{delete, get, post},
+    Router,
+};
 use backend::application::{
     ports::usecase::UsecaseAPI,
     routes::authorized::AuthorizedRoute,
     usecases::{
-        agent::{finish_work::FinishWorkSvc, next_work::NextWorkSvc},
+        agent::{finish_work::FinishWorkSvc, next_work::NextWorkSvc, report_work::ReportWorkSvc},
         billing::bill::BillSvc,
         hq::{
             commands::{
@@ -13,15 +17,18 @@ use backend::application::{
                 list_command::ListCommand, queue::QueueInferenceSvc,
             },
             compute::{control::InstanceControlSvc, list::InstanceListSvc, spawn::SpawnSvc},
-            models::{list::GetListSvc, preview::PreviewSvc},
+            models::{
+                list::GetListSvc, preview::PreviewSvc, saved_add::AddSavedModelSvc,
+                saved_delete::DeleteSavedModelSvc, saved_list::ListSavedModelsSvc,
+            },
             uploads::{
                 dates::ListUploadDatesSvc, list::ListUploadsSvc, presign::PresignUploadSvc,
                 presign_attributed::PresignAttributedSvc, presign_worker::PresignWorkerSvc,
             },
             users::models::UserModelsSvc,
             workers::{
-                init::InitWorkerSvc, list::ListWorkerSvc, mint_token::MintWorkerTokenSvc,
-                renew::RenewWorkerSvc, reset::ResetWorkerSvc,
+                dash_instances::DashInstancesSvc, init::InitWorkerSvc, list::ListWorkerSvc,
+                mint_token::MintWorkerTokenSvc, renew::RenewWorkerSvc, reset::ResetWorkerSvc,
             },
             workflows::{expand::WorkflowExpandSvc, list::WorkflowListSvc, meta::WorkflowMetaSvc},
         },
@@ -67,6 +74,7 @@ pub fn worker_router() -> Router<AppState> {
         .route(&R::WorkflowExpand.to_string(), post(workflow_expand))
         .route(&R::HQWorkNext.to_string(), post(work_next))
         .route(&R::HQWorkFinish.to_string(), post(work_finish))
+        .route(&R::HQWorkReport.to_string(), post(work_report))
 }
 
 pub fn router() -> Router<AppState> {
@@ -87,6 +95,10 @@ pub fn router() -> Router<AppState> {
         .route(&R::WorkerRenew.to_string(), post(worker_renew))
         .route(&R::WorkerReset.to_string(), post(worker_reset))
         .route(&R::WorkerList.to_string(), post(worker_list))
+        .route(
+            &R::WorkerDashInstances.to_string(),
+            get(worker_dash_instances),
+        )
         .route(&R::CommandList.to_string(), post(command_list))
         .route(&R::CommandDelete.to_string(), post(command_delete))
         .route(&R::TemplateList.to_string(), post(template_list))
@@ -102,6 +114,9 @@ pub fn router() -> Router<AppState> {
         .route(&R::RecipeRead.to_string(), post(recipe_read))
         .route(&R::RecipeWrite.to_string(), post(recipe_write))
         .route(&R::RecipeDelete.to_string(), post(recipe_delete))
+        .route(&R::SavedModelAdd.to_string(), post(saved_model_add))
+        .route(&R::SavedModelList.to_string(), get(saved_model_list))
+        .route(&R::SavedModelDelete.to_string(), delete(saved_model_delete))
         .route(&R::HQUploadPresign.to_string(), post(upload_presign))
         .route(&R::HQWorkerToken.to_string(), post(worker_token))
         .route(&R::HQUploadList.to_string(), post(upload_list))
@@ -176,6 +191,15 @@ async fn work_next(State(app): State<AppState>, Ctx(ctx): Ctx) -> Reply {
 async fn work_finish(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
     reply(
         FinishWorkSvc::new(app.repos.as_ref(), &ctx, p.try_into()?, TimestampMS::now())
+            .exec()
+            .await,
+    )
+}
+
+async fn work_report(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(
+        ReportWorkSvc::new(&clients, &ctx, p.try_into()?)
             .exec()
             .await,
     )
@@ -378,6 +402,35 @@ async fn recipe_delete(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): P
     )
 }
 
+async fn saved_model_add(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(
+        AddSavedModelSvc::new(app.repos.as_ref(), &clients, &ctx, p.try_into()?)
+            .exec()
+            .await,
+    )
+}
+
+async fn saved_model_list(State(app): State<AppState>, Ctx(ctx): Ctx) -> Reply {
+    reply(
+        ListSavedModelsSvc::new(app.repos.as_ref(), &ctx)
+            .exec()
+            .await,
+    )
+}
+
+async fn saved_model_delete(
+    State(app): State<AppState>,
+    Ctx(ctx): Ctx,
+    Payload(p): Payload,
+) -> Reply {
+    reply(
+        DeleteSavedModelSvc::new(app.repos.as_ref(), &ctx, p.try_into()?)
+            .exec()
+            .await,
+    )
+}
+
 /// How long telling the user's websockets about an upload may hold up its url.
 const NOTIFY_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -511,6 +564,15 @@ async fn worker_renew(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Pa
 async fn worker_reset(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
     reply(
         ResetWorkerSvc::new(app.repos.as_ref(), &ctx, p.try_into()?, Timestamp::now())
+            .exec()
+            .await,
+    )
+}
+
+async fn worker_dash_instances(State(app): State<AppState>, Ctx(ctx): Ctx) -> Reply {
+    let clients = app.clients.start(&ctx);
+    reply(
+        DashInstancesSvc::new(app.repos.as_ref(), &clients, &ctx)
             .exec()
             .await,
     )

@@ -8,7 +8,10 @@ use domain::{
 use leptos::prelude::*;
 use pkg::comfy::workflow::template::Loader;
 
-use super::{models::UserModels, Doc};
+use super::{
+    models::{RefreshModels, UserModels},
+    Doc,
+};
 use crate::components::tag_input::TagInput;
 
 /// A LoRA file as shown: without the extension they all have. The value sent
@@ -93,7 +96,10 @@ pub(super) fn LoraInput(
     view! {
         <Show when=shown>
             <div class="lora-input">
-                <span class="field-label">"LoRAs"</span>
+                <div class="field-head">
+                    <span class="field-label">"LoRAs"</span>
+                    <RefreshModels />
+                </div>
                 <TagInput
                     tags=picked.into()
                     options=options.into()

@@ -15,6 +15,16 @@ pub struct DashInstance {
     pub owner: Option<String>,
     /// dash's own word for it; see `DashClient::list`, which only gives running ones
     pub status: String,
+    /// what it was named when rented. The rest is for the owner to tell machines apart, and each
+    /// is `None` when dash doesn't say
+    pub name: Option<String>,
+    /// the product it was rented as, e.g. its GPU
+    pub product: Option<String>,
+    /// dash's word for how it is billed
+    pub billing: Option<String>,
+    pub gpu_count: Option<u32>,
+    pub vram_gb: Option<u32>,
+    pub hourly_cents: Option<u64>,
 }
 
 /// How to ssh into one dash machine, as dash's endpoint tells it (`DashClient::ssh_endpoint`).

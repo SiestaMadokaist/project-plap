@@ -8,6 +8,7 @@ pub mod diffusions;
 pub mod doorbell;
 pub mod downloader;
 pub mod inference_model_provider;
+pub mod model_catalog;
 pub mod model_resolver;
 pub mod notification;
 pub mod prompts;

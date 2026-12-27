@@ -12,24 +12,67 @@ use crate::api::plap::PlapApi;
 /// The models the logged-in user may run: `None` while they load.
 pub(super) type UserModels = RwSignal<Option<Result<Vec<AllowedModel>, String>>>;
 
-/// Fetches the user's models, once for the whole page.
+/// Asks for the list again, for the buttons beside the pickers.
+#[derive(Clone, Copy)]
+struct Refresh {
+    run: Callback<()>,
+    running: RwSignal<bool>,
+}
+
+/// Fetches the user's models, once for the whole page and again on a refresh.
 pub(super) fn load_user_models(plap: StoredValue<PlapApi>) -> UserModels {
     let models: UserModels = RwSignal::new(None);
-    spawn_local(async move {
-        let listed = plap.get_value().user_models().await;
-        models.try_set(Some(
-            listed.map_err(|e| format!("Failed to load your models: {e}")),
-        ));
+    let running = RwSignal::new(false);
+    // what is listed stays on screen until the answer is in
+    let run = Callback::new(move |()| {
+        running.set(true);
+        spawn_local(async move {
+            let listed = plap.get_value().user_models().await;
+            models.try_set(Some(
+                listed.map_err(|e| format!("Failed to load your models: {e}")),
+            ));
+            running.try_set(false);
+        });
     });
+    provide_context(Refresh { run, running });
+    run.run(());
     models
 }
 
-/// The user's models that `slot` takes.
+/// Reads the models again, for one saved since the page was opened.
+#[component]
+pub(super) fn RefreshModels() -> impl IntoView {
+    use_context::<Refresh>().map(|refresh| {
+        view! {
+            <button
+                type="button"
+                class="peek-btn"
+                disabled=move || refresh.running.get()
+                on:click=move |_| refresh.run.run(())
+            >
+                {move || if refresh.running.get() { "Refreshing…" } else { "Refresh" }}
+            </button>
+        }
+    })
+}
+
+/// Where a model is listed from, as shown after its name.
+fn source_label(model: &AllowedModel) -> &'static str {
+    if model.saved {
+        "saved"
+    } else {
+        "legacy"
+    }
+}
+
+/// The user's models that `slot` takes, the saved ones first.
 fn fitting<'a>(models: &'a [AllowedModel], slot: &ModelSlot) -> Vec<&'a AllowedModel> {
-    models
+    let mut fit: Vec<_> = models
         .iter()
         .filter(|m| m.loader == slot.loader && m.family == slot.family)
-        .collect()
+        .collect();
+    fit.sort_by_key(|m| !m.saved);
+    fit
 }
 
 fn loader_label(loader: Loader) -> &'static str {
@@ -123,7 +166,7 @@ pub(super) fn ModelSlots(
             .map(|models| {
                 fitting(&models, &slot)
                     .into_iter()
-                    .map(|m| m.file.clone())
+                    .map(|m| (m.file.clone(), source_label(m)))
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
@@ -138,7 +181,7 @@ pub(super) fn ModelSlots(
         let stale = {
             let picked = picked.clone();
             let options = options.clone();
-            move || picked().filter(|file| !options.contains(file))
+            move || picked().filter(|file| !options.iter().any(|(f, _)| f == file))
         };
         let on_pick = {
             let name = name.clone();
@@ -155,7 +198,10 @@ pub(super) fn ModelSlots(
         };
         let unpicked = picked.clone();
         view! {
-            <label class="field-label">{name.clone()}</label>
+            <div class="field-head">
+                <label class="field-label">{name.clone()}</label>
+                <RefreshModels />
+            </div>
             <select class="panel-input" on:change=on_pick>
                 <option value="" prop:selected=move || unpicked().is_none()>
                     "— choose a model —"
@@ -169,7 +215,7 @@ pub(super) fn ModelSlots(
                 }}
                 {options
                     .into_iter()
-                    .map(|file| {
+                    .map(|(file, source)| {
                         let picked = picked.clone();
                         let (this, value) = (file.clone(), file.clone());
                         view! {
@@ -177,7 +223,7 @@ pub(super) fn ModelSlots(
                                 value=value
                                 prop:selected=move || picked().as_ref() == Some(&this)
                             >
-                                {file}
+                                {format!("{file} ({source})")}
                             </option>
                         }
                     })
@@ -210,14 +256,36 @@ mod tests {
     use domain::user::AllowedModel;
     use pkg::comfy::workflow::template::{Loader, ModelSlot};
 
-    use super::fitting;
+    use super::{source_label, fitting};
 
     fn model(file: &str, loader: Loader, family: &str) -> AllowedModel {
         AllowedModel {
             file: file.into(),
             loader,
             family: family.into(),
+            saved: false,
         }
+    }
+
+    #[test]
+    fn saved_models_are_listed_first() {
+        let mut saved = model("b.safetensors", Loader::Unet, "anima");
+        saved.saved = true;
+        let models = [model("a.safetensors", Loader::Unet, "anima"), saved];
+        let slot = ModelSlot {
+            slot: "image".into(),
+            titles: vec![],
+            loader: Loader::Unet,
+            family: "anima".into(),
+        };
+        let listed: Vec<_> = fitting(&models, &slot)
+            .into_iter()
+            .map(|m| (m.file.as_str(), source_label(m)))
+            .collect();
+        assert_eq!(
+            listed,
+            [("b.safetensors", "saved"), ("a.safetensors", "legacy")]
+        );
     }
 
     #[test]

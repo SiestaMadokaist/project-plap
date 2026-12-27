@@ -34,6 +34,11 @@ pub trait HasStoryTemplate {
     fn story_template(&self) -> &Self::StoryTemplate;
 }
 
+pub trait HasSavedModel {
+    type SavedModel: crate::application::ports::repository::saved_model::SavedModelRepository;
+    fn saved_model(&self) -> &Self::SavedModel;
+}
+
 pub trait HasRecipe {
     type Recipe: RecipeRepository;
     fn recipe(&self) -> &Self::Recipe;

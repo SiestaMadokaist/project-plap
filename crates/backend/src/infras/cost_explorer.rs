@@ -1,7 +1,5 @@
-use aws_sdk_costexplorer::{
-    error::DisplayErrorContext,
-    types::{DateInterval, Granularity},
-};
+use crate::infras::aws_error::aws_error;
+use aws_sdk_costexplorer::types::{DateInterval, Granularity};
 use chrono::{Datelike, Days, NaiveDate};
 use domain::{billing::DailyCost, errors::DomainError};
 use pkg::types::{money::Amount, time::Timestamp, unit::Percent};
@@ -57,7 +55,7 @@ impl CostClient for AwsCostExplorer {
             .metrics("UnblendedCost")
             .send()
             .await
-            .map_err(|e| DomainError::HttpConnectionFailed(DisplayErrorContext(&e).to_string()))?;
+            .map_err(|e| DomainError::HttpConnectionFailed(aws_error(e)))?;
         if out.next_page_token().is_some() {
             // a month of days is one page: a second one is not what was asked, and a shorter
             // list must not pass for the month

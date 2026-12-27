@@ -1,5 +1,6 @@
 pub mod attribution;
 pub mod authorizer;
+pub mod aws_error;
 pub mod civitai;
 pub mod cost_explorer;
 pub mod dash;

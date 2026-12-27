@@ -29,6 +29,15 @@ pub struct ModelVersionDTO {
     #[serde(rename = "baseModel")]
     base_model: BaseModel,
     model: ModelVersionModelDTO,
+    #[serde(default)]
+    files: Vec<ModelVersionFileDTO>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+struct ModelVersionFileDTO {
+    name: String,
+    #[serde(default)]
+    primary: Option<bool>,
 }
 
 impl ModelVersionDTO {
@@ -36,6 +45,16 @@ impl ModelVersionDTO {
         let m = &self.model;
         let name = format!("{}-{}", m.name, self.name);
         name.to_lowercase().replace(" ", "_")
+    }
+
+    /// Civitai's own name of the file its download link serves: the one marked `primary`, else
+    /// the first. **Civitai's text, not safe as a path.**
+    pub fn filename(&self) -> Option<&str> {
+        self.files
+            .iter()
+            .find(|f| f.primary == Some(true))
+            .or_else(|| self.files.first())
+            .map(|f| f.name.as_str())
     }
 
     pub fn category(&self) -> typing::ModelCategory {

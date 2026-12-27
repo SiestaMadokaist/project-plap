@@ -94,6 +94,29 @@ resource "aws_dynamodb_table" "workers" {
   }
 }
 
+# The saved models (domain/saved_model.rs): DDBSavedModelRepository reads one user's at a time.
+resource "aws_dynamodb_table" "saved_models" {
+  name         = "${var.stage}-saved_models"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "username"
+  range_key    = "id"
+
+  attribute {
+    name = "username"
+    type = "S"
+  }
+
+  attribute {
+    name = "id"
+    type = "S"
+  }
+
+  tags = {
+    Service = var.service_name
+    Stage   = var.stage
+  }
+}
+
 # HotReloadRepository (domain/hot_reload.rs, infras/repos/dynamo/hotreload.rs). One item per
 # (username, context) pair - `context` is "bill" | "launch" (HotReloadCfg's serde tag), so a
 # user can hold a BillOptimization record and a LaunchConfig record at once.

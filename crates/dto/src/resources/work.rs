@@ -1,4 +1,4 @@
-//! What a worker asks the api for. Both are worker routes.
+//! What a worker asks the api for, and tells it. All are worker routes.
 
 use domain::commands::{command::ActionId, job::Job};
 use pkg::json_type;
@@ -30,3 +30,22 @@ json_type!(FinishWorkPayload);
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct FinishWorkResponse {}
 impl DTO for FinishWorkResponse {}
+
+/// Body of `POST /hq/work/report`: how setting a box up went. Which box is its token's.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(tag = "action", content = "params", rename_all = "kebab-case")]
+pub enum ReportWorkPayload {
+    /// installed, and ComfyUI answers
+    Ready,
+    FailedInit {
+        /// what was being done, e.g. `component comfy`
+        step: String,
+        /// where the script stopped, as `file:line`. Never the command: it can hold a signed url
+        at: String,
+    },
+}
+json_type!(ReportWorkPayload);
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct ReportWorkResponse {}
+impl DTO for ReportWorkResponse {}

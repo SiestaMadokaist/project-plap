@@ -7,7 +7,8 @@ use pkg::auth::claims::JWT;
 
 use crate::{
     pages::{
-        controls::Controls, login::Login, ollama::Ollama, outputs::Outputs, templates::Templates,
+        controls::Controls, login::Login, models::Models, ollama::Ollama, outputs::Outputs,
+        templates::Templates,
     },
     session,
 };
@@ -27,7 +28,7 @@ pub fn App() -> impl IntoView {
     }
 }
 
-/// Authenticated shell. Pages: `/hq/controls`, `/hq/templates`, `/hq/outputs` and `/hq/ollama`; `/`
+/// Authenticated shell. Pages: `/hq/controls`, `/hq/models`, `/hq/templates`, `/hq/outputs` and `/hq/ollama`; `/`
 /// redirects to controls.
 #[component]
 fn Routed(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView {
@@ -39,6 +40,13 @@ fn Routed(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView {
                     view={
                         let jwt = jwt.clone();
                         move || view! { <Controls jwt=jwt.clone() set_session /> }
+                    }
+                />
+                <Route
+                    path=path!("/hq/models")
+                    view={
+                        let jwt = jwt.clone();
+                        move || view! { <Models jwt=jwt.clone() set_session /> }
                     }
                 />
                 <Route
