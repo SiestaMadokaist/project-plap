@@ -1,4 +1,7 @@
-use domain::storyboard::{draft::DraftID, inference::Medium};
+use domain::{
+    commands::command::ActionId,
+    storyboard::{draft::DraftID, inference::Medium},
+};
 use serde::{Deserialize, Serialize};
 
 /// The subprotocol a client opens the websocket with, followed by its session token:
@@ -20,6 +23,14 @@ pub enum ServerMessage {
         /// the draft it is a preview of, when the upload's file name says one
         #[serde(default, skip_serializing_if = "Option::is_none")]
         draft_id: Option<DraftID>,
+    },
+    /// A task of one of the user's queued batches could not be done. The batch is over.
+    JobFailed {
+        action_id: ActionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        draft_id: Option<DraftID>,
+        /// the worker's own words
+        error: String,
     },
 }
 

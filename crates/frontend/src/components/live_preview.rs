@@ -171,7 +171,10 @@ pub fn LivePreview(
             public_url,
             draft_id,
             ..
-        } = message;
+        } = message
+        else {
+            return;
+        };
         // a first frame uploaded from this page is not a result
         if is_output(&public_url) {
             if let (Some(id), Some(on_draft)) = (draft_id, on_draft) {

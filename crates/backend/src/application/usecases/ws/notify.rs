@@ -49,36 +49,48 @@ impl<'a, R: NotifyRepos, C: NotifyClients> NotifyNewFile<'a, R, C> {
         }
     }
 
-    /// One connection failing doesn't keep the message from the others.
     pub async fn exec(&self) -> Result<(), DomainError> {
-        let push = self.clients.push();
         let Some(medium) = Medium::of_file(self.public_url) else {
             return Ok(());
         };
-        if !push.enabled() {
-            return Ok(());
-        }
-        let message = serde_json::to_vec(&ServerMessage::NewFile {
+        let message = ServerMessage::NewFile {
             medium,
             public_url: self.public_url.to_string(),
             draft_id: self.draft_id.clone(),
-        })?;
-        let connections = self.repos.ws_connection();
-        for connection in connections.by_user(self.username).await? {
-            // its token has run out: the TTL only removes it some time later
-            let delivery = if connection.expire_at.0 <= self.now.0 {
-                Ok(Delivery::Gone)
-            } else {
-                push.post(&connection.connection_id, &message).await
-            };
-            match delivery {
-                Ok(Delivery::Sent) => {}
-                Ok(Delivery::Gone) => connections.delete(&connection.connection_id).await?,
-                Err(e) => tracing::warn!("push to {} failed: {e}", connection.connection_id),
-            }
-        }
-        Ok(())
+        };
+        send_to_room(self.repos, self.clients, self.username, &message, self.now).await
     }
+}
+
+/// Sends `message` to everyone in `username`'s room. One connection failing doesn't keep the
+/// message from the others.
+pub async fn send_to_room<R: NotifyRepos, C: NotifyClients>(
+    repos: &R,
+    clients: &C,
+    username: &Username,
+    message: &ServerMessage,
+    now: Timestamp,
+) -> Result<(), DomainError> {
+    let push = clients.push();
+    if !push.enabled() {
+        return Ok(());
+    }
+    let message = serde_json::to_vec(message)?;
+    let connections = repos.ws_connection();
+    for connection in connections.by_user(username).await? {
+        // its token has run out: the TTL only removes it some time later
+        let delivery = if connection.expire_at.0 <= now.0 {
+            Ok(Delivery::Gone)
+        } else {
+            push.post(&connection.connection_id, &message).await
+        };
+        match delivery {
+            Ok(Delivery::Sent) => {}
+            Ok(Delivery::Gone) => connections.delete(&connection.connection_id).await?,
+            Err(e) => tracing::warn!("push to {} failed: {e}", connection.connection_id),
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -58,7 +58,7 @@ The two workers differ in what they are trusted with:
 |---|---|---|
 | Holds AWS keys | yes | no |
 | Gets work from | the `agent_commands` table | `POST /hq/work/next` |
-| Runs | every queued command | text-to-image batches, and Civitai downloads |
+| Runs | every queued command | generation batches (images and video), and Civitai downloads |
 | Uploads | [the same way](external-worker.md): through URLs the API signs | |
 
 ## Generating a file
@@ -92,7 +92,7 @@ sequenceDiagram
     W->>S: PUT the file
 ```
 
-The file name carries a proof of who asked for it, so a worker can't choose whose folder a file lands in. See [trusted-worker.md](trusted-worker.md).
+A task that `worker-external` can't do is pushed to whoever queued it, and shown as a toast. The file name carries a proof of who asked for it, so a worker can't choose whose folder a file lands in. See [trusted-worker.md](trusted-worker.md).
 
 ## Backend layers
 
