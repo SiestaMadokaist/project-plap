@@ -179,7 +179,9 @@ pub fn Outputs(jwt: JWT, set_session: WriteSignal<Option<JWT>>) -> impl IntoView
     // several files announced close together are fetched once
     let on_new_file = debounced(UPLOAD_DELAY, move || load_dates(true));
     let connection = notifications::listen(ENV.ws, jwt.clone(), move |message| {
-        let ServerMessage::NewFile { public_url, .. } = message;
+        let ServerMessage::NewFile { public_url, .. } = message else {
+            return;
+        };
         // an input, such as a first frame, isn't listed here
         if is_output(&public_url) {
             on_new_file();

@@ -2,6 +2,8 @@
 
 `worker-external` (`crates/backend/src/bin/worker_external`, listener in `crates/backend/src/trigger/output_listener.rs`) runs next to the GPU machine, which isn't fully trusted: it **needs no AWS keys** and wires no AWS client. It holds no wallet key: it calls the API with its worker token and uploads through URLs the API signs. `make external-watch` runs it; `make external-build` makes a release binary in `dist/`.
 
+With `MODELS_DIR` set it also asks the API for work (downloads and generation tasks, images and video), see [architecture.md](architecture.md). Setting up the box it runs on is in [rented-boxes.md](rented-boxes.md).
+
 ## Watching
 
 - Watches `WATCH_DIR` (subfolders included) for `png`, `jpg`, `jpeg`, `webp`, `mp4`. Files already there at startup are ignored.

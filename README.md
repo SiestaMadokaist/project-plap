@@ -1,6 +1,6 @@
 # PLAP (PipeLine AI Production)
 
-A pipeline for producing AI images and video. You write a storyline from templates with dynamic variables, queue it to ComfyUI on a GPU machine, and the finished files land in your folder in the browser. It also manages the GPU machines (cheap spot instances that are started, controlled and reaped automatically) and shows what they cost.
+A pipeline for producing AI images and video. You write a storyline from templates with dynamic variables, queue it to ComfyUI on a GPU machine, and the finished files land in your folder in the browser. It also manages the GPU machines (EC2 spot instances are started, controlled and reaped automatically; GPUs rented elsewhere are set up over ssh) and shows what they cost.
 
 It is written in Rust (a Leptos frontend, AWS Lambda backends and two workers) with a small TypeScript Lambda for EC2.
 
@@ -16,6 +16,21 @@ It is written in Rust (a Leptos frontend, AWS Lambda backends and two workers) w
 | `worker-trusted` | `crates/backend` | a machine you trust | long-running; polls the command queue and drives ComfyUI ([docs](docs/trusted-worker.md)) |
 | `worker-external` | `crates/backend` | next to a GPU you don't fully trust | long-running; uploads finished files, no AWS keys ([docs](docs/external-worker.md)) |
 | frontend | `crates/frontend` | S3 + CloudFront | browser, Leptos CSR compiled to wasm ([docs](docs/frontend.md)) |
+
+```mermaid
+flowchart LR
+    browser["Browser"] --> api["api"]
+    api --> data[("DynamoDB + S3")]
+    api --> queue["command queue"]
+    trusted["worker-trusted"] --> queue
+    external["worker-external<br/>(rented GPU)"] --> api
+    trusted --> comfy["ComfyUI"]
+    external --> comfy2["ComfyUI"]
+    reaper["reaper"] -->|idle EC2 machines| ec2["plap-ec2"]
+    api --> ec2
+```
+
+The full picture, with how a file gets generated, is in [docs/architecture.md](docs/architecture.md).
 
 Shared crates: `domain` (types and rules), `dto` (the request and response types of every endpoint), `pkg` (helpers: auth, ComfyUI, prompts, ...).
 
@@ -70,6 +85,9 @@ The repo is public, so no domain, bucket or account name is committed. They live
 
 | | |
 |---|---|
+| [docs/architecture.md](docs/architecture.md) | diagrams: the system, generating a file, backend layers, data |
+| [docs/models.md](docs/models.md) | saved models, the storyboard's list, downloads |
+| [docs/rented-boxes.md](docs/rented-boxes.md) | setting up a rented GPU, its slot and token |
 | [docs/infrastructure.md](docs/infrastructure.md) | what is deployed, terraform layout, first-time setup, schedules |
 | [docs/frontend.md](docs/frontend.md) | build-time config and why a release build can fail |
 | [docs/ec2-control-plane.md](docs/ec2-control-plane.md) | the GPU instance control plane, request signing, `/hq/compute/*` |

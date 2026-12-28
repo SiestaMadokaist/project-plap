@@ -189,10 +189,17 @@ async fn work_next(State(app): State<AppState>, Ctx(ctx): Ctx) -> Reply {
 }
 
 async fn work_finish(State(app): State<AppState>, Ctx(ctx): Ctx, Payload(p): Payload) -> Reply {
+    let clients = app.clients.start(&ctx);
     reply(
-        FinishWorkSvc::new(app.repos.as_ref(), &ctx, p.try_into()?, TimestampMS::now())
-            .exec()
-            .await,
+        FinishWorkSvc::new(
+            app.repos.as_ref(),
+            &clients,
+            &ctx,
+            p.try_into()?,
+            TimestampMS::now(),
+        )
+        .exec()
+        .await,
     )
 }
 

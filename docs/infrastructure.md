@@ -12,7 +12,7 @@ Everything is in `terraform/`. Region and stage come from `variables.tf` (`regio
 | `reaper` Lambda, ends idle GPU machines | `lambda.tf`, `eventbridge.tf` | `make reaper-deploy` |
 | EC2 control plane (node + typescript Lambda) | `ec2.tf` | `make ec2-deploy` |
 | Frontend: S3, CloudFront, certificate, DNS | `frontend.tf` | `make frontend-deploy` |
-| DynamoDB tables: `translations`, `users`, `workers`, `hot_reloads`, `agent_commands`, `ws_connections` | `dynamodb.tf` | `make deploy` |
+| DynamoDB tables: `translations`, `users`, `workers`, `saved_models`, `hot_reloads`, `agent_commands`, `ws_connections` | `dynamodb.tf` | `make deploy` |
 | IAM roles and policies (each permission says which code path needs it) | `iam.tf` | |
 | Log groups (7-day retention) | `cloudwatch.tf` | |
 
@@ -46,7 +46,7 @@ make tf-init
 
 ## Deploying
 
-`make plan` and `make deploy` build and package first, so running them standalone is safe. A different stage: `make deploy STAGE=staging`.
+`make plan` and `make deploy` build and package first, so running them standalone is safe. A new table or permission needs `make deploy`: the per-component targets don't create them. A different stage: `make deploy STAGE=staging`.
 
 `make api-deploy` first runs `make api-sanity`: it starts the api with `SANITY_RUN=true`, which reads and checks the env that is about to be zipped and exits without serving. A wrong value stops the deploy there, not at the first request.
 

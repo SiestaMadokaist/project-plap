@@ -6,6 +6,7 @@ use leptos_router::{
 use pkg::auth::claims::JWT;
 
 use crate::{
+    components::job_toasts::JobToasts,
     pages::{
         controls::Controls, login::Login, models::Models, ollama::Ollama, outputs::Outputs,
         templates::Templates,
@@ -22,7 +23,13 @@ pub fn App() -> impl IntoView {
 
     view! {
         {move || match auth.get() {
-            Some(jwt) => view! { <Routed jwt=jwt set_session=set_auth /> }.into_any(),
+            Some(jwt) => {
+                view! {
+                    <JobToasts jwt=jwt.clone() />
+                    <Routed jwt=jwt set_session=set_auth />
+                }
+                    .into_any()
+            }
             None => view! { <Login set_session=set_auth /> }.into_any(),
         }}
     }
